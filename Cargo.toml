@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/pine-core", "crates/sylva-look", "app"]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.10.1"
 edition = "2021"
 
 [workspace.dependencies]
@@ -13,3 +13,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-util = "0.7"
 thiserror = "1"
 log = "0.4"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3
