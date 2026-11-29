@@ -92,6 +92,8 @@ pub enum Ev {
     TwitchSignIn(Result<String, String>),
     Sr(Option<PlayerState>),
     SylvaUnauthorized,
+    /// Twitch stopped accepting the saved sign-in.
+    TwitchRejected,
     /// A button's work finished: its key, and the error if any.
     Done { key: String, result: Result<(), String>, ok_text: Option<String> },
     Update(Result<UpdateInfo, String>, bool),
@@ -219,7 +221,7 @@ impl Backend {
         }
         if self.twitch.read().await.is_none() {
             match secrets::load_twitch() {
-                Ok(Some(tokens)) => match twitch_client(tokens) {
+                Ok(Some(tokens)) => match twitch_client(tokens, self.notify.clone()) {
                     Ok(c) => *self.twitch.write().await = Some(c),
                     Err(e) => notice = notice.or(Some(e)),
                 },
@@ -473,7 +475,7 @@ impl Backend {
         let result = match twitch::finish_device_flow(&http, twitch::ID_BASE, &client_id, &code, &cancel).await {
             Ok(tokens) => {
                 let login = tokens.login.clone();
-                match (secrets::save_twitch(&tokens), twitch_client(tokens)) {
+                match (secrets::save_twitch(&tokens), twitch_client(tokens, self.notify.clone())) {
                     (Ok(()), Ok(c)) => {
                         *self.twitch.write().await = Some(c);
                         Ok(login)
@@ -549,8 +551,8 @@ impl Backend {
 }
 
 /// A Twitch client that writes refreshed tokens back to the credential store.
-pub fn twitch_client(tokens: TwitchTokens) -> Result<Arc<TwitchClient>, String> {
-    TwitchClient::new(
+pub fn twitch_client(tokens: TwitchTokens, notify: Notify) -> Result<Arc<TwitchClient>, String> {
+    let c = TwitchClient::new(
         tokens,
         Some(Box::new(|t: &TwitchTokens| {
             if let Err(e) = secrets::save_twitch(t) {
@@ -558,5 +560,7 @@ pub fn twitch_client(tokens: TwitchTokens) -> Result<Arc<TwitchClient>, String> 
             }
         })),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    c.on_lost(move || notify(Ev::TwitchRejected));
+    Ok(c)
 }
