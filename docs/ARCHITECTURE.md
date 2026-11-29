@@ -64,8 +64,19 @@ app/                    The desktop app (Cargo package `pine`)
   asks to sign in again. A StreamElements token saved by older versions is deleted on start.
 * **Twitch:** device code flow with a Public client, so no client secret ships in the app.
   The user registers a free app at dev.twitch.tv and pastes its Client ID once (or it can be
-  baked in at build time with `CORTEX_TWITCH_CLIENT_ID`). Access tokens refresh
-  automatically on a 401 and the new tokens are saved back to the credential store.
+  baked in at build time with `CORTEX_TWITCH_CLIENT_ID`). `TwitchClient` in pine-core holds the
+  one sign-in and its health (`Health::Ok`, `MissingScopes` or `Lost`); the window reads only that.
+  * The token is checked with `/oauth2/validate` at start, then hourly or five minutes before it
+    expires, which refreshes it early, learns which permissions Twitch granted and follows a
+    renamed channel. If Twitch cannot be reached, checks retry with backoff up to 15 minutes.
+  * An expired token refreshes on a 401, once for all requests that failed together, because
+    Twitch's refresh tokens work only once. New tokens are saved back to the credential store.
+  * A 401 for a missing permission ("Missing scope") does not refresh. That feature turns off and
+    one note at the top of the window offers **Reconnect Twitch**.
+  * When Twitch refuses the refresh token (the app was removed under Twitch's Connections, the
+    password changed, or the sign-in expired), the sign-in is lost: Sylva Control stops calling
+    Twitch, pauses stream info, ad breaks and follower and subscriber totals, keeps viewers from
+    the public feed, and the same note offers **Reconnect Twitch** with the Client ID filled in.
 
 ## Realtime flow
 

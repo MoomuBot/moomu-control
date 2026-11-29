@@ -14,7 +14,8 @@ the desktop app in the Sylva family. It used to be called Sylva Desktop, before 
   alert, reload overlays.
 * **Ad breaks:** a bar at the top shows when Twitch's next ad break runs, turns amber with a
   countdown in the last five minutes, and red with the time left while ads are running. Needs
-  Twitch connected; if you connected before this was added, click **Reconnect Twitch** once.
+  Twitch connected. If Twitch has not allowed ad breaks yet (a sign-in from before they were
+  added), a note at the top of the window says so and **Reconnect Twitch** there turns them on.
 * **Song requests:** viewers ask for songs in chat with `!sr` and a song name, a Spotify link
   or a YouTube link (searched on Spotify by its title). Songs play in your own Spotify app
   through Spotify's official Web API, so Spotify Premium is needed and Spotify must be open.

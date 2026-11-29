@@ -7,10 +7,10 @@ use crate::secrets;
 use pine_core::public::{PublicViewers, SiteViewers};
 use pine_core::sr::{self, Input, PlayerHandle, PlayerState, SongControl};
 use pine_core::sylva::{self, AlertState, LiveEvent, LiveStatus, SylvaChannel, SylvaClient};
-use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, TwitchClient, TwitchTokens};
+use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens};
 use pine_core::{Activity, Error};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -30,20 +30,67 @@ fn sylva_err(e: Error) -> String {
     }
 }
 
-fn twitch_err(e: Error) -> String {
-    if e.is_unauthorized() {
-        "Twitch rejected the request. Reconnect Twitch, and make sure you approved every permission.".into()
-    } else {
-        e.to_string()
+pub const TWITCH_LOST: &str = "Twitch ended Sylva Control's sign-in. Reconnect Twitch at the top of the window.";
+const CONNECT_TWITCH: &str = "Connect Twitch first (Settings, Connect Twitch).";
+
+/// A plain message for a failed Twitch request.
+fn twitch_err(c: &TwitchClient, e: Error) -> String {
+    if c.is_lost() {
+        return TWITCH_LOST.into();
     }
+    if twitch::is_missing_scope(&e) {
+        return "Twitch has not given Sylva Control permission for this yet. Reconnect Twitch at the top of the window to allow it.".into();
+    }
+    match e {
+        Error::Unauthorized { status: 403, body } => match helix_message(&body) {
+            Some(m) => format!("Twitch did not allow this: {m}"),
+            None => "Twitch did not allow this for your channel.".into(),
+        },
+        Error::Unauthorized { .. } => "Twitch turned the request down. Try again in a moment.".into(),
+        Error::Http { status, body } => match helix_message(&body) {
+            Some(m) => format!("Twitch said: {m}"),
+            None => format!("Twitch answered with an error (HTTP {status})."),
+        },
+        Error::Network(_) => "Could not reach Twitch. Check your connection.".into(),
+        e => e.to_string(),
+    }
+}
+
+/// The `message` Helix puts in its error answers.
+fn helix_message(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body).ok()?.get("message")?.as_str().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
 }
 
 #[derive(Clone, Default)]
 pub struct AuthState {
     pub sylva: Option<SylvaChannel>,
-    /// Twitch login, when connected.
-    pub twitch: Option<String>,
+    /// The Twitch sign-in, when there is one. This is the one place the window reads it from.
+    pub twitch: Option<TwitchAuth>,
     pub default_twitch_client_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct TwitchAuth {
+    pub login: String,
+    /// The Client ID it was made with, so reconnecting does not ask for it again.
+    pub client_id: String,
+    pub health: Health,
+}
+
+impl TwitchAuth {
+    /// Twitch still accepts the sign-in, so features that call Twitch can run.
+    pub fn usable(&self) -> bool {
+        self.health != Health::Lost
+    }
+
+    /// Usable and granted `scope`.
+    pub fn allows(&self, scope: &str) -> bool {
+        match &self.health {
+            Health::Ok => true,
+            Health::MissingScopes(m) => !m.iter().any(|s| s == scope),
+            Health::Lost => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,11 +106,6 @@ pub struct Viewers {
     pub source: ViewerSource,
     pub live: bool,
     pub viewers: Option<u64>,
-}
-
-pub struct AdStatus {
-    pub needs_reconnect: bool,
-    pub schedule: Option<AdSchedule>,
 }
 
 pub struct UpdateInfo {
@@ -83,7 +125,8 @@ pub enum Ev {
     Viewers(Result<Viewers, String>),
     ChannelInfo { info: Result<Option<ChannelInfo>, String>, quiet: bool },
     ChannelSaved(Result<ChannelInfo, String>),
-    Ads(Result<AdStatus, String>),
+    /// The ad schedule, or `None` when it cannot be read (no Twitch, or no permission).
+    Ads(Result<Option<AdSchedule>, String>),
     Categories { req: u64, result: Result<Vec<Category>, String> },
     AlertState(AlertState),
     SylvaCode(String),
@@ -92,8 +135,6 @@ pub enum Ev {
     TwitchSignIn(Result<String, String>),
     Sr(Option<PlayerState>),
     SylvaUnauthorized,
-    /// Twitch stopped accepting the saved sign-in.
-    TwitchRejected,
     /// A button's work finished: its key, and the error if any.
     Done { key: String, result: Result<(), String>, ok_text: Option<String> },
     Update(Result<UpdateInfo, String>, bool),
@@ -101,6 +142,13 @@ pub enum Ev {
 }
 
 pub type Notify = Arc<dyn Fn(Ev) + Send + Sync>;
+
+/// The Twitch sign-in and the task that keeps checking it. `watch` is cancelled when the
+/// session is replaced or disconnected.
+struct TwitchSession {
+    client: Arc<TwitchClient>,
+    watch: CancellationToken,
+}
 
 struct SylvaSession {
     client: SylvaClient,
@@ -113,7 +161,7 @@ pub struct Backend {
     pub notify: Notify,
     sylva: RwLock<Option<SylvaSession>>,
     sylva_login: Mutex<Option<CancellationToken>>,
-    twitch: RwLock<Option<Arc<TwitchClient>>>,
+    twitch: RwLock<Option<TwitchSession>>,
     twitch_login: Mutex<Option<CancellationToken>>,
     public_viewers: std::sync::OnceLock<PublicViewers>,
     site_viewers: std::sync::OnceLock<SiteViewers>,
@@ -138,8 +186,11 @@ impl Backend {
 
     async fn auth(&self) -> AuthState {
         let sylva = self.sylva.read().await.as_ref().map(|s| s.channel.clone());
-        let twitch = match self.twitch.read().await.as_ref() {
-            Some(c) => Some(c.tokens().await.login),
+        let twitch = match self.twitch_client().await {
+            Some(c) => {
+                let t = c.tokens().await;
+                Some(TwitchAuth { login: t.login, client_id: t.client_id, health: c.health() })
+            }
             None => None,
         };
         AuthState { sylva, twitch, default_twitch_client_id: DEFAULT_TWITCH_CLIENT_ID.map(str::to_string) }
@@ -148,6 +199,60 @@ impl Backend {
     async fn send_auth(&self, notice: Option<String>) {
         let auth = self.auth().await;
         self.send(Ev::Auth { auth, notice });
+    }
+
+    /// The Twitch client, whatever its health.
+    async fn twitch_client(&self) -> Option<Arc<TwitchClient>> {
+        self.twitch.read().await.as_ref().map(|s| s.client.clone())
+    }
+
+    /// The Twitch client, only while Twitch still accepts the sign-in.
+    async fn twitch_usable(&self) -> Option<Arc<TwitchClient>> {
+        self.twitch_client().await.filter(|c| !c.is_lost())
+    }
+
+    /// A Twitch session whose client saves refreshed tokens and tells the window when its
+    /// health changes, both only while it is the current session: a replaced or disconnected
+    /// client finishing a request late must not write its old tokens back.
+    fn new_twitch_session(self: &Arc<Self>, tokens: TwitchTokens) -> Result<TwitchSession, String> {
+        let watch = CancellationToken::new();
+        let current = watch.clone();
+        let client = TwitchClient::new(
+            tokens,
+            Some(Box::new(move |t: &TwitchTokens| {
+                if current.is_cancelled() {
+                    return;
+                }
+                if let Err(e) = secrets::save_twitch(t) {
+                    log::warn!("{e}");
+                }
+            })),
+        )
+        .map_err(|e| e.to_string())?;
+        let me = Arc::downgrade(self);
+        let current = watch.clone();
+        client.on_change(move || {
+            if current.is_cancelled() {
+                return;
+            }
+            if let Some(b) = Weak::upgrade(&me) {
+                tokio::spawn(async move { b.send_auth(None).await });
+            }
+        });
+        Ok(TwitchSession { client, watch })
+    }
+
+    /// Use `session` from now on (or none), and keep checking it with Twitch: at once, then
+    /// hourly or before the token runs out, retrying with backoff while Twitch cannot be reached.
+    async fn set_twitch(&self, session: Option<TwitchSession>) {
+        let mut current = self.twitch.write().await;
+        if let Some(old) = current.take() {
+            old.watch.cancel();
+        }
+        if let Some(s) = session {
+            tokio::spawn(watch_twitch(s.client.clone(), s.watch.clone()));
+            *current = Some(s);
+        }
     }
 
     /// Check a Sylva token, find the channel and start the live feed and the song player.
@@ -221,8 +326,8 @@ impl Backend {
         }
         if self.twitch.read().await.is_none() {
             match secrets::load_twitch() {
-                Ok(Some(tokens)) => match twitch_client(tokens, self.notify.clone()) {
-                    Ok(c) => *self.twitch.write().await = Some(c),
+                Ok(Some(tokens)) => match self.new_twitch_session(tokens) {
+                    Ok(s) => self.set_twitch(Some(s)).await,
                     Err(e) => notice = notice.or(Some(e)),
                 },
                 Ok(None) => {}
@@ -291,7 +396,7 @@ impl Backend {
     }
 
     pub async fn stats(self: Arc<Self>) {
-        let Some(client) = self.twitch.read().await.clone() else {
+        let Some(client) = self.twitch_usable().await else {
             return self.send(Ev::Stats { followers: None, subscribers: None });
         };
         let followers = client.followers(None).await.ok().and_then(|p| p.total);
@@ -307,13 +412,15 @@ impl Backend {
     async fn viewers_inner(&self) -> Result<Viewers, String> {
         // Try the feed twitch.tv reads first: it is fresher than Helix and DecAPI. It is not an
         // official API, so any failure quietly falls through to the official paths below.
-        let channel = match self.twitch.read().await.clone() {
+        let twitch_login = match self.twitch_client().await {
             Some(c) => Some(c.tokens().await.login),
-            None => match self.sylva.read().await.as_ref() {
-                Some(s) if s.channel.key.starts_with("twitch:") => s.channel.login.clone(),
-                _ => None,
-            },
+            None => None,
         };
+        let sylva_login = match self.sylva.read().await.as_ref() {
+            Some(s) if s.channel.key.starts_with("twitch:") => s.channel.login.clone(),
+            _ => None,
+        };
+        let channel = twitch_login.clone().or(sylva_login.clone());
         if let Some(login) = channel {
             let site = match self.site_viewers.get() {
                 Some(p) => Some(p.clone()),
@@ -325,16 +432,17 @@ impl Backend {
                 }
             }
         }
-        if let Some(client) = self.twitch.read().await.clone() {
-            let count = client.viewer_count().await.map_err(twitch_err)?;
-            return Ok(Viewers { source: ViewerSource::Twitch, live: count.is_some(), viewers: count });
-        }
-        let login = {
-            let guard = self.sylva.read().await;
-            match guard.as_ref() {
-                Some(s) if s.channel.key.starts_with("twitch:") && s.channel.login.is_some() => s.channel.login.clone().unwrap(),
-                _ => return Ok(Viewers { source: ViewerSource::None, live: false, viewers: None }),
+        if let Some(client) = self.twitch_usable().await {
+            match client.viewer_count().await {
+                Ok(count) => return Ok(Viewers { source: ViewerSource::Twitch, live: count.is_some(), viewers: count }),
+                // Twitch just ended the sign-in: fall through to DecAPI below.
+                Err(_) if client.is_lost() => {}
+                Err(e) => return Err(twitch_err(&client, e)),
             }
+        }
+        // DecAPI needs no sign-in, so it also covers a Twitch sign-in that has ended.
+        let Some(login) = sylva_login.or(twitch_login) else {
+            return Ok(Viewers { source: ViewerSource::None, live: false, viewers: None });
         };
         let public = match self.public_viewers.get() {
             Some(p) => p.clone(),
@@ -348,29 +456,31 @@ impl Backend {
     }
 
     pub async fn channel_info(self: Arc<Self>, quiet: bool) {
-        let info = match self.twitch.read().await.clone() {
+        let info = match self.twitch_usable().await {
             None => Ok(None),
-            Some(c) => c.channel_info().await.map(Some).map_err(twitch_err),
+            Some(c) => c.channel_info().await.map(Some).map_err(|e| twitch_err(&c, e)),
         };
         self.send(Ev::ChannelInfo { info, quiet });
     }
 
     pub async fn ads(self: Arc<Self>) {
-        let r = match self.twitch.read().await.clone() {
-            None => Ok(AdStatus { needs_reconnect: false, schedule: None }),
+        let r = match self.twitch_usable().await {
+            None => Ok(None),
             Some(c) => match c.ad_schedule().await {
-                Ok(s) => Ok(AdStatus { needs_reconnect: false, schedule: Some(s) }),
-                Err(e) if e.is_unauthorized() => Ok(AdStatus { needs_reconnect: true, schedule: None }),
-                Err(e) => Err(e.to_string()),
+                Ok(s) => Ok(Some(s)),
+                // The client now reports the missing permission (or the ended sign-in) through
+                // its health, and the window says so in one place, so the ad bar just hides.
+                Err(e) if c.is_lost() || twitch::is_missing_scope(&e) => Ok(None),
+                Err(e) => Err(twitch_err(&c, e)),
             },
         };
         self.send(Ev::Ads(r));
     }
 
     pub async fn search_categories(self: Arc<Self>, req: u64, query: String) {
-        let result = match self.twitch.read().await.clone() {
-            None => Err("Connect Twitch first (Settings, Connect Twitch).".to_string()),
-            Some(c) => c.search_categories(query.trim()).await.map_err(twitch_err),
+        let result = match self.twitch_client().await {
+            None => Err(CONNECT_TWITCH.to_string()),
+            Some(c) => c.search_categories(query.trim()).await.map_err(|e| twitch_err(&c, e)),
         };
         self.send(Ev::Categories { req, result });
     }
@@ -385,15 +495,9 @@ impl Backend {
                     return Err("Twitch titles can be at most 140 characters.".to_string());
                 }
             }
-            let client = self.twitch.read().await.clone().ok_or("Connect Twitch first (Settings, Connect Twitch).")?;
-            client.update_channel(title.as_deref().map(str::trim), category_id.as_deref()).await.map_err(|e| {
-                if e.is_unauthorized() {
-                    "Twitch did not allow the change. Disconnect and connect Twitch again in Settings so Sylva Control can ask for permission to edit your title and category.".to_string()
-                } else {
-                    e.to_string()
-                }
-            })?;
-            client.channel_info().await.map_err(twitch_err)
+            let client = self.twitch_client().await.ok_or(CONNECT_TWITCH)?;
+            client.update_channel(title.as_deref().map(str::trim), category_id.as_deref()).await.map_err(|e| twitch_err(&client, e))?;
+            client.channel_info().await.map_err(|e| twitch_err(&client, e))
         }
         .await;
         self.send(Ev::ChannelSaved(r));
@@ -475,9 +579,9 @@ impl Backend {
         let result = match twitch::finish_device_flow(&http, twitch::ID_BASE, &client_id, &code, &cancel).await {
             Ok(tokens) => {
                 let login = tokens.login.clone();
-                match (secrets::save_twitch(&tokens), twitch_client(tokens, self.notify.clone())) {
-                    (Ok(()), Ok(c)) => {
-                        *self.twitch.write().await = Some(c);
+                match (secrets::save_twitch(&tokens), self.new_twitch_session(tokens)) {
+                    (Ok(()), Ok(s)) => {
+                        self.set_twitch(Some(s)).await;
                         Ok(login)
                     }
                     (Err(e), _) | (_, Err(e)) => Err(e),
@@ -499,7 +603,7 @@ impl Backend {
     }
 
     pub async fn twitch_sign_out(self: Arc<Self>) {
-        *self.twitch.write().await = None;
+        self.set_twitch(None).await;
         let notice = secrets::clear_twitch().err();
         self.send_auth(notice).await;
     }
@@ -550,17 +654,34 @@ impl Backend {
     }
 }
 
-/// A Twitch client that writes refreshed tokens back to the credential store.
-pub fn twitch_client(tokens: TwitchTokens, notify: Notify) -> Result<Arc<TwitchClient>, String> {
-    let c = TwitchClient::new(
-        tokens,
-        Some(Box::new(|t: &TwitchTokens| {
-            if let Err(e) = secrets::save_twitch(t) {
-                log::warn!("{e}");
-            }
-        })),
-    )
-    .map_err(|e| e.to_string())?;
-    c.on_lost(move || notify(Ev::TwitchRejected));
-    Ok(c)
+/// Checks the Twitch sign-in at once, then whenever the client asks (hourly, or before the
+/// token runs out). While Twitch cannot be reached it tries again from 30 seconds up to 15
+/// minutes apart. It ends when the sign-in is replaced or Twitch ends it; the client's
+/// `on_change` has told the window by then.
+async fn watch_twitch(client: Arc<TwitchClient>, stop: CancellationToken) {
+    const FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+    const MAX_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+    let mut retry = FIRST_RETRY;
+    loop {
+        let wait = tokio::select! {
+            _ = stop.cancelled() => return,
+            r = client.check() => match r {
+                Ok(next) => {
+                    retry = FIRST_RETRY;
+                    next
+                }
+                Err(_) if client.is_lost() => return,
+                Err(e) => {
+                    log::warn!("Twitch check: {e}");
+                    let w = retry;
+                    retry = (retry * 2).min(MAX_RETRY);
+                    w
+                }
+            },
+        };
+        tokio::select! {
+            _ = stop.cancelled() => return,
+            _ = tokio::time::sleep(wait) => {}
+        }
+    }
 }
