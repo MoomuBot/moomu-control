@@ -290,10 +290,10 @@ impl App {
         };
         let items = [
             ev(0, K::Follow, "channel.follow", "MossyRiver", None, None),
-            ev(1, K::Cheer, "channel.cheer", "pinecone_42", Some(500.0), Some("that clutch was unreal, keep it up")),
+            ev(1, K::Cheer, "channel.cheer", "pinecone_42", Some(500.0), Some("that clutch was unreal 🔥🔥 keep it up ❤️")),
             ev(2, K::Subscriber, "channel.subscribe", "fernlight", None, None),
             ev(3, K::Raid, "channel.raid", "SlowCanopy", Some(84.0), None),
-            ev(4, K::Tip, "tip", "Willow", Some(5.0), Some("for the coffee fund")),
+            ev(4, K::Tip, "tip", "Willow 🌿", Some(5.0), Some("for the coffee fund")),
             ev(5, K::Follow, "channel.follow", "birchbark", None, None),
         ];
         self.feed = items.into_iter().map(|a| FeedItem { a, expires: None, born: -1.0 }).collect();
@@ -1344,7 +1344,7 @@ impl App {
                 let corners = CornerRadius { nw: if k == 0 { 12 } else { 0 }, ne: if k == 0 { 12 } else { 0 }, sw: if k == n - 1 { 12 } else { 0 }, se: if k == n - 1 { 12 } else { 0 } };
                 p.rect_filled(r, corners, ROW_HOVER);
             }
-            if let Some(id) = paint_item(ui, &self.icons, &a, l, r, hovered, fresh, compact, self.busy.contains(&format!("replay:{}", a.id))) {
+            if let Some(id) = paint_item(ui, &self.icons, &self.images, &a, l, r, hovered, fresh, compact, self.busy.contains(&format!("replay:{}", a.id))) {
                 self.busy.insert(format!("replay:{id}"));
                 let b = self.backend.clone();
                 self.run(b.replay(id));
@@ -2099,6 +2099,8 @@ struct RowLayout {
     h: f32,
     title: Arc<egui::Galley>,
     msg: Option<Arc<egui::Galley>>,
+    title_marks: Vec<sylva_look::emoji::Mark>,
+    msg_marks: Vec<sylva_look::emoji::Mark>,
     pills: Vec<(Arc<egui::Galley>, bool)>,
     time: Arc<egui::Galley>,
     text_h: f32,
@@ -2110,12 +2112,20 @@ fn layout_item(p: &egui::Painter, a: &Activity, w: f32, compact: bool) -> RowLay
     let side_w = 64.0 + 8.0 + 30.0;
     let tw = (w - 16.0 - tile_w - 14.0 - 14.0 - side_w - 16.0).max(60.0);
     let mut job = LayoutJob::default();
+    let (mut title_marks, mut msg_marks) = (Vec::new(), Vec::new());
+    let mut count = 0;
     for (t, bold) in &d.parts {
-        job.append(t, 0.0, fmt(if *bold { semibold(14.0) } else { regular(14.0) }, if *bold { TEXT } else { TEXT_2 }));
+        let font = if *bold { semibold(14.0) } else { regular(14.0) };
+        let shown = sylva_look::emoji::swap(p, t, &font, count, &mut title_marks);
+        count += shown.chars().count();
+        job.append(&shown, 0.0, fmt(font, if *bold { TEXT } else { TEXT_2 }));
     }
     job.wrap.max_width = tw;
     let title = p.layout_job(job);
-    let msg = d.message.as_ref().map(|m| para(p, m.clone(), regular(12.5), FAINT, tw, 2));
+    let msg = d.message.as_ref().map(|m| {
+        let shown = sylva_look::emoji::swap(p, m, &regular(12.5), 0, &mut msg_marks);
+        para(p, shown, regular(12.5), FAINT, tw, 2)
+    });
     let mut pills: Vec<(Arc<egui::Galley>, bool)> = d.pills.iter().map(|t| (p.layout_no_wrap(t.clone(), regular(11.5), MUTED), false)).collect();
     if a.test {
         pills.push((p.layout_no_wrap("test".into(), mono(11.5), SAGE), true));
@@ -2141,12 +2151,12 @@ fn layout_item(p: &egui::Painter, a: &Activity, w: f32, compact: bool) -> RowLay
     let pad = if compact { 7.0 } else { 12.0 };
     let h = (text_h + 2.0 * pad).max(if compact { 46.0 } else { 60.0 });
     let time = p.layout_no_wrap(ago(a.created_at.as_deref()), regular(12.5), FAINT);
-    RowLayout { h, title, msg, pills, time, text_h }
+    RowLayout { h, title, msg, title_marks, msg_marks, pills, time, text_h }
 }
 
 /// Paints one activity row. Returns the id to replay when its button was pressed.
 #[allow(clippy::too_many_arguments)]
-fn paint_item(ui: &mut egui::Ui, icons: &Icons, a: &Activity, l: RowLayout, r: Rect, hovered: bool, fresh: f32, compact: bool, busy: bool) -> Option<String> {
+fn paint_item(ui: &mut egui::Ui, icons: &Icons, images: &Images, a: &Activity, l: RowLayout, r: Rect, hovered: bool, fresh: f32, compact: bool, busy: bool) -> Option<String> {
     let p = ui.painter().clone();
     let alpha = fresh;
     let dy = (1.0 - fresh) * 5.0;
@@ -2162,10 +2172,13 @@ fn paint_item(ui: &mut egui::Ui, icons: &Icons, a: &Activity, l: RowLayout, r: R
     if alpha >= 1.0 {
         p.galley(pos2(tx, ty + (20.0 - l.title.rows.first().map_or(20.0, |r| r.height())).max(0.0) / 2.0), l.title.clone(), TEXT);
     }
+    let title_pos = pos2(tx, ty + (20.0 - l.title.rows.first().map_or(20.0, |r| r.height())).max(0.0) / 2.0);
+    sylva_look::emoji::paint(&p, images, title_pos, &l.title, &l.title_marks, Color32::WHITE.gamma_multiply(alpha));
     ty += th;
     if let Some(m) = &l.msg {
         ty += 2.0;
         p.galley(pos2(tx, ty), m.clone(), TEXT);
+        sylva_look::emoji::paint(&p, images, pos2(tx, ty), m, &l.msg_marks, Color32::WHITE.gamma_multiply(alpha));
         ty += m.size().y;
     }
     if !l.pills.is_empty() {
