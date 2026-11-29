@@ -3,6 +3,7 @@
 //! toasts and the frameless window's title bar) drawn by hand with egui.
 
 pub mod chrome;
+pub mod emoji;
 pub mod icons;
 pub mod images;
 pub mod theme;
