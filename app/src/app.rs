@@ -148,6 +148,8 @@ pub struct App {
     twitch_dialog: bool,
     tw_code: Option<DeviceCode>,
     tw_busy: bool,
+    /// A sign-in Twitch or Sylva stopped accepting, shown as a banner with a way to fix it.
+    problem: Option<Problem>,
     update: Option<UpdateInfo>,
     update_supported: bool,
     announced_behind: u32,
@@ -237,6 +239,7 @@ impl App {
             twitch_dialog: false,
             tw_code: None,
             tw_busy: false,
+            problem: None,
             update: None,
             update_supported: false,
             announced_behind: 0,
@@ -261,6 +264,9 @@ impl App {
     fn demo(&mut self) {
         self.auth.sylva = Some(pine_core::sylva::SylvaChannel { key: "demo".into(), name: Some("Josh".into()), login: Some("haruxee".into()), avatar: None });
         self.auth.twitch = Some("haruxee".into());
+        if std::env::var_os("SYLVA_CONTROL_DEMO_PROBLEM").is_some() {
+            self.problem = Some(Problem::Twitch);
+        }
         self.restored = true;
         self.feed_loaded = true;
         self.followers = Some("12,408".into());
@@ -501,7 +507,8 @@ impl App {
                     }
                     self.sr = s;
                 }
-                Ev::SylvaUnauthorized => self.toast(ctx, "Sylva no longer accepts Sylva Control. Sign out and sign in again.", true),
+                Ev::SylvaUnauthorized => self.problem = Some(Problem::Sylva),
+                Ev::TwitchRejected => self.problem = Some(Problem::Twitch),
                 Ev::Done { key, result, ok_text } => {
                     self.busy.remove(&key);
                     match result {
@@ -564,6 +571,13 @@ impl App {
         let twitch_changed = self.auth.twitch != a.twitch;
         self.auth = a;
         self.restored = true;
+        // A fresh sign-in, or none at all, ends the banner about it.
+        if self.auth.twitch.is_none() || twitch_changed {
+            self.problem = self.problem.filter(|p| *p != Problem::Twitch);
+        }
+        if before != after {
+            self.problem = self.problem.filter(|p| *p != Problem::Sylva);
+        }
         if let Some(n) = notice {
             self.toast(ctx, n, true);
         }
@@ -708,6 +722,50 @@ impl App {
         }
         let length = if length > 0 { length } else if sch.duration > 0 { sch.duration } else { 60 } as f64;
         (now < last + length).then_some((last, length))
+    }
+
+    /// A banner when Twitch or Sylva stopped accepting the sign-in. Returns the height it takes.
+    fn problem_banner(&mut self, ui: &mut egui::Ui, panel: Rect) -> f32 {
+        let Some(problem) = self.problem else { return 0.0 };
+        let (text, buttons): (&str, Vec<Button>) = match problem {
+            Problem::Twitch => (
+                "Twitch no longer accepts Sylva Control. A permission may have been removed, or the sign-in expired.",
+                vec![Button::new("Reconnect Twitch").primary().sm(), Button::new("Disconnect").danger().sm()],
+            ),
+            Problem::Sylva => ("Sylva no longer accepts Sylva Control. Sign in again to keep alerts and activity coming.", vec![Button::new("Sign in again").primary().sm()]),
+        };
+        let w = panel.width() - 32.0;
+        let sizes: Vec<egui::Vec2> = buttons.iter().map(|b| b.measure(ui)).collect();
+        let btn_w: f32 = sizes.iter().map(|s| s.x + 8.0).sum();
+        let g = ui.painter().layout(text.into(), regular(13.0), TEXT, (w - 32.0 - btn_w).max(160.0));
+        let h = (g.size().y + 24.0).max(54.0);
+        let card = Rect::from_min_size(pos2(panel.left() + 16.0, panel.top() + 12.0), vec2(w, h));
+        ui.painter().rect_filled(card, R_ITEM, SURFACE);
+        ui.painter().galley(pos2(card.left() + 16.0, card.center().y - g.size().y / 2.0), g, TEXT);
+        let mut rx = card.right() - 16.0;
+        let mut clicked: Option<usize> = None;
+        for (i, (b, s)) in buttons.into_iter().zip(sizes).enumerate().rev() {
+            let r = Rect::from_min_size(pos2(rx - s.x, card.center().y - s.y / 2.0), s);
+            if b.show_at(ui, &self.icons, r, Id::unique(("problem", i))).clicked() {
+                clicked = Some(i);
+            }
+            rx -= s.x + 8.0;
+        }
+        match (problem, clicked) {
+            (Problem::Twitch, Some(0)) => self.open_twitch_dialog(),
+            (Problem::Twitch, Some(1)) => {
+                self.problem = None;
+                let b = self.backend.clone();
+                self.run(b.twitch_sign_out());
+            }
+            (Problem::Sylva, Some(0)) => {
+                self.problem = None;
+                let b = self.backend.clone();
+                self.run(b.sylva_sign_out());
+            }
+            _ => {}
+        }
+        h + 12.0
     }
 
     fn open_twitch_dialog(&mut self) {
@@ -2095,6 +2153,12 @@ impl FeedScope {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Problem {
+    Twitch,
+    Sylva,
+}
+
 struct RowLayout {
     h: f32,
     title: Arc<egui::Galley>,
@@ -2238,7 +2302,8 @@ impl eframe::App for App {
         } else {
             let panel = Rect::from_min_max(pos2(body.left() + 8.0, body.top()), body.max);
             ui.painter().rect_filled(panel, CornerRadius { nw: R_PANEL, ne: R_PANEL, ..Default::default() }, BG);
-            self.main_panel(ui, panel, fw);
+            let banner = self.problem_banner(ui, panel);
+            self.main_panel(ui, Rect::from_min_max(pos2(panel.left(), panel.top() + banner), panel.max), fw);
         }
         self.settings_modal(&ctx);
         self.twitch_dialog(&ctx);

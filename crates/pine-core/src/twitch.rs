@@ -195,6 +195,8 @@ pub struct TwitchClient {
     http: reqwest::Client,
     tokens: Mutex<TwitchTokens>,
     on_refresh: Option<RefreshHook>,
+    on_lost: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    lost: std::sync::atomic::AtomicBool,
     id_base: String,
     api_base: String,
 }
@@ -214,6 +216,8 @@ impl TwitchClient {
             http: http_client()?,
             tokens: Mutex::new(tokens),
             on_refresh,
+            on_lost: std::sync::OnceLock::new(),
+            lost: std::sync::atomic::AtomicBool::new(false),
             id_base: id_base.trim_end_matches('/').to_string(),
             api_base: api_base.trim_end_matches('/').to_string(),
         }))
@@ -223,7 +227,22 @@ impl TwitchClient {
         self.tokens.lock().await.clone()
     }
 
+    /// Runs `f` once if Twitch stops accepting this sign-in (revoked, expired or changed).
+    pub fn on_lost(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_lost.set(Box::new(f));
+    }
+
     async fn refresh(&self) -> Result<()> {
+        let r = self.refresh_inner().await;
+        if matches!(r, Err(Error::Unauthorized { .. })) && !self.lost.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if let Some(f) = self.on_lost.get() {
+                f();
+            }
+        }
+        r
+    }
+
+    async fn refresh_inner(&self) -> Result<()> {
         let mut t = self.tokens.lock().await;
         let Some(rt) = t.refresh_token.clone() else {
             return Err(Error::Unauthorized { status: 401, body: "Twitch session expired".into() });
