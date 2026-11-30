@@ -26,8 +26,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgwMjM3OURFNEE0MUM0MEMKUldRTXhFRkszbmtqZ09MZUdHS3V6VlRHd1Ivamhod0FpVUFUdVdya2FjNlFrUjRncFhtbWpLODUK";
-const UPDATE_URL: &str =
-    "https://github.com/SylvaBot/sylva-control/releases/latest/download/latest.json";
+const UPDATE_URL: &str = "https://github.com/SylvaBot/sylva-control/releases/latest/download/latest.json";
 
 /// Where this binary was built from. For a source checkout this is `<repo>/app`.
 const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
@@ -68,18 +67,11 @@ fn git(root: &Path, args: &[&str]) -> Result<Output, String> {
 
 fn check_blocking() -> Result<UpdateInfo, String> {
     let Some(root) = repo_root() else {
-        return Ok(UpdateInfo {
-            supported: false,
-            behind: 0,
-            changes: vec![],
-        });
+        return Ok(UpdateInfo { supported: false, behind: 0, changes: vec![] });
     };
     git(&root, &["fetch", "--quiet", "origin"])?;
     let count = git(&root, &["rev-list", "--count", "HEAD..@{u}"])?;
-    let behind: u32 = String::from_utf8_lossy(&count.stdout)
-        .trim()
-        .parse()
-        .unwrap_or(0);
+    let behind: u32 = String::from_utf8_lossy(&count.stdout).trim().parse().unwrap_or(0);
     let changes = if behind > 0 {
         let log = git(&root, &["log", "--format=%s", "-n", "10", "HEAD..@{u}"])?;
         String::from_utf8_lossy(&log.stdout)
@@ -90,25 +82,15 @@ fn check_blocking() -> Result<UpdateInfo, String> {
     } else {
         vec![]
     };
-    Ok(UpdateInfo {
-        supported: true,
-        behind,
-        changes,
-    })
+    Ok(UpdateInfo { supported: true, behind, changes })
 }
 
 /// Is there a newer version? For a git checkout, new commits; for an installed copy, a newer release.
 pub async fn check(notify: Notify, manual: bool) {
     let r = if repo_root().is_none() {
-        tokio::task::spawn_blocking(check_release)
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
+        tokio::task::spawn_blocking(check_release).await.map_err(|e| e.to_string()).and_then(|r| r)
     } else {
-        tokio::task::spawn_blocking(check_blocking)
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
+        tokio::task::spawn_blocking(check_blocking).await.map_err(|e| e.to_string()).and_then(|r| r)
     };
     notify(Ev::Update(r, manual));
 }
@@ -122,9 +104,7 @@ fn check_release_update() -> Result<Option<cargo_packager_updater::Update>, Stri
             ..Default::default()
         }),
     };
-    let current: semver::Version = env!("CARGO_PKG_VERSION")
-        .parse()
-        .map_err(|e: semver::Error| e.to_string())?;
+    let current: semver::Version = env!("CARGO_PKG_VERSION").parse().map_err(|e: semver::Error| e.to_string())?;
     cargo_packager_updater::check_update(current, config).map_err(|e| e.to_string())
 }
 
@@ -134,26 +114,11 @@ fn check_release() -> Result<UpdateInfo, String> {
         Some(u) => {
             let mut changes = vec![format!("Sylva Control {}", u.version)];
             if let Some(notes) = u.body.as_deref() {
-                changes.extend(
-                    notes
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .take(9)
-                        .map(str::to_string),
-                );
+                changes.extend(notes.lines().map(str::trim).filter(|l| !l.is_empty()).take(9).map(str::to_string));
             }
-            UpdateInfo {
-                supported: true,
-                behind: 1,
-                changes,
-            }
+            UpdateInfo { supported: true, behind: 1, changes }
         }
-        None => UpdateInfo {
-            supported: true,
-            behind: 0,
-            changes: vec![],
-        },
+        None => UpdateInfo { supported: true, behind: 0, changes: vec![] },
     })
 }
 
@@ -193,18 +158,11 @@ fn run_release_update(notify: &Notify) -> Result<(), String> {
 /// Progress for the window while an update runs: "download", "build", "restart" or "error"
 /// (git checkouts); "fetch", "restart" or "error" (installed copies).
 fn emit(notify: &Notify, step: &'static str, text: impl Into<String>) {
-    notify(Ev::UpdateStatus {
-        step,
-        text: text.into(),
-    });
+    notify(Ev::UpdateStatus { step, text: text.into() });
 }
 
 fn old_exe_path(exe: &Path) -> PathBuf {
-    exe.with_file_name(if cfg!(windows) {
-        "pine.old.exe"
-    } else {
-        "pine.old"
-    })
+    exe.with_file_name(if cfg!(windows) { "pine.old.exe" } else { "pine.old" })
 }
 
 /// Delete the previous build left behind by the last update. Called at startup.
@@ -215,16 +173,13 @@ pub fn clean_up_old_build() {
 }
 
 fn run_update(notify: &Notify) -> Result<(), String> {
-    let root =
-        repo_root().ok_or("Updates only work when Sylva Control runs from its git folder.")?;
+    let root = repo_root().ok_or("Updates only work when Sylva Control runs from its git folder.")?;
 
     emit(notify, "download", "Downloading the latest changes");
     git(&root, &["pull", "--ff-only"])?;
 
     let release = !cfg!(debug_assertions);
-    let target = root
-        .join("target")
-        .join(if release { "release" } else { "debug" });
+    let target = root.join("target").join(if release { "release" } else { "debug" });
     let exe_name = if cfg!(windows) { "pine.exe" } else { "pine" };
     let new_exe = target.join(exe_name);
 
@@ -235,8 +190,7 @@ fn run_update(notify: &Notify) -> Result<(), String> {
     let moved = if same {
         let old = old_exe_path(&new_exe);
         let _ = std::fs::remove_file(&old);
-        std::fs::rename(&new_exe, &old)
-            .map_err(|e| format!("could not prepare the update: {e}"))?;
+        std::fs::rename(&new_exe, &old).map_err(|e| format!("could not prepare the update: {e}"))?;
         Some(old)
     } else {
         None
@@ -277,11 +231,7 @@ fn run_update(notify: &Notify) -> Result<(), String> {
             if let Some(rest) = l.strip_prefix("Compiling ") {
                 compiled += 1;
                 let name = rest.split_whitespace().next().unwrap_or(rest);
-                emit(
-                    notify,
-                    "build",
-                    format!("Building {name} ({compiled} done)"),
-                );
+                emit(notify, "build", format!("Building {name} ({compiled} done)"));
             }
             tail.push(line);
             if tail.len() > 12 {
@@ -310,11 +260,7 @@ pub fn apply(notify: Notify) {
         return;
     }
     std::thread::spawn(move || {
-        let r = if repo_root().is_none() {
-            run_release_update(&notify)
-        } else {
-            run_update(&notify)
-        };
+        let r = if repo_root().is_none() { run_release_update(&notify) } else { run_update(&notify) };
         match r {
             Ok(()) => std::process::exit(0),
             Err(e) => emit(&notify, "error", e),

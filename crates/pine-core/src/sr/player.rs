@@ -83,18 +83,9 @@ pub fn player(
     cancel: CancellationToken,
 ) -> (PlayerHandle, impl std::future::Future<Output = ()> + Send) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let (state_tx, state_rx) = watch::channel(PlayerState {
-        volume: 60,
-        ..Default::default()
-    });
+    let (state_tx, state_rx) = watch::channel(PlayerState { volume: 60, ..Default::default() });
     let run = Player::new(client, key, state_tx).run(rx, cancel);
-    (
-        PlayerHandle {
-            tx,
-            state: state_rx,
-        },
-        run,
-    )
+    (PlayerHandle { tx, state: state_rx }, run)
 }
 
 struct Player {
@@ -121,10 +112,7 @@ impl Player {
             client,
             key,
             queue: Queue::default(),
-            state: PlayerState {
-                volume: 60,
-                ..Default::default()
-            },
+            state: PlayerState { volume: 60, ..Default::default() },
             out,
             wants_play: false,
             started: None,
@@ -183,19 +171,12 @@ impl Player {
             playing: self.state.playing,
             position_ms: self.state.position_ms,
             volume: self.state.volume,
-            status: self
-                .state
-                .status
-                .clone()
-                .or_else(|| self.state.loading.then(|| "Starting it in Spotify".into())),
+            status: self.state.status.clone().or_else(|| self.state.loading.then(|| "Starting it in Spotify".into())),
         };
         let changed = match &self.last_report {
             None => true,
             Some(old) => {
-                old.song_id != p.song_id
-                    || old.playing != p.playing
-                    || old.volume != p.volume
-                    || old.status != p.status
+                old.song_id != p.song_id || old.playing != p.playing || old.volume != p.volume || old.status != p.status
             }
         };
         if !(heartbeat || changed) {
@@ -242,20 +223,13 @@ impl Player {
 
     /// Start the song up now in Spotify, where the last session left it.
     async fn start(&mut self) {
-        let Some(song) = self.queue.current().cloned() else {
-            return;
-        };
+        let Some(song) = self.queue.current().cloned() else { return };
         if song.track.is_empty() {
-            self.fail("This song was asked for on YouTube before Spotify, so it can't play".into())
-                .await;
+            self.fail("This song was asked for on YouTube before Spotify, so it can't play".into()).await;
             return;
         }
         let p = &self.queue.view().playback;
-        let from = if p.song_id == Some(song.id) {
-            p.position_ms
-        } else {
-            0
-        };
+        let from = if p.song_id == Some(song.id) { p.position_ms } else { 0 };
         self.state.loading = true;
         self.publish();
         let r = self.spotify.play(&song.track, from).await;
@@ -269,9 +243,7 @@ impl Player {
                 self.state.status = None;
                 self.failures = 0;
             }
-            Err(e @ SpotifyError::Other(_)) => {
-                self.fail(format!("Could not start this song: {e}")).await
-            }
+            Err(e @ SpotifyError::Other(_)) => self.fail(format!("Could not start this song: {e}")).await,
             // Spotify closed, no Premium, not connected: skipping would not help.
             Err(e) => {
                 self.state.playing = false;
@@ -300,11 +272,7 @@ impl Player {
         let from = self.queue.current().map(|s| s.id);
         // The answer and the `songs` frame both carry the new queue; take the
         // answer now so the next song starts without waiting for the frame.
-        match self
-            .client
-            .songs_action(&self.key, "next", serde_json::json!({ "from": from }))
-            .await
-        {
+        match self.client.songs_action(&self.key, "next", serde_json::json!({ "from": from })).await {
             Ok(v) => Box::pin(self.take_view(v)).await,
             Err(e) => log::warn!("could not move to the next song: {e}"),
         }
@@ -312,9 +280,7 @@ impl Player {
 
     /// Ask Spotify what it is doing, and move on when our track ended.
     async fn poll(&mut self) {
-        let Some(ours) = self.started.clone() else {
-            return;
-        };
+        let Some(ours) = self.started.clone() else { return };
         let now = match self.spotify.now().await {
             Ok(n) => n,
             Err(e @ (SpotifyError::NotConnected(_) | SpotifyError::Premium)) => {
@@ -356,8 +322,7 @@ impl Player {
         self.state.loaded = None;
         self.state.playing = false;
         self.wants_play = false;
-        self.state.status =
-            Some("Spotify is playing something else. Press play to go back to the requests".into());
+        self.state.status = Some("Spotify is playing something else. Press play to go back to the requests".into());
     }
 
     async fn ended(&mut self) {
@@ -367,8 +332,7 @@ impl Player {
     }
 
     async fn control(&mut self, c: SongControl) {
-        let ours =
-            self.started.is_some() && self.state.loaded == self.queue.current().map(|s| s.id);
+        let ours = self.started.is_some() && self.state.loaded == self.queue.current().map(|s| s.id);
         let r = match c {
             SongControl::Play => {
                 self.wants_play = true;
@@ -398,11 +362,7 @@ impl Player {
                 if !ours {
                     return;
                 }
-                let to = if self.state.duration_ms > 0 {
-                    position_ms.min(self.state.duration_ms)
-                } else {
-                    position_ms
-                };
+                let to = if self.state.duration_ms > 0 { position_ms.min(self.state.duration_ms) } else { position_ms };
                 self.state.position_ms = to;
                 // A seek is news for everyone showing the position.
                 self.last_report = None;

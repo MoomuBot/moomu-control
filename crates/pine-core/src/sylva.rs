@@ -85,10 +85,7 @@ pub async fn finish_device_flow(
             "access_denied" => return Err(Error::Other("you pressed Deny in the browser".into())),
             "expired_token" => return Err(Error::Other("the code expired. Try again.".into())),
             other => {
-                return Err(Error::Http {
-                    status: status.as_u16(),
-                    body: other.to_string(),
-                });
+                return Err(Error::Http { status: status.as_u16(), body: other.to_string() });
             }
         }
     }
@@ -116,20 +113,12 @@ pub struct SylvaClient {
 
 impl SylvaClient {
     pub fn new(token: impl Into<String>) -> Result<Self> {
-        Ok(Self {
-            http: http_client()?,
-            base: BASE.into(),
-            token: token.into(),
-        })
+        Ok(Self { http: http_client()?, base: BASE.into(), token: token.into() })
     }
 
     /// A client for another Sylva, such as a local one under test.
     pub fn with_base(token: impl Into<String>, base: impl Into<String>) -> Result<Self> {
-        Ok(Self {
-            http: http_client()?,
-            base: base.into(),
-            token: token.into(),
-        })
+        Ok(Self { http: http_client()?, base: base.into(), token: token.into() })
     }
 
     pub fn token(&self) -> &str {
@@ -138,12 +127,7 @@ impl SylvaClient {
 
     /// The account's own channel (the first one Sylva lists).
     pub async fn channel(&self) -> Result<SylvaChannel> {
-        let resp = self
-            .http
-            .get(format!("{}/v1/me", self.base))
-            .bearer_auth(&self.token)
-            .send()
-            .await?;
+        let resp = self.http.get(format!("{}/v1/me", self.base)).bearer_auth(&self.token).send().await?;
         let me: Value = check(resp).await?.json().await?;
         let first = me
             .get("channels")
@@ -179,11 +163,7 @@ impl SylvaClient {
     pub async fn alerts(&self, key: &str, action: &str) -> Result<AlertState> {
         let resp = self
             .http
-            .post(format!(
-                "{}/v1/channels/{}/alerts/{action}",
-                self.base,
-                enc(key)
-            ))
+            .post(format!("{}/v1/channels/{}/alerts/{action}", self.base, enc(key)))
             .bearer_auth(&self.token)
             .send()
             .await?;
@@ -214,17 +194,10 @@ impl SylvaClient {
 
     /// Send a held tip to the stream (`approve`) or refund it (`reject`).
     pub async fn tip_action(&self, key: &str, id: &str, action: &str) -> Result<()> {
-        let id: String = id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
+        let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         let resp = self
             .http
-            .post(format!(
-                "{}/v1/channels/{}/tips/{id}/{action}",
-                self.base,
-                enc(key)
-            ))
+            .post(format!("{}/v1/channels/{}/tips/{id}/{action}", self.base, enc(key)))
             .bearer_auth(&self.token)
             .send()
             .await?;
@@ -245,23 +218,11 @@ impl SylvaClient {
 
     /// Change the song queue: `next`, `clear`, `settings`, `control`,
     /// `{id}/remove` or `{id}/move`. Returns the queue after it.
-    pub async fn songs_action(
-        &self,
-        key: &str,
-        action: &str,
-        body: Value,
-    ) -> Result<crate::sr::SongsView> {
-        let action: String = action
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '/')
-            .collect();
+    pub async fn songs_action(&self, key: &str, action: &str, body: Value) -> Result<crate::sr::SongsView> {
+        let action: String = action.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '/').collect();
         let resp = self
             .http
-            .post(format!(
-                "{}/v1/channels/{}/songs/{action}",
-                self.base,
-                enc(key)
-            ))
+            .post(format!("{}/v1/channels/{}/songs/{action}", self.base, enc(key)))
             .bearer_auth(&self.token)
             .json(&body)
             .send()
@@ -276,20 +237,14 @@ impl SylvaClient {
         let q = if fresh { "?fresh=1" } else { "" };
         let resp = self
             .http
-            .get(format!(
-                "{}/v1/channels/{}/songs/spotify/token{q}",
-                self.base,
-                enc(key)
-            ))
+            .get(format!("{}/v1/channels/{}/songs/spotify/token{q}", self.base, enc(key)))
             .bearer_auth(&self.token)
             .send()
             .await?;
         let v: Value = check(resp).await?.json().await?;
         match v["accessToken"].as_str() {
             Some(t) => Ok((t.to_string(), v["expiresAt"].as_i64().unwrap_or(0))),
-            None => Err(crate::error::Error::Other(
-                "Sylva sent no Spotify token".into(),
-            )),
+            None => Err(crate::error::Error::Other("Sylva sent no Spotify token".into())),
         }
     }
 
@@ -297,11 +252,7 @@ impl SylvaClient {
     pub async fn report_playback(&self, key: &str, p: &crate::sr::Playback) -> Result<()> {
         let resp = self
             .http
-            .post(format!(
-                "{}/v1/channels/{}/songs/player",
-                self.base,
-                enc(key)
-            ))
+            .post(format!("{}/v1/channels/{}/songs/player", self.base, enc(key)))
             .bearer_auth(&self.token)
             .json(p)
             .send()
@@ -314,11 +265,7 @@ impl SylvaClient {
     pub async fn replay(&self, key: &str, seq: u64) -> Result<()> {
         let resp = self
             .http
-            .post(format!(
-                "{}/v1/channels/{}/alerts/replay/{seq}",
-                self.base,
-                enc(key)
-            ))
+            .post(format!("{}/v1/channels/{}/alerts/replay/{seq}", self.base, enc(key)))
             .bearer_auth(&self.token)
             .send()
             .await?;
@@ -329,9 +276,7 @@ impl SylvaClient {
 
 /// Channel keys look like `twitch:12826`; the dashboard puts them in paths as they are.
 fn enc(key: &str) -> String {
-    key.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_'))
-        .collect()
+    key.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_')).collect()
 }
 
 /// The alert queue, as Sylva reports it.
@@ -352,12 +297,7 @@ pub struct AlertState {
 /// event's sequence number, which is what a replay takes.
 pub fn from_sylva(e: &Value) -> Option<Activity> {
     let seq = e.get("seq")?.as_u64()?;
-    let text = |k: &str| {
-        e.get(k)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
+    let text = |k: &str| e.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     let kind = match e.get("kind")?.as_str()? {
         "chat" => return None,
         "follow" => ActivityKind::Follow,
@@ -371,12 +311,7 @@ pub fn from_sylva(e: &Value) -> Option<Activity> {
         _ => ActivityKind::Other,
     };
     let actor = e.get("actor");
-    let actor_text = |k: &str| {
-        actor
-            .and_then(|a| a.get(k))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
+    let actor_text = |k: &str| actor.and_then(|a| a.get(k)).and_then(Value::as_str).map(str::to_string);
     Some(Activity {
         id: seq.to_string(),
         kind,
@@ -404,9 +339,7 @@ pub fn from_sylva(e: &Value) -> Option<Activity> {
 pub enum LiveStatus {
     Connecting,
     Live,
-    Reconnecting {
-        reason: String,
-    },
+    Reconnecting { reason: String },
     /// Sylva no longer accepts the token (the app was removed). Sign in again.
     Unauthorized,
 }
@@ -448,17 +381,11 @@ pub async fn run_live(
                 return;
             }
             Err(e) => {
-                let _ = tx
-                    .send(LiveEvent::Status(LiveStatus::Reconnecting {
-                        reason: e.to_string(),
-                    }))
-                    .await;
+                let _ = tx.send(LiveEvent::Status(LiveStatus::Reconnecting { reason: e.to_string() })).await;
             }
             Ok(()) => {
                 let _ = tx
-                    .send(LiveEvent::Status(LiveStatus::Reconnecting {
-                        reason: "connection closed".into(),
-                    }))
+                    .send(LiveEvent::Status(LiveStatus::Reconnecting { reason: "connection closed".into() }))
                     .await;
             }
         }
@@ -477,14 +404,8 @@ async fn session(
     tx: &mpsc::Sender<LiveEvent>,
     backoff: &mut Duration,
 ) -> Result<()> {
-    let url = format!(
-        "{}/v1/channels/{}/ws",
-        client.base.replacen("http", "ws", 1),
-        enc(key)
-    );
-    let mut req = url
-        .into_client_request()
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let url = format!("{}/v1/channels/{}/ws", client.base.replacen("http", "ws", 1), enc(key));
+    let mut req = url.into_client_request().map_err(|e| Error::Other(e.to_string()))?;
     let auth = format!("Bearer {}", client.token)
         .parse()
         .map_err(|_| Error::Other("bad token".into()))?;
@@ -494,24 +415,16 @@ async fn session(
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => {
             let status = r.status().as_u16();
             return Err(if status == 401 || status == 403 {
-                Error::Unauthorized {
-                    status,
-                    body: String::new(),
-                }
+                Error::Unauthorized { status, body: String::new() }
             } else {
-                Error::Http {
-                    status,
-                    body: String::new(),
-                }
+                Error::Http { status, body: String::new() }
             });
         }
         Err(e) => return Err(Error::Other(e.to_string())),
     };
     let (mut sink, mut stream) = ws.split();
     let hello = json!({ "type": "hello", "role": "feed", "lastSeq": *last_seq }).to_string();
-    sink.send(Message::Text(hello))
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    sink.send(Message::Text(hello)).await.map_err(|e| Error::Other(e.to_string()))?;
 
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;

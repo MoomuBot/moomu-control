@@ -12,8 +12,7 @@ fn main() {
         res.set("OriginalFilename", "Sylva Control.exe");
         res.set("InternalName", "sylva-control");
         res.set_manifest(MANIFEST);
-        res.compile()
-            .expect("could not embed the Windows resources");
+        res.compile().expect("could not embed the Windows resources");
     }
 }
 

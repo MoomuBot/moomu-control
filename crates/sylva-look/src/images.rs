@@ -50,17 +50,8 @@ pub struct Images {
 
 impl Images {
     pub fn new(ctx: egui::Context, rt: tokio::runtime::Handle) -> Self {
-        let http = reqwest::Client::builder()
-            .user_agent("Sylva")
-            .timeout(std::time::Duration::from_secs(20))
-            .build()
-            .expect("HTTP client");
-        Self {
-            ctx,
-            http,
-            rt,
-            map: Arc::new(Mutex::new(HashMap::new())),
-        }
+        let http = reqwest::Client::builder().user_agent("Sylva").timeout(std::time::Duration::from_secs(20)).build().expect("HTTP client");
+        Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())) }
     }
 
     /// The image if it is ready; starts fetching it the first time it is asked for.
@@ -83,10 +74,7 @@ impl Images {
             let ctx = this.ctx.clone();
             let name = url.clone();
             let anim = match bytes {
-                Some(b) => tokio::task::spawn_blocking(move || decode(&ctx, &name, &b))
-                    .await
-                    .ok()
-                    .flatten(),
+                Some(b) => tokio::task::spawn_blocking(move || decode(&ctx, &name, &b)).await.ok().flatten(),
                 None => None,
             };
             let slot = match anim {
@@ -113,11 +101,7 @@ fn delay_ms(d: image::Delay) -> u32 {
     let (n, den) = d.numer_denom_ms();
     let ms = n.checked_div(den).unwrap_or(100);
     // Browsers treat very short GIF delays as 100 ms; match them so emotes look the same.
-    if ms <= 10 {
-        100
-    } else {
-        ms
-    }
+    if ms <= 10 { 100 } else { ms }
 }
 
 fn decode(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<Anim> {
@@ -125,26 +109,18 @@ fn decode(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<Anim> {
     let frames: Vec<(image::RgbaImage, u32)> = match format {
         ImageFormat::Gif => {
             let d = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
-            d.into_frames()
-                .take(MAX_FRAMES)
-                .filter_map(Result::ok)
-                .map(|f| {
-                    let ms = delay_ms(f.delay());
-                    (f.into_buffer(), ms)
-                })
-                .collect()
+            d.into_frames().take(MAX_FRAMES).filter_map(Result::ok).map(|f| {
+                let ms = delay_ms(f.delay());
+                (f.into_buffer(), ms)
+            }).collect()
         }
         ImageFormat::WebP => {
             let d = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
             if d.has_animation() {
-                d.into_frames()
-                    .take(MAX_FRAMES)
-                    .filter_map(Result::ok)
-                    .map(|f| {
-                        let ms = delay_ms(f.delay());
-                        (f.into_buffer(), ms)
-                    })
-                    .collect()
+                d.into_frames().take(MAX_FRAMES).filter_map(Result::ok).map(|f| {
+                    let ms = delay_ms(f.delay());
+                    (f.into_buffer(), ms)
+                }).collect()
             } else {
                 vec![(image::DynamicImage::from_decoder(d).ok()?.to_rgba8(), 0)]
             }
@@ -157,20 +133,8 @@ fn decode(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<Anim> {
     let frames = frames
         .iter()
         .enumerate()
-        .map(|(i, (img, ms))| {
-            (
-                ctx.load_texture(
-                    format!("{name}#{i}"),
-                    to_color_image(img),
-                    TextureOptions::LINEAR,
-                ),
-                *ms,
-            )
-        })
+        .map(|(i, (img, ms))| (ctx.load_texture(format!("{name}#{i}"), to_color_image(img), TextureOptions::LINEAR), *ms))
         .collect();
-    Some(Anim {
-        frames,
-        total_ms,
-        size,
-    })
+    Some(Anim { frames, total_ms, size })
 }
+

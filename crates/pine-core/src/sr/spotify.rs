@@ -33,9 +33,7 @@ impl std::fmt::Display for SpotifyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SpotifyError::NotConnected(m) => f.write_str(m),
-            SpotifyError::Premium => {
-                f.write_str("Spotify only lets apps play songs on Premium accounts")
-            }
+            SpotifyError::Premium => f.write_str("Spotify only lets apps play songs on Premium accounts"),
             SpotifyError::NoDevice => f.write_str("Open Spotify on this PC, then press play"),
             SpotifyError::Other(m) => f.write_str(m),
         }
@@ -60,16 +58,11 @@ pub struct Now {
 pub fn parse_now(v: &Value) -> Now {
     let item = &v["item"];
     Now {
-        track: item["id"]
-            .as_str()
-            .filter(|_| item["type"].as_str() != Some("episode"))
-            .map(str::to_string),
+        track: item["id"].as_str().filter(|_| item["type"].as_str() != Some("episode")).map(str::to_string),
         playing: v["is_playing"].as_bool().unwrap_or(false),
         position_ms: v["progress_ms"].as_u64().unwrap_or(0),
         duration_ms: item["duration_ms"].as_u64().unwrap_or(0),
-        volume: v["device"]["volume_percent"]
-            .as_u64()
-            .map(|n| n.min(100) as u8),
+        volume: v["device"]["volume_percent"].as_u64().map(|n| n.min(100) as u8),
     }
 }
 
@@ -77,16 +70,11 @@ pub fn parse_now(v: &Value) -> Now {
 /// open here, else the first one that takes commands.
 pub fn pick_device(v: &Value) -> Option<String> {
     let list = v["devices"].as_array()?;
-    let usable =
-        |d: &&Value| d["is_restricted"].as_bool() != Some(true) && d["id"].as_str().is_some();
+    let usable = |d: &&Value| d["is_restricted"].as_bool() != Some(true) && d["id"].as_str().is_some();
     list.iter()
         .filter(usable)
         .find(|d| d["is_active"].as_bool() == Some(true))
-        .or_else(|| {
-            list.iter()
-                .filter(usable)
-                .find(|d| d["type"].as_str() == Some("Computer"))
-        })
+        .or_else(|| list.iter().filter(usable).find(|d| d["type"].as_str() == Some("Computer")))
         .or_else(|| list.iter().find(usable))
         .and_then(|d| d["id"].as_str().map(str::to_string))
 }
@@ -105,12 +93,7 @@ impl Spotify {
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_default();
-        Spotify {
-            http,
-            sylva,
-            key,
-            token: None,
-        }
+        Spotify { http, sylva, key, token: None }
     }
 
     async fn token(&mut self, fresh: bool) -> Result<String> {
@@ -134,10 +117,7 @@ impl Spotify {
         let mut fresh = false;
         loop {
             let token = self.token(fresh).await?;
-            let mut req = self
-                .http
-                .request(method.clone(), format!("{API}{path}"))
-                .bearer_auth(&token);
+            let mut req = self.http.request(method.clone(), format!("{API}{path}")).bearer_auth(&token);
             req = match &body {
                 Some(b) => req.json(b),
                 // Spotify wants a length on bodiless PUTs.
@@ -145,11 +125,7 @@ impl Spotify {
                 None => req,
             };
             let resp = req.send().await.map_err(|e| {
-                SpotifyError::Other(if e.is_timeout() {
-                    "Spotify timed out".into()
-                } else {
-                    "Spotify could not be reached".into()
-                })
+                SpotifyError::Other(if e.is_timeout() { "Spotify timed out".into() } else { "Spotify could not be reached".into() })
             })?;
             let status = resp.status().as_u16();
             let v: Value = resp.json().await.unwrap_or(Value::Null);
@@ -160,22 +136,13 @@ impl Spotify {
                     self.token = None;
                     fresh = true;
                 }
-                401 => {
-                    return Err(SpotifyError::NotConnected(
-                        "Spotify signed Sylva out. Connect Spotify again on the Song requests page"
-                            .into(),
-                    ))
-                }
+                401 => return Err(SpotifyError::NotConnected("Spotify signed Sylva out. Connect Spotify again on the Song requests page".into())),
                 403 if reason == "PREMIUM_REQUIRED" => return Err(SpotifyError::Premium),
-                404 if reason == "NO_ACTIVE_DEVICE" || path.starts_with("/me/player") => {
-                    return Err(SpotifyError::NoDevice)
-                }
+                404 if reason == "NO_ACTIVE_DEVICE" || path.starts_with("/me/player") => return Err(SpotifyError::NoDevice),
                 429 => return Err(SpotifyError::Other("Spotify asked to slow down".into())),
                 _ => {
                     let m = v["error"]["message"].as_str().unwrap_or("it said no");
-                    return Err(SpotifyError::Other(format!(
-                        "Spotify refused ({status}): {m}"
-                    )));
+                    return Err(SpotifyError::Other(format!("Spotify refused ({status}): {m}")));
                 }
             }
         }
@@ -183,65 +150,37 @@ impl Spotify {
 
     pub async fn now(&mut self) -> Result<Now> {
         // 204 (nothing is playing anywhere) comes back as an empty value.
-        Ok(parse_now(
-            &self.call(Method::GET, "/me/player", None).await?,
-        ))
+        Ok(parse_now(&self.call(Method::GET, "/me/player", None).await?))
     }
 
     /// Play one track from `position_ms`, on the active device or, when
     /// none is active, the best one on the account.
     pub async fn play(&mut self, track: &str, position_ms: u64) -> Result<()> {
-        let body =
-            json!({ "uris": [format!("spotify:track:{track}")], "position_ms": position_ms });
-        match self
-            .call(Method::PUT, "/me/player/play", Some(body.clone()))
-            .await
-        {
+        let body = json!({ "uris": [format!("spotify:track:{track}")], "position_ms": position_ms });
+        match self.call(Method::PUT, "/me/player/play", Some(body.clone())).await {
             Err(SpotifyError::NoDevice) => {
                 let devices = self.call(Method::GET, "/me/player/devices", None).await?;
                 let id = pick_device(&devices).ok_or(SpotifyError::NoDevice)?;
-                self.call(
-                    Method::PUT,
-                    &format!("/me/player/play?device_id={id}"),
-                    Some(body),
-                )
-                .await
-                .map(|_| ())
+                self.call(Method::PUT, &format!("/me/player/play?device_id={id}"), Some(body)).await.map(|_| ())
             }
             r => r.map(|_| ()),
         }
     }
 
     pub async fn resume(&mut self) -> Result<()> {
-        self.call(Method::PUT, "/me/player/play", None)
-            .await
-            .map(|_| ())
+        self.call(Method::PUT, "/me/player/play", None).await.map(|_| ())
     }
 
     pub async fn pause(&mut self) -> Result<()> {
-        self.call(Method::PUT, "/me/player/pause", None)
-            .await
-            .map(|_| ())
+        self.call(Method::PUT, "/me/player/pause", None).await.map(|_| ())
     }
 
     pub async fn seek(&mut self, position_ms: u64) -> Result<()> {
-        self.call(
-            Method::PUT,
-            &format!("/me/player/seek?position_ms={position_ms}"),
-            None,
-        )
-        .await
-        .map(|_| ())
+        self.call(Method::PUT, &format!("/me/player/seek?position_ms={position_ms}"), None).await.map(|_| ())
     }
 
     pub async fn volume(&mut self, volume: u8) -> Result<()> {
-        self.call(
-            Method::PUT,
-            &format!("/me/player/volume?volume_percent={}", volume.min(100)),
-            None,
-        )
-        .await
-        .map(|_| ())
+        self.call(Method::PUT, &format!("/me/player/volume?volume_percent={}", volume.min(100)), None).await.map(|_| ())
     }
 }
 
@@ -258,10 +197,7 @@ mod tests {
         });
         let n = parse_now(&v);
         assert_eq!(n.track.as_deref(), Some("4uLU6hMCjMI75M1A2tKUQC"));
-        assert_eq!(
-            (n.playing, n.position_ms, n.duration_ms, n.volume),
-            (true, 1200, 213573, Some(55))
-        );
+        assert_eq!((n.playing, n.position_ms, n.duration_ms, n.volume), (true, 1200, 213573, Some(55)));
         assert_eq!(parse_now(&Value::Null), Now::default());
     }
 

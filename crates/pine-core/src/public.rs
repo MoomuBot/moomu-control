@@ -25,19 +25,14 @@ impl PublicViewers {
             .user_agent(concat!("Pine/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(10))
             .build()?;
-        Ok(Self {
-            http,
-            base: base.trim_end_matches('/').into(),
-        })
+        Ok(Self { http, base: base.trim_end_matches('/').into() })
     }
 
     /// `Ok(Some(n))` while live, `Ok(None)` when offline.
     pub async fn viewer_count(&self, login: &str) -> Result<Option<u64>> {
         let login = login.trim().to_ascii_lowercase();
         if login.is_empty() || !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(Error::Other(format!(
-                "\"{login}\" is not a Twitch channel name"
-            )));
+            return Err(Error::Other(format!("\"{login}\" is not a Twitch channel name")));
         }
         let url = format!("{}/twitch/viewercount/{login}", self.base);
         let resp = check(self.http.get(url).send().await?).await?;
@@ -67,51 +62,33 @@ impl SiteViewers {
             .user_agent(concat!("Pine/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(5))
             .build()?;
-        Ok(Self {
-            http,
-            url: url.into(),
-        })
+        Ok(Self { http, url: url.into() })
     }
 
     /// `Ok(Some(n))` while live, `Ok(None)` when offline.
     pub async fn viewer_count(&self, login: &str) -> Result<Option<u64>> {
         let login = login.trim().to_ascii_lowercase();
         if login.is_empty() || !login.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(Error::Other(format!(
-                "\"{login}\" is not a Twitch channel name"
-            )));
+            return Err(Error::Other(format!("\"{login}\" is not a Twitch channel name")));
         }
         let body = serde_json::json!({
             "query": format!("query {{ user(login: \"{login}\") {{ stream {{ viewersCount }} }} }}")
         });
-        let resp = self
-            .http
-            .post(&self.url)
-            .header("Client-ID", SITE_CLIENT_ID)
-            .json(&body)
-            .send()
-            .await?;
+        let resp = self.http.post(&self.url).header("Client-ID", SITE_CLIENT_ID).json(&body).send().await?;
         let resp = check(resp).await?;
         parse_site(&resp.text().await?)
     }
 }
 
 pub(crate) fn parse_site(body: &str) -> Result<Option<u64>> {
-    let v: serde_json::Value =
-        serde_json::from_str(body).map_err(|e| Error::Other(format!("bad site answer: {e}")))?;
-    let user = v
-        .pointer("/data/user")
-        .ok_or_else(|| Error::Other("site feed gave no user".into()))?;
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| Error::Other(format!("bad site answer: {e}")))?;
+    let user = v.pointer("/data/user").ok_or_else(|| Error::Other("site feed gave no user".into()))?;
     if user.is_null() {
         return Err(Error::Other("site feed does not know this channel".into()));
     }
     match user.pointer("/stream") {
         Some(s) if s.is_null() => Ok(None),
-        Some(s) => s
-            .get("viewersCount")
-            .and_then(serde_json::Value::as_u64)
-            .map(Some)
-            .ok_or_else(|| Error::Other("site feed gave no count".into())),
+        Some(s) => s.get("viewersCount").and_then(serde_json::Value::as_u64).map(Some).ok_or_else(|| Error::Other("site feed gave no count".into())),
         None => Err(Error::Other("site feed gave no stream field".into())),
     }
 }
@@ -125,11 +102,7 @@ pub(crate) fn parse(body: &str) -> Result<Option<u64>> {
         return Ok(None);
     }
     let short: String = text.chars().take(200).collect();
-    Err(Error::Other(if short.is_empty() {
-        "empty answer from the viewer count service".into()
-    } else {
-        short
-    }))
+    Err(Error::Other(if short.is_empty() { "empty answer from the viewer count service".into() } else { short }))
 }
 
 #[cfg(test)]
@@ -148,14 +121,8 @@ mod tests {
 
     #[test]
     fn parses_site_answers() {
-        assert_eq!(
-            parse_site(r#"{"data":{"user":{"stream":{"viewersCount":42}}}}"#).unwrap(),
-            Some(42)
-        );
-        assert_eq!(
-            parse_site(r#"{"data":{"user":{"stream":null}}}"#).unwrap(),
-            None
-        );
+        assert_eq!(parse_site(r#"{"data":{"user":{"stream":{"viewersCount":42}}}}"#).unwrap(), Some(42));
+        assert_eq!(parse_site(r#"{"data":{"user":{"stream":null}}}"#).unwrap(), None);
         assert!(parse_site(r#"{"data":{"user":null}}"#).is_err());
         assert!(parse_site(r#"{"errors":[{"message":"x"}]}"#).is_err());
         assert!(parse_site("nope").is_err());

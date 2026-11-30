@@ -22,23 +22,14 @@ where
                 // Read headers, then the body by Content-Length.
                 loop {
                     let r = sock.read(&mut buf[n..]).await.unwrap();
-                    if r == 0 {
-                        return;
-                    }
+                    if r == 0 { return; }
                     n += r;
                     let text = String::from_utf8_lossy(&buf[..n]).to_string();
                     if let Some(end) = text.find("\r\n\r\n") {
-                        let len = text
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap())
-                            })
+                        let len = text.lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
                             .unwrap_or(0);
-                        if n >= end + 4 + len {
-                            break;
-                        }
+                        if n >= end + 4 + len { break; }
                     }
                 }
                 let text = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -54,3 +45,4 @@ where
     });
     format!("http://{addr}")
 }
+

@@ -73,12 +73,8 @@ pub enum SongControl {
     Play,
     Pause,
     #[serde(rename_all = "camelCase")]
-    Seek {
-        position_ms: u64,
-    },
-    Volume {
-        volume: u8,
-    },
+    Seek { position_ms: u64 },
+    Volume { volume: u8 },
 }
 
 /// The app's copy of the queue.
@@ -135,37 +131,19 @@ mod tests {
     use super::*;
 
     fn song(id: u64) -> Song {
-        Song {
-            id,
-            track: String::new(),
-            video_id: format!("v{id:010}"),
-            title: format!("S{id}"),
-            author: String::new(),
-            duration_s: 100,
-            by: "a".into(),
-        }
+        Song { id, track: String::new(), video_id: format!("v{id:010}"), title: format!("S{id}"), author: String::new(), duration_s: 100, by: "a".into() }
     }
 
     #[test]
     fn notices_a_new_current_song() {
         let mut q = Queue::default();
-        assert!(
-            q.update(SongsView::default()),
-            "the first view always counts"
-        );
+        assert!(q.update(SongsView::default()), "the first view always counts");
         assert!(!q.update(SongsView::default()));
-        let v = SongsView {
-            current: Some(song(1)),
-            queue: vec![song(2)],
-            ..Default::default()
-        };
+        let v = SongsView { current: Some(song(1)), queue: vec![song(2)], ..Default::default() };
         assert!(q.update(v.clone()));
         assert!(!q.update(v), "same song, no reload");
         assert_eq!(q.up_next().map(|s| s.id), Some(2));
-        let v = SongsView {
-            current: Some(song(2)),
-            ..Default::default()
-        };
+        let v = SongsView { current: Some(song(2)), ..Default::default() };
         assert!(q.update(v));
     }
 
