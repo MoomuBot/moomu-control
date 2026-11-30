@@ -58,22 +58,24 @@ pub(super) fn put_line(
     p.galley(pos, g, pal().ink);
 }
 
-/// The event square: bright fill, the icon in the hue's deep colour. Rows with no icon keep
-/// the space empty.
-fn square(p: &egui::Painter, icons: &Icons, r: Rect, icon: Option<(&str, Hue)>, compact: bool) {
-    let Some((name, hue)) = icon else { return };
+/// The event square: bright fill, the icon in the hue's deep colour. Every row has one; an
+/// event Sylva Control has no word for gets a neutral square with ink.
+fn square(p: &egui::Painter, icons: &Icons, r: Rect, icon: (&str, Hue), compact: bool) {
+    let (name, hue) = icon;
     let pl = pal();
-    let h = match hue {
-        Hue::Lilac => pl.lilac,
-        Hue::Sun => pl.sun,
+    let (fill, ink) = match hue {
+        Hue::Blue => (pl.blue.bright, pl.blue.deep),
+        Hue::Lilac => (pl.lilac.bright, pl.lilac.deep),
+        Hue::Sun => (pl.sun.bright, pl.sun.deep),
+        Hue::Moss => (pl.moss.bright, pl.moss.deep),
+        Hue::Neutral => (pl.barh, pl.ink),
     };
-    p.rect_filled(r, R_SM, h.bright);
-    let solid = matches!(name, "sstar" | "crown" | "gem" | "dollar");
-    match (solid, compact) {
-        (true, false) => icons.paint(p, name, r.center(), 30.0, h.deep),
-        (true, true) => icons.paint(p, name, r.center(), 20.0, h.deep),
-        (false, false) => icons.paint_with(p, name, r.center(), 24.0, 2.0, h.deep),
-        (false, true) => icons.paint_with(p, name, r.center(), 16.0, 2.0, h.deep),
+    p.rect_filled(r, R_SM, fill);
+    match (Icons::is_solid(name), compact) {
+        (true, false) => icons.paint(p, name, r.center(), 30.0, ink),
+        (true, true) => icons.paint(p, name, r.center(), 20.0, ink),
+        (false, false) => icons.paint_with(p, name, r.center(), 24.0, 2.0, ink),
+        (false, true) => icons.paint_with(p, name, r.center(), 16.0, 2.0, ink),
     }
 }
 
