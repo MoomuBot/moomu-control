@@ -18,7 +18,7 @@ SylvaBot/sylva-control (it was haruxee/pine, then haruxee/cortex).
 | Layer | Choice | Reason |
 | --- | --- | --- |
 | Window | egui (eframe, glow) | Native drawing, no webview: starts fast, small, and the same on every OS. Up to 0.7 it was Tauri with an HTML UI; 0.8.0 redraws the same design natively. |
-| Look | `crates/sylva-look` | The Sylva design guide in egui: Stack Sans and Geist Mono fonts, the guide's icons drawn from SVG (resvg) at their exact size, light and dark colors, keys, fields, switches, toasts and the frameless title bar. Shared with Sylva Chat. |
+| Look | `crates/sylva-look` | The Sylva design guide in egui: Stack Sans and Geist Mono fonts, Twemoji as a color font (COLR, drawn by egui's `color_fonts`) so emoji show in any text and field, the guide's icons drawn from SVG (resvg) at their exact size, light and dark colors, keys, fields, switches, toasts and the frameless title bar. Shared with Sylva Chat. |
 | HTTP | reqwest with the OS TLS stack | Uses the Windows and macOS certificate stores, so corporate proxies and antivirus TLS work. |
 | Realtime | tokio-tungstenite | Sylva's live socket is a plain JSON websocket. |
 | Secrets | keyring | Tokens go in Windows Credential Manager, macOS Keychain or Linux Secret Service. Never in files. |

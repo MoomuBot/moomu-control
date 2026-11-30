@@ -450,10 +450,35 @@ impl App {
             ),
             ev(5, K::Follow, "channel.follow", "birchbark", None, None),
         ];
+        // A gift of 3 subs: one row for the gifter, and the sub each person got stays hidden.
+        let mut gift = ev(
+            1,
+            K::CommunityGift,
+            "channel.subscription.gift",
+            "ivyleaf",
+            Some(3.0),
+            None,
+        );
+        gift.id = "dgift".into();
+        gift.tier = Some("1000".into());
+        let got = ["moss_ok", "fernie", "lichen"].map(|name| {
+            let mut g = ev(1, K::GiftedSub, "channel.subscribe", name, None, None);
+            g.id = format!("dgot-{name}");
+            g.gifted = true;
+            g.tier = Some("1000".into());
+            g
+        });
+        let mut items = items.to_vec();
+        items.splice(1..1, got.into_iter().chain([gift]));
         self.feed = items
             .into_iter()
             .map(|a| FeedItem { a, expires: None })
             .collect();
+        self.show_channel_info(ChannelInfo {
+            title: "SUSSY SATURDAY 🎮 lowkey cracking ranked w/ chat 🔥".into(),
+            game_id: "1".into(),
+            game_name: "Minecraft".into(),
+        });
         if live {
             self.ads = Some(AdSchedule {
                 next_ad_at: Some(wall + 200),
@@ -1208,7 +1233,13 @@ impl App {
                     Page::Home => self.home(ui, x, y0, w, vis),
                     Page::Activity => self.activity_page(ui, x, y0, w, vis),
                 };
-                ui.set_min_size(vec2(rect.width(), 16.0 + h + 32.0));
+                // The page is 16 above and 16 below its content, measured from the top. Not
+                // `set_min_size`, which counts from wherever the last widget left the cursor and
+                // so added a page's worth of empty room below Stream info.
+                ui.expand_to_include_rect(Rect::from_min_size(
+                    origin,
+                    vec2(rect.width(), 16.0 + h + 16.0),
+                ));
             });
         });
     }

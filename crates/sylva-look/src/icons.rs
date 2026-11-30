@@ -111,6 +111,11 @@ const ICONS: &[(&str, &str, bool)] = &[
     ),
     // The rest of the event set, one per activity row: square cut, solid, like the four above.
     (
+        "sgift",
+        r#"<path d="M2 7h9v4H2ZM13 7h9v4h-9ZM3.5 12.5H11V22H3.5ZM13 12.5h7.5V22H13ZM11 5.5L7.5 2H5L3.5 3.5L5.5 5.5ZM13 5.5L16.5 2H19L20.5 3.5L18.5 5.5Z"/>"#,
+        true,
+    ),
+    (
         "sheart",
         r#"<path d="M12 21L2 11V6l3.5-3.5h4L12 5l2.5-2.5h4L22 6v5Z"/>"#,
         true,
