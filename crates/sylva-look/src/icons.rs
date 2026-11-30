@@ -1,42 +1,333 @@
-//! Phosphor icons (MIT, see assets/icons/LICENSE-Phosphor.txt), drawn white and tinted when
-//! painted, plus Sylva's leaf.
+//! Sylva's icons, the same paths as the design guide, drawn from SVG at the exact pixel size
+//! they show at (so they stay sharp at any scale) and tinted when painted. Line icons are 24
+//! units square with round caps; the solid ones are filled. The leaf keeps its own colors.
 
-use crate::images::to_color_image;
-use eframe::egui::{self, TextureHandle, TextureOptions};
+use eframe::egui::{
+    self, pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions,
+};
 use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// Name, 24-unit path data, and whether it is solid.
+const ICONS: &[(&str, &str, bool)] = &[
+    (
+        "heart",
+        r#"<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>"#,
+        false,
+    ),
+    (
+        "star",
+        r#"<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>"#,
+        false,
+    ),
+    ("raid", r#"<path d="M4 12h12M12 6l6 6-6 6"/>"#, false),
+    (
+        "bot",
+        r#"<rect x="5" y="8" width="14" height="11"/><path d="M12 4v4M9 13h.01M15 13h.01"/>"#,
+        false,
+    ),
+    (
+        "mute",
+        r#"<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l4 6M21 9l-4 6"/>"#,
+        false,
+    ),
+    ("pause", r#"<path d="M8 5v14M16 5v14"/>"#, false),
+    (
+        "skip",
+        r#"<path d="M6 5l9 7-9 7z"/><path d="M18 5v14"/>"#,
+        false,
+    ),
+    (
+        "layers",
+        r#"<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>"#,
+        false,
+    ),
+    ("play", r#"<path d="M8 5l11 7-11 7z"/>"#, false),
+    ("back", r#"<path d="M15 5l-7 7 7 7"/>"#, false),
+    ("caret", r#"<path d="M6 9l6 6 6-6"/>"#, false),
+    (
+        "user",
+        r#"<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>"#,
+        false,
+    ),
+    (
+        "refresh",
+        r#"<path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 20v-4h-4"/>"#,
+        false,
+    ),
+    (
+        "logout",
+        r#"<path d="M15 4h4v16h-4"/><path d="M10 8l-4 4 4 4M6 12h10"/>"#,
+        false,
+    ),
+    (
+        "cog",
+        r#"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>"#,
+        false,
+    ),
+    (
+        "sliders",
+        r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#,
+        false,
+    ),
+    ("dl", r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#, false),
+    (
+        "about",
+        r#"<circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8h.01"/>"#,
+        false,
+    ),
+    ("check", r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#, false),
+    ("x", r#"<path d="M6 6l12 12M18 6L6 18"/>"#, false),
+    (
+        "search",
+        r#"<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>"#,
+        false,
+    ),
+    (
+        "tv",
+        r#"<rect x="3" y="5" width="18" height="12"/><path d="M8 21h8"/>"#,
+        false,
+    ),
+    (
+        "copy",
+        r#"<rect x="8" y="8" width="12" height="12"/><path d="M16 8V4H4v12h4"/>"#,
+        false,
+    ),
+    (
+        "sstar",
+        r#"<path d="M12 2.6L14.47 9.2L21.51 9.51L15.99 13.9L17.88 20.69L12 16.8L6.12 20.69L8.01 13.9L2.49 9.51L9.53 9.2Z"/>"#,
+        true,
+    ),
+    (
+        "crown",
+        r#"<path d="M2 17V6l5.5 4.5L12 3l4.5 7.5L22 6v11ZM2 18.5h20V21H2Z"/>"#,
+        true,
+    ),
+    ("gem", r#"<path d="M7 4h10l5 6-10 11L2 10Z"/>"#, true),
+    (
+        "dollar",
+        r#"<path d="M5 4.5h14V7H5ZM5 4.5h2.5v8.75H5ZM5 10.75h14v2.5H5ZM16.5 10.75H19v8.75h-2.5ZM5 17h14v2.5H5ZM10.75 2h2.5v20h-2.5Z"/>"#,
+        true,
+    ),
+];
+
+/// The window buttons: 16 units square, square caps.
+const WINDOW: &[(&str, &str)] = &[
+    ("wmin", r#"<path d="M3 8h10"/>"#),
+    ("wmax", r#"<rect x="3" y="3" width="10" height="10"/>"#),
+    ("wx", r#"<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>"#),
+];
+
+const LEAF: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="18.364 12 27.273 40"><path d="M32 12c-9 8-13 17-13 25a13 13 0 0 0 26 0c0-8-4-17-13-25z" fill="#ff5c1a"/><path d="M32 22v30M32 38l-7-6M32 44l7-6" stroke="#1a1617" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>"##;
 
 pub struct Icons {
-    map: HashMap<&'static str, TextureHandle>,
+    ctx: egui::Context,
+    cache: Mutex<HashMap<(String, u32, u32), Option<TextureHandle>>>,
 }
 
 impl Icons {
-    pub fn load(ctx: &egui::Context) -> Self {
-        let mut map = HashMap::new();
-        macro_rules! icon {
-            ($($name:literal),* $(,)?) => {$(
-                let img = image::load_from_memory(include_bytes!(concat!("../assets/icons/", $name, ".png"))).expect("icon").to_rgba8();
-                map.insert($name, ctx.load_texture($name, to_color_image(&img), TextureOptions::LINEAR));
-            )*};
+    pub fn new(ctx: &egui::Context) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            cache: Mutex::new(HashMap::new()),
         }
-        icon!(
-            "activity", "arrow-up", "check", "chevron", "clock", "download", "edit", "external", "eye", "gem", "gift",
-            "heart", "home", "image", "info", "layers", "leaf", "logout", "minus", "monitor", "music", "pause", "play",
-            "raid", "refresh", "replay", "search", "settings", "skip", "sparkles", "square", "star", "timer", "tip",
-            "trash", "twitch", "user", "vol", "volx", "warning", "x", "zap",
+    }
+
+    /// Whether `name` is one of the icons.
+    pub fn has(name: &str) -> bool {
+        name == "leaf" || ICONS.iter().any(|i| i.0 == name) || WINDOW.iter().any(|i| i.0 == name)
+    }
+
+    /// Paints an icon tinted, centered on `center`, `size` points square. Line icons get the
+    /// guide's stroke for their size: 2 at 14 and 24 and up, 1.75 at 16 and 20.
+    pub fn paint(&self, p: &egui::Painter, name: &str, center: Pos2, size: f32, tint: Color32) {
+        let stroke = if size <= 14.5 || size >= 23.5 {
+            2.0
+        } else {
+            1.75
+        };
+        self.paint_with(p, name, center, size, stroke, tint);
+    }
+
+    /// As `paint`, with a chosen stroke in icon units.
+    pub fn paint_with(
+        &self,
+        p: &egui::Painter,
+        name: &str,
+        center: Pos2,
+        size: f32,
+        stroke: f32,
+        tint: Color32,
+    ) {
+        let Some((tex, r)) = self.texture(name, center, size, stroke) else {
+            return;
+        };
+        p.image(
+            tex.id(),
+            r,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            tint,
         );
-        Self { map }
     }
 
-    /// The icon by name. Unknown names fall back to "sparkles" rather than panicking.
-    pub fn get(&self, name: &str) -> &TextureHandle {
-        self.map.get(name).unwrap_or(&self.map["sparkles"])
+    /// As `paint`, turned by `turn` half turns around its center (1.0 points a caret up).
+    pub fn paint_turned(
+        &self,
+        p: &egui::Painter,
+        name: &str,
+        center: Pos2,
+        size: f32,
+        tint: Color32,
+        turn: f32,
+    ) {
+        let stroke = if size <= 14.5 || size >= 23.5 {
+            2.0
+        } else {
+            1.75
+        };
+        let Some((tex, r)) = self.texture(name, center, size, stroke) else {
+            return;
+        };
+        let mut mesh = egui::Mesh::with_texture(tex.id());
+        mesh.add_rect_with_uv(r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+        mesh.rotate(
+            egui::emath::Rot2::from_angle(turn * std::f32::consts::PI),
+            r.center(),
+        );
+        p.add(mesh);
     }
 
-    /// Paints an icon tinted, centered in `rect` at `size` points.
-    pub fn paint(&self, p: &egui::Painter, name: &str, center: egui::Pos2, size: f32, tint: egui::Color32) {
-        let r = egui::Rect::from_center_size(center, egui::vec2(size, size));
-        let (w, h) = if name == "leaf" { (size * 0.72, size) } else { (size, size) };
-        let r = egui::Rect::from_center_size(r.center(), egui::vec2(w, h));
-        p.image(self.get(name).id(), r, crate::widgets::uv(), tint);
+    fn texture(
+        &self,
+        name: &str,
+        center: Pos2,
+        size: f32,
+        stroke: f32,
+    ) -> Option<(TextureHandle, Rect)> {
+        let ppp = self.ctx.pixels_per_point();
+        let px = (size * ppp).round().clamp(4.0, 512.0) as u32;
+        let key = (name.to_string(), px, (stroke * 100.0) as u32);
+        let tex = {
+            let mut cache = match self.cache.lock() {
+                Ok(c) => c,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            cache
+                .entry(key)
+                .or_insert_with(|| self.render(name, px, stroke))
+                .clone()
+        }?;
+        // Snap to whole pixels so strokes stay crisp.
+        let half = px as f32 / ppp / 2.0;
+        let c = pos2(
+            (center.x * ppp).round() / ppp,
+            (center.y * ppp).round() / ppp,
+        );
+        let min = pos2(
+            ((c.x - half) * ppp).round() / ppp,
+            ((c.y - half) * ppp).round() / ppp,
+        );
+        Some((
+            tex,
+            Rect::from_min_size(min, vec2(px as f32 / ppp, px as f32 / ppp)),
+        ))
+    }
+
+    /// Sylva's leaf in its own colors, fit into `rect` (it is 27 by 40 units).
+    pub fn leaf(&self, p: &egui::Painter, rect: Rect) {
+        let ppp = self.ctx.pixels_per_point();
+        let px = (rect.height() * ppp).round().clamp(4.0, 512.0) as u32;
+        let key = ("leaf".to_string(), px, 0);
+        let tex = {
+            let mut cache = match self.cache.lock() {
+                Ok(c) => c,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            cache
+                .entry(key)
+                .or_insert_with(|| {
+                    rasterize(
+                        &self.ctx,
+                        "leaf",
+                        LEAF,
+                        (px as f32 * 27.273 / 40.0).round().max(1.0) as u32,
+                        px,
+                    )
+                })
+                .clone()
+        };
+        let Some(tex) = tex else { return };
+        let size = vec2(tex.size()[0] as f32 / ppp, tex.size()[1] as f32 / ppp);
+        let r = Rect::from_center_size(rect.center(), size);
+        let r = Rect::from_min_size(
+            pos2((r.min.x * ppp).round() / ppp, (r.min.y * ppp).round() / ppp),
+            size,
+        );
+        p.image(
+            tex.id(),
+            r,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    fn render(&self, name: &str, px: u32, stroke: f32) -> Option<TextureHandle> {
+        if let Some((_, body, solid)) = ICONS.iter().find(|i| i.0 == name) {
+            let svg = if *solid {
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff" stroke="none">{body}</svg>"##
+                )
+            } else {
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
+                )
+            };
+            return rasterize(&self.ctx, name, &svg, px, px);
+        }
+        if let Some((_, body)) = WINDOW.iter().find(|i| i.0 == name) {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#ffffff" stroke-width="{stroke}" stroke-linecap="square">{body}</svg>"##
+            );
+            return rasterize(&self.ctx, name, &svg, px, px);
+        }
+        None
+    }
+}
+
+/// Draws SVG text into a texture `w` by `h` pixels. `None` if the SVG does not parse, so a bad
+/// icon is left out rather than taking the window down.
+fn rasterize(ctx: &egui::Context, name: &str, svg: &str, w: u32, h: u32) -> Option<TextureHandle> {
+    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w.max(1), h.max(1))?;
+    let size = tree.size();
+    let t =
+        resvg::tiny_skia::Transform::from_scale(w as f32 / size.width(), h as f32 / size.height());
+    resvg::render(&tree, t, &mut pixmap.as_mut());
+    let img = ColorImage::from_rgba_premultiplied([w as usize, h as usize], pixmap.data());
+    Some(ctx.load_texture(format!("icon-{name}-{w}x{h}"), img, TextureOptions::LINEAR))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_parses() {
+        for (name, body, solid) in ICONS {
+            let svg = if *solid {
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#fff">{body}</svg>"##
+                )
+            } else {
+                format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2">{body}</svg>"##
+                )
+            };
+            assert!(
+                resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).is_ok(),
+                "{name}"
+            );
+        }
+        assert!(resvg::usvg::Tree::from_str(LEAF, &resvg::usvg::Options::default()).is_ok());
     }
 }
