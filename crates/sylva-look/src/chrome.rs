@@ -1,68 +1,131 @@
-//! The frameless window: Sylva's title bar (leaf, name, window buttons, drag to move,
-//! double click to maximize) and resizing from the edges.
+//! The frameless window: Sylva's title bar (leaf, wordmark, app name, window buttons, drag to
+//! move, double click to maximize) and resizing from the edges.
 
 use crate::icons::Icons;
 use crate::theme::*;
-use crate::widgets::hand;
-use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Id, Rect, Response, Sense, ViewportCommand};
+use crate::widgets::{focus_ring, hand};
+use eframe::egui::{
+    self, pos2, vec2, Color32, CornerRadius, CursorIcon, Rect, Response, Sense, ViewportCommand,
+};
 
-/// One of the buttons at the right of the title bar, 36 by 30.
-pub fn win_button(ui: &mut egui::Ui, icons: &Icons, rect: Rect, icon: &str, danger: bool, pressed: bool, tip: &str) -> Response {
-    let r = ui.interact(rect, Id::unique(("win-button", icon)), Sense::click()).on_hover_text(tip);
-    let bg = if r.hovered() && danger {
-        DANGER_SOLID
-    } else if r.hovered() || pressed {
-        BTN
+/// One of the window buttons: 44 wide, the title bar's full height, a 16px glyph in ink-2.
+/// Hover fills it with bar-hover and the glyph turns ink; close turns ink with a paper glyph.
+pub fn win_button(
+    ui: &mut egui::Ui,
+    icons: &Icons,
+    rect: Rect,
+    icon: &str,
+    close: bool,
+    tip: &str,
+) -> Response {
+    let p = *pal();
+    let r = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("win-button", icon)),
+            Sense::click(),
+        )
+        .on_hover_text(tip);
+    let down = r.is_pointer_button_down_on();
+    let (bg, ink) = if close && (r.hovered() || down) {
+        (if down { p.ink2 } else { p.ink }, p.paper)
+    } else if down {
+        (p.barp, p.ink)
+    } else if r.hovered() {
+        (p.barh, p.ink)
     } else {
-        Color32::TRANSPARENT
+        (Color32::TRANSPARENT, p.ink2)
     };
-    ui.painter().rect_filled(rect, R_CONTROL, bg);
-    let tint = if r.hovered() || pressed { if danger { Color32::WHITE } else { TEXT } } else { MUTED };
-    icons.paint(ui.painter(), icon, rect.center(), 13.0, tint);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+    icons.paint(ui.painter(), icon, rect.center(), 16.0, ink);
+    focus_ring(ui, &r, rect.shrink(2.0), R_SM);
     hand(ui, &r);
     r
 }
 
-/// Draws the title bar and handles moving the window. `before_drag` runs just before a drag
-/// starts (Sylva Control uses it on Windows so a snapped window keeps its size). Returns the x
-/// where more buttons can be placed, right to left, before the window buttons.
-pub fn titlebar(ui: &mut egui::Ui, icons: &Icons, rect: Rect, title: &str, show_title: bool, before_drag: impl FnOnce()) -> f32 {
+/// Which window buttons a title bar shows.
+#[derive(Clone, Copy)]
+pub struct Buttons {
+    pub minimize: bool,
+    pub maximize: bool,
+}
+
+impl Buttons {
+    pub const ALL: Buttons = Buttons {
+        minimize: true,
+        maximize: true,
+    };
+    pub const CLOSE: Buttons = Buttons {
+        minimize: false,
+        maximize: false,
+    };
+}
+
+/// Draws the 48 tall title bar: the leaf and "Sylva" 16px from the left, the app name after it
+/// in muted, the window buttons at the right. No fill and no line. `before_drag` runs just
+/// before a drag starts (Sylva Control uses it on Windows so a snapped window keeps its size).
+/// Returns true when close was pressed; the caller decides what closing means.
+pub fn titlebar(
+    ui: &mut egui::Ui,
+    icons: &Icons,
+    rect: Rect,
+    app: &str,
+    buttons: Buttons,
+    before_drag: impl FnOnce(),
+) -> bool {
     let ctx = ui.ctx().clone();
-    let drag = ui.interact(rect, Id::unique("titlebar-drag"), Sense::click_and_drag());
-    if drag.double_clicked() {
+    let p = *pal();
+    let drag = ui.interact(
+        rect,
+        ui.scope_id().with("titlebar-drag"),
+        Sense::click_and_drag(),
+    );
+    if drag.double_clicked() && buttons.maximize {
         let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
     } else if drag.drag_started_by(egui::PointerButton::Primary) {
         before_drag();
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
-    let p = ui.painter().clone();
+    let painter = ui.painter().clone();
     let cy = rect.center().y;
-    let x = rect.left() + if show_title { 18.0 } else { 14.0 };
-    p.image(icons.get("leaf").id(), Rect::from_min_size(pos2(x, cy - 11.0), vec2(16.0, 22.0)), crate::widgets::uv(), Color32::WHITE);
-    if show_title {
-        let g = p.layout_no_wrap(title.to_string(), semibold(14.0), TEXT);
-        p.galley(pos2(x + 25.0, cy - g.size().y / 2.0), g, TEXT);
+    let x = rect.left() + 16.0;
+    icons.leaf(
+        &painter,
+        Rect::from_center_size(pos2(x + 6.0, cy), vec2(12.0, 18.0)),
+    );
+    let word = painter.layout_no_wrap("Sylva".to_string(), nt(19.0), p.ink);
+    let wx = x + 12.0 + 8.0;
+    let ww = word.size().x;
+    painter.galley(pos2(wx, cy - word.size().y / 2.0), word, p.ink);
+    if !app.is_empty() {
+        let g = painter.layout_no_wrap(app.to_string(), hd(14.0, 400), p.muted);
+        painter.galley(pos2(wx + ww + 8.0, cy - g.size().y / 2.0), g, p.muted);
     }
-    let mut r = rect.right() - 8.0;
-    let mut next = |w: f32| {
-        r -= w;
-        let b = Rect::from_min_size(pos2(r, cy - 15.0), vec2(w, 30.0));
-        r -= 2.0;
-        b
+    let mut r = rect.right();
+    let mut next = || {
+        r -= 44.0;
+        Rect::from_min_size(pos2(r, rect.top()), vec2(44.0, rect.height()))
     };
-    let (close, max, min) = (next(36.0), next(36.0), next(36.0));
-    if win_button(ui, icons, close, "x", true, false, "Close").clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+    let close = next();
+    let mut closed = false;
+    if win_button(ui, icons, close, "wx", true, "Close").clicked() {
+        closed = true;
     }
-    if win_button(ui, icons, max, "square", false, false, "Maximize").clicked() {
-        let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        ctx.send_viewport_cmd(ViewportCommand::Maximized(!m));
+    if buttons.maximize {
+        let max = next();
+        if win_button(ui, icons, max, "wmax", false, "Maximize").clicked() {
+            let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!m));
+        }
     }
-    if win_button(ui, icons, min, "minus", false, false, "Minimize").clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    if buttons.minimize {
+        let min = next();
+        if win_button(ui, icons, min, "wmin", false, "Minimize").clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
     }
-    r - 6.0
+    closed
 }
 
 /// Resizing from the window edges (the window has no system frame).
@@ -70,10 +133,17 @@ pub fn edges(ctx: &egui::Context) {
     if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
         return;
     }
-    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
     let r = ctx.content_rect();
     let m = 5.0;
-    let (l, rt, t, b) = (p.x < r.left() + m, p.x > r.right() - m, p.y < r.top() + m, p.y > r.bottom() - m);
+    let (l, rt, t, b) = (
+        p.x < r.left() + m,
+        p.x > r.right() - m,
+        p.y < r.top() + m,
+        p.y > r.bottom() - m,
+    );
     use egui::ResizeDirection as D;
     let dir = match (l, rt, t, b) {
         (true, _, true, _) => Some((D::NorthWest, CursorIcon::ResizeNorthWest)),

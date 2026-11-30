@@ -1,132 +1,428 @@
-//! Sylva's look, by hand: the same colors, type, radii and spacing as Sylva's website.
-//! Flat near black, Geist, solid filled surfaces, and sage only on the main action
-//! and whatever is on or selected. No glass, blur, gradients, colored left borders or dot badges.
+//! Sylva's tokens for native apps, from the design guide: paper, bars and ink in a light and a
+//! dark set, the five hues (ember, lilac, sun, moss, blue) as bright fills with deep ink, and
+//! the Stack Sans type with Geist Mono for times and counts.
+//!
+//! Ember fills only what is selected or on. The other hues mark kinds of things (subs, bits,
+//! tips, raids, state). Lines are for fields, switches, focus and the hairlines between rows;
+//! everything else is told apart by layout and fill.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-pub const FRAME: Color32 = Color32::from_rgb(0x05, 0x05, 0x05);
-pub const BG: Color32 = Color32::from_rgb(0x0a, 0x0a, 0x0a);
-pub const SURFACE: Color32 = Color32::from_rgb(0x14, 0x14, 0x13);
-pub const SURFACE_2: Color32 = Color32::from_rgb(0x22, 0x22, 0x21);
-pub const SURFACE_3: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2a);
-pub const POP: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1b);
-pub const ROW_HOVER: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x19);
-pub const BTN: Color32 = Color32::from_rgb(0x22, 0x22, 0x21);
-pub const BTN_HOVER: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2a);
-pub const BTN_IN: Color32 = Color32::from_rgb(0x26, 0x26, 0x25);
-pub const BTN_IN_HOVER: Color32 = Color32::from_rgb(0x30, 0x30, 0x2f);
-pub const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf0);
-pub const TEXT_2: Color32 = Color32::from_rgb(0xc9, 0xc9, 0xc4);
-pub const MUTED: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9e);
-pub const FAINT: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x84);
-pub const SAGE: Color32 = Color32::from_rgb(0xd6, 0xef, 0xc2);
-pub const SAGE_HOVER: Color32 = Color32::from_rgb(0xe3, 0xf6, 0xd4);
-pub const ON_SAGE: Color32 = Color32::from_rgb(0x11, 0x16, 0x0e);
-pub const TAG_BG: Color32 = Color32::from_rgb(0x1b, 0x22, 0x18);
-pub const HL_HOVER: Color32 = Color32::from_rgb(0x21, 0x2a, 0x1d);
-pub const DANGER: Color32 = Color32::from_rgb(0xf5, 0x94, 0x96);
-pub const DRAWER: Color32 = Color32::from_rgb(0x11, 0x11, 0x10);
-pub const ROW_ON: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1b);
-pub const FIELD: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x19);
-pub const FIELD_IN: Color32 = Color32::from_rgb(0x26, 0x26, 0x25);
-pub const TILE: Color32 = Color32::from_rgb(0x26, 0x26, 0x25);
-pub const TILE_INK: Color32 = Color32::from_rgb(0xe6, 0xe6, 0xe2);
-pub const SW_OFF: Color32 = Color32::from_rgb(0x33, 0x33, 0x32);
-pub const KNOB_OFF: Color32 = Color32::from_rgb(0xe9, 0xe9, 0xe4);
-pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xc3, 0x6a);
-pub const SCRIM: Color32 = Color32::from_black_alpha(184);
-pub const DANGER_SOLID: Color32 = Color32::from_rgb(0xc4, 0x36, 0x3b);
-
-/// 8px small controls and chips, 12px fields, rows and cards, 20px dialogs and the page panel.
-pub const R_CONTROL: CornerRadius = CornerRadius::same(8);
-pub const R_ITEM: CornerRadius = CornerRadius::same(12);
-pub const R_PANEL: u8 = 20;
-
-pub const TITLEBAR: f32 = 44.0;
-
-pub fn regular(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
-}
-pub fn medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("medium".into()))
-}
-pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
-}
-pub fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("bold".into()))
-}
-pub fn mono(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Monospace)
+/// One full set of colors. `Palette::dark()` and `Palette::light()` are the two sets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    pub dark: bool,
+    /// The window's one background.
+    pub paper: Color32,
+    pub surface: Color32,
+    pub sunk: Color32,
+    pub raised: Color32,
+    /// Keys at rest, hover and pressed.
+    pub bar: Color32,
+    pub barh: Color32,
+    pub barp: Color32,
+    /// Hairlines between rows.
+    pub line: Color32,
+    /// Field and switch outlines.
+    pub edge: Color32,
+    pub ink: Color32,
+    pub ink2: Color32,
+    pub muted: Color32,
+    /// The one featured band per view.
+    pub steel: Color32,
+    /// The plain toast strip.
+    pub strip: Color32,
+    pub red: Color32,
+    pub onred: Color32,
+    pub danger: Color32,
+    /// The bar under a text field while typing.
+    pub focusbar: Color32,
+    /// Settings: sidebar, content pane and panels.
+    pub side: Color32,
+    pub pane: Color32,
+    pub panel: Color32,
+    pub shade: Color32,
+    pub ember: Hue,
+    pub lilac: Hue,
+    pub sun: Hue,
+    pub moss: Hue,
+    pub blue: Hue,
 }
 
-pub fn parse_hex(hex: &str) -> Color32 {
-    u32::from_str_radix(hex.trim_start_matches('#'), 16)
-        .map(|n| Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
-        .unwrap_or(TEXT)
+/// A hue: its bright fill, the deep ink drawn on that fill, and the color for text in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hue {
+    pub bright: Color32,
+    pub deep: Color32,
+    pub text: Color32,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// Ink on ember and the bright hues, in both sets.
+pub const ON: Color32 = rgb(0x1a1617);
+
+impl Palette {
+    pub const fn dark() -> Self {
+        Self {
+            dark: true,
+            paper: rgb(0x161213),
+            surface: rgb(0x1e191a),
+            sunk: rgb(0x110e0f),
+            raised: rgb(0x252021),
+            bar: rgb(0x2b2526),
+            barh: rgb(0x383132),
+            barp: rgb(0x453d3e),
+            line: rgb(0x3d3536),
+            edge: rgb(0x8c827b),
+            ink: rgb(0xf3efe6),
+            ink2: rgb(0xd4ccc1),
+            muted: rgb(0xa99f97),
+            steel: rgb(0x283140),
+            strip: rgb(0x6b7588),
+            red: rgb(0x8f1f33),
+            onred: rgb(0xfaf8f3),
+            danger: rgb(0xff8577),
+            focusbar: rgb(0xff5c1a),
+            side: rgb(0x1e191a),
+            pane: rgb(0x161213),
+            panel: rgb(0x252021),
+            shade: Color32::from_rgba_premultiplied(0, 0, 0, 122),
+            ember: Hue {
+                bright: rgb(0xff5c1a),
+                deep: rgb(0x6b1424),
+                text: rgb(0xff5c1a),
+            },
+            lilac: Hue {
+                bright: rgb(0xf0a3fc),
+                deep: rgb(0x5b1c66),
+                text: rgb(0xf0a3fc),
+            },
+            sun: Hue {
+                bright: rgb(0xffcb05),
+                deep: rgb(0x3d2f00),
+                text: rgb(0xffcb05),
+            },
+            moss: Hue {
+                bright: rgb(0x86ae26),
+                deep: rgb(0x243402),
+                text: rgb(0x86ae26),
+            },
+            blue: Hue {
+                bright: rgb(0x9c9cfe),
+                deep: rgb(0x380a8f),
+                text: rgb(0x9c9cfe),
+            },
+        }
+    }
+
+    pub const fn light() -> Self {
+        Self {
+            dark: false,
+            paper: rgb(0xf3f0e8),
+            surface: rgb(0xfaf8f3),
+            sunk: rgb(0xe9e5db),
+            raised: rgb(0xfaf8f3),
+            bar: rgb(0xe4e0d6),
+            barh: rgb(0xd9d4c8),
+            barp: rgb(0xcec8ba),
+            line: rgb(0xd4cec2),
+            edge: rgb(0x857d72),
+            ink: rgb(0x1a1617),
+            ink2: rgb(0x3d3638),
+            muted: rgb(0x5f585a),
+            steel: rgb(0xc6d0e0),
+            strip: rgb(0xc6d0e0),
+            red: rgb(0x6b1424),
+            onred: rgb(0xfaf8f3),
+            danger: rgb(0x6b1424),
+            focusbar: rgb(0xe04100),
+            side: rgb(0xe9e5db),
+            pane: rgb(0xf3f0e8),
+            panel: rgb(0xfaf8f3),
+            // rgba(26,22,23,.16), premultiplied.
+            shade: Color32::from_rgba_premultiplied(4, 4, 4, 41),
+            ember: Hue {
+                bright: rgb(0xff5c1a),
+                deep: rgb(0x6b1424),
+                text: rgb(0x6b1424),
+            },
+            lilac: Hue {
+                bright: rgb(0xf0a3fc),
+                deep: rgb(0x5b1c66),
+                text: rgb(0x5b1c66),
+            },
+            sun: Hue {
+                bright: rgb(0xffcb05),
+                deep: rgb(0x3d2f00),
+                text: rgb(0x3d2f00),
+            },
+            moss: Hue {
+                bright: rgb(0x86ae26),
+                deep: rgb(0x243402),
+                text: rgb(0x243402),
+            },
+            blue: Hue {
+                bright: rgb(0x9c9cfe),
+                deep: rgb(0x380a8f),
+                text: rgb(0x380a8f),
+            },
+        }
+    }
+}
+
+static DARK: Palette = Palette::dark();
+static LIGHT: Palette = Palette::light();
+static IS_DARK: AtomicBool = AtomicBool::new(true);
+static REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// The colors in use right now.
+pub fn pal() -> &'static Palette {
+    if IS_DARK.load(Ordering::Relaxed) {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
+
+/// Animations are skipped when the system asks for less motion.
+pub fn reduced_motion() -> bool {
+    REDUCED_MOTION.load(Ordering::Relaxed)
+}
+
+pub fn set_reduced_motion(on: bool) {
+    REDUCED_MOTION.store(on, Ordering::Relaxed);
+}
+
+/// Radii: none for window-edge things, 4 for keys, tags, fields and squares, 8 for toasts,
+/// menus and windows, full for dots, switches and progress.
+pub const R_SM: CornerRadius = CornerRadius::same(4);
+pub const R_MD: CornerRadius = CornerRadius::same(8);
+
+pub const TITLEBAR: f32 = 48.0;
+
+/// Stack Sans Headline, for keys and titles.
+pub fn hd(size: f32, weight: u16) -> FontId {
+    FontId::new(size, FontFamily::Name(fam("hd", weight).into()))
+}
+/// Stack Sans Text, for reading.
+pub fn tx(size: f32, weight: u16) -> FontId {
+    FontId::new(size, FontFamily::Name(fam("tx", weight).into()))
+}
+/// Stack Sans Notch, only for the wordmark and big numbers.
+pub fn nt(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("nt6".into()))
+}
+/// Geist Mono, for times and counts.
+pub fn mo(size: f32, weight: u16) -> FontId {
+    if weight >= 500 {
+        FontId::new(size, FontFamily::Name("mo5".into()))
+    } else {
+        FontId::new(size, FontFamily::Monospace)
+    }
+}
+
+fn fam(base: &str, weight: u16) -> String {
+    let w = match weight {
+        0..=449 => 4,
+        450..=549 => 5,
+        _ => 6,
+    };
+    format!("{base}{w}")
+}
+
+/// Follows the system's light or dark setting (dark unless the system says light), and keeps
+/// egui's own widgets in step. Cheap to call every frame.
+pub fn follow_system(ctx: &egui::Context) {
+    let dark = ctx.system_theme() != Some(egui::Theme::Light);
+    if dark != IS_DARK.load(Ordering::Relaxed)
+        || !ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::unique("sylva-look-styled"))
+                .unwrap_or(false)
+        })
+    {
+        IS_DARK.store(dark, Ordering::Relaxed);
+        style(ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("sylva-look-styled"), true));
+    }
 }
 
 pub fn install(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
     let mut fonts = FontDefinitions::default();
     let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
-        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+        fonts
+            .font_data
+            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
     };
-    add(&mut fonts, "geist", include_bytes!("../assets/fonts/Geist-Regular.ttf"));
-    add(&mut fonts, "geist-medium", include_bytes!("../assets/fonts/Geist-Medium.ttf"));
-    add(&mut fonts, "geist-semibold", include_bytes!("../assets/fonts/Geist-SemiBold.ttf"));
-    add(&mut fonts, "geist-bold", include_bytes!("../assets/fonts/Geist-Bold.ttf"));
-    add(&mut fonts, "geist-mono", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"));
-    // egui's own fonts stay behind Geist for emoji and symbols Geist lacks.
+    add(
+        &mut fonts,
+        "hd4",
+        include_bytes!("../assets/fonts/StackSansHeadline-400.ttf"),
+    );
+    add(
+        &mut fonts,
+        "hd5",
+        include_bytes!("../assets/fonts/StackSansHeadline-500.ttf"),
+    );
+    add(
+        &mut fonts,
+        "hd6",
+        include_bytes!("../assets/fonts/StackSansHeadline-600.ttf"),
+    );
+    add(
+        &mut fonts,
+        "tx4",
+        include_bytes!("../assets/fonts/StackSansText-400.ttf"),
+    );
+    add(
+        &mut fonts,
+        "tx5",
+        include_bytes!("../assets/fonts/StackSansText-500.ttf"),
+    );
+    add(
+        &mut fonts,
+        "tx6",
+        include_bytes!("../assets/fonts/StackSansText-600.ttf"),
+    );
+    add(
+        &mut fonts,
+        "nt6",
+        include_bytes!("../assets/fonts/StackSansNotch-600.ttf"),
+    );
+    add(
+        &mut fonts,
+        "mo4",
+        include_bytes!("../assets/fonts/GeistMono-400.ttf"),
+    );
+    add(
+        &mut fonts,
+        "mo5",
+        include_bytes!("../assets/fonts/GeistMono-500.ttf"),
+    );
+    // egui's own fonts stay behind for symbols the Sylva fonts lack.
     let fallbacks = fonts.families[&FontFamily::Proportional].clone();
     let family = |first: &str| {
         let mut v = vec![first.to_string()];
         v.extend(fallbacks.iter().cloned());
         v
     };
-    fonts.families.insert(FontFamily::Proportional, family("geist"));
-    fonts.families.insert(FontFamily::Name("medium".into()), family("geist-medium"));
-    fonts.families.insert(FontFamily::Name("semibold".into()), family("geist-semibold"));
-    fonts.families.insert(FontFamily::Name("bold".into()), family("geist-bold"));
-    let mut mono_family = vec!["geist-mono".to_string()];
+    for name in ["hd4", "hd5", "hd6", "tx4", "tx5", "tx6", "nt6", "mo5"] {
+        fonts
+            .families
+            .insert(FontFamily::Name(name.into()), family(name));
+    }
+    fonts
+        .families
+        .insert(FontFamily::Proportional, family("tx4"));
+    let mut mono_family = vec!["mo4".to_string()];
     mono_family.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
     fonts.families.insert(FontFamily::Monospace, mono_family);
     ctx.set_fonts(fonts);
+    follow_system(ctx);
+}
 
+/// egui's own styles, for the text fields, menus and tooltips it draws.
+fn style(ctx: &egui::Context) {
+    let p = *pal();
+    ctx.set_theme(if p.dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     ctx.all_styles_mut(|s| {
         let v = &mut s.visuals;
-        v.panel_fill = FRAME;
-        v.window_fill = POP;
-        v.extreme_bg_color = SURFACE;
-        v.override_text_color = Some(TEXT);
-        v.hyperlink_color = SAGE;
-        v.selection.bg_fill = Color32::from_rgba_unmultiplied(0xd6, 0xef, 0xc2, 90);
-        v.selection.stroke.color = SAGE;
-        v.text_cursor.stroke.color = SAGE;
+        v.dark_mode = p.dark;
+        v.panel_fill = p.paper;
+        v.window_fill = p.raised;
+        v.extreme_bg_color = p.surface;
+        v.faint_bg_color = p.surface;
+        v.override_text_color = Some(p.ink);
+        v.hyperlink_color = p.ink;
+        v.selection.bg_fill = if p.dark {
+            Color32::from_rgba_unmultiplied(0xff, 0x5c, 0x1a, 80)
+        } else {
+            Color32::from_rgba_unmultiplied(0xff, 0x5c, 0x1a, 64)
+        };
+        v.selection.stroke.color = p.ink;
+        v.text_cursor.stroke.color = p.ink;
+        v.text_cursor.stroke.width = 2.0;
         v.window_stroke.width = 0.0;
-        v.window_corner_radius = CornerRadius::same(R_PANEL);
-        v.menu_corner_radius = R_ITEM;
-        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive, &mut v.widgets.open] {
-            w.corner_radius = R_CONTROL;
+        v.window_corner_radius = R_MD;
+        v.menu_corner_radius = R_MD;
+        v.window_shadow = egui::Shadow {
+            offset: [0, 16],
+            blur: 32,
+            spread: 0,
+            color: p.shade,
+        };
+        v.popup_shadow = egui::Shadow {
+            offset: [0, 16],
+            blur: 32,
+            spread: 0,
+            color: p.shade,
+        };
+        for w in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = R_SM;
             w.bg_stroke.width = 0.0;
-            w.fg_stroke.color = TEXT;
+            w.fg_stroke.color = p.ink;
+            w.expansion = 0.0;
         }
-        v.widgets.inactive.weak_bg_fill = BTN;
-        v.widgets.inactive.bg_fill = BTN;
-        v.widgets.hovered.weak_bg_fill = BTN_HOVER;
-        v.widgets.hovered.bg_fill = BTN_HOVER;
-        v.widgets.active.weak_bg_fill = SURFACE_3;
-        v.widgets.active.bg_fill = SURFACE_3;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.line);
+        v.widgets.inactive.weak_bg_fill = p.bar;
+        v.widgets.inactive.bg_fill = p.bar;
+        v.widgets.hovered.weak_bg_fill = p.barh;
+        v.widgets.hovered.bg_fill = p.barh;
+        v.widgets.active.weak_bg_fill = p.barp;
+        v.widgets.active.bg_fill = p.barp;
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(12.0, 8.0);
-        s.spacing.scroll.bar_width = 4.0;
-        s.spacing.scroll.floating = true;
+        s.spacing.button_padding = egui::vec2(16.0, 8.0);
+        s.spacing.menu_margin = egui::Margin::same(4);
+        s.spacing.scroll.bar_width = 8.0;
+        s.spacing.scroll.floating = false;
+        s.spacing.scroll.bar_inner_margin = 4.0;
+        s.spacing.scroll.bar_outer_margin = 0.0;
         s.interaction.selectable_labels = false;
-        s.text_styles.insert(egui::TextStyle::Body, regular(14.0));
-        s.text_styles.insert(egui::TextStyle::Button, medium(13.5));
-        s.text_styles.insert(egui::TextStyle::Small, regular(12.0));
-        s.text_styles.insert(egui::TextStyle::Monospace, mono(13.0));
-        s.text_styles.insert(egui::TextStyle::Heading, medium(24.0));
+        s.text_styles.insert(egui::TextStyle::Body, tx(14.0, 400));
+        s.text_styles.insert(egui::TextStyle::Button, hd(16.0, 400));
+        s.text_styles.insert(egui::TextStyle::Small, tx(13.0, 400));
+        s.text_styles
+            .insert(egui::TextStyle::Monospace, mo(13.0, 400));
+        s.text_styles
+            .insert(egui::TextStyle::Heading, hd(20.0, 500));
+        s.animation_time = if reduced_motion() { 0.0 } else { 0.12 };
     });
+}
+
+pub fn parse_hex(hex: &str) -> Color32 {
+    u32::from_str_radix(hex.trim_start_matches('#'), 16)
+        .map(rgb)
+        .unwrap_or(pal().ink)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weights_pick_a_face() {
+        assert_eq!(fam("hd", 400), "hd4");
+        assert_eq!(fam("hd", 500), "hd5");
+        assert_eq!(fam("tx", 600), "tx6");
+    }
+
+    #[test]
+    fn hex_reads_or_falls_back() {
+        assert_eq!(parse_hex("#ff5c1a"), rgb(0xff5c1a));
+        assert_eq!(parse_hex("zz"), pal().ink);
+    }
 }

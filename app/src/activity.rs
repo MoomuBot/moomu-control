@@ -1,45 +1,9 @@
-//! How an activity reads: the same groups, icons and sentences as Sylva's own activity lists.
+//! How an activity reads: its row (who, what, amount, icon), its filter, and the sentence
+//! Sylva's own activity lists use.
 
 use crate::format::{money, num, numf};
 use pine_core::{Activity, ActivityKind};
 use serde_json::Value;
-
-pub struct Group {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub icon: &'static str,
-}
-
-pub const GROUPS: &[Group] = &[
-    Group { id: "follow", label: "Follows", icon: "heart" },
-    Group { id: "sub", label: "Subs", icon: "star" },
-    Group { id: "gift", label: "Gifts", icon: "gift" },
-    Group { id: "cheer", label: "Bits", icon: "zap" },
-    Group { id: "raid", label: "Raids", icon: "raid" },
-    Group { id: "tip", label: "Tips", icon: "tip" },
-    Group { id: "redemption", label: "Redemptions", icon: "gem" },
-    Group { id: "other", label: "Other", icon: "sparkles" },
-];
-
-pub fn group_of(kind: ActivityKind) -> &'static Group {
-    use ActivityKind::*;
-    let id = match kind {
-        Follow => "follow",
-        Subscriber => "sub",
-        GiftedSub | CommunityGift => "gift",
-        Cheer => "cheer",
-        Raid | Host => "raid",
-        Tip => "tip",
-        Redemption => "redemption",
-        Other => "other",
-    };
-    GROUPS.iter().find(|g| g.id == id).unwrap()
-}
-
-/// The filter chips on the Activity page: All, then every group but Other.
-pub fn chips() -> Vec<(&'static str, &'static str)> {
-    std::iter::once(("all", "All")).chain(GROUPS.iter().filter(|g| g.id != "other").map(|g| (g.id, g.label))).collect()
-}
 
 /// One sentence, as runs of text that are bold (names) or not, plus small pills and a message.
 pub struct Desc {
@@ -49,18 +13,24 @@ pub struct Desc {
 }
 
 fn tier_label(t: Option<&str>) -> Option<String> {
-    Some(match t? {
-        "1000" => "Tier 1",
-        "2000" => "Tier 2",
-        "3000" => "Tier 3",
-        "prime" => "Prime",
-        _ => return None,
-    }
-    .into())
+    Some(
+        match t? {
+            "1000" => "Tier 1",
+            "2000" => "Tier 2",
+            "3000" => "Tier 3",
+            "prime" => "Prime",
+            _ => return None,
+        }
+        .into(),
+    )
 }
 
 pub fn describe(a: &Activity) -> Desc {
-    let name = a.display_name.clone().or(a.username.clone()).unwrap_or_else(|| "Someone".into());
+    let name = a
+        .display_name
+        .clone()
+        .or(a.username.clone())
+        .unwrap_or_else(|| "Someone".into());
     let n = a.amount;
     let one = n == Some(1.0);
     let tier = tier_label(a.tier.as_deref());
@@ -69,7 +39,10 @@ pub fn describe(a: &Activity) -> Desc {
     let mut message = a.message.clone().filter(|m| !m.trim().is_empty());
     let b = |t: &str, parts: &mut Vec<(String, bool)>| parts.push((t.to_string(), true));
     let t = |s: &str, parts: &mut Vec<(String, bool)>| parts.push((s.to_string(), false));
-    let gift_note = |m: &Option<String>| m.as_ref().is_some_and(|m| m.to_lowercase().contains("gift"));
+    let gift_note = |m: &Option<String>| {
+        m.as_ref()
+            .is_some_and(|m| m.to_lowercase().contains("gift"))
+    };
     match a.kind {
         ActivityKind::Follow => {
             b(&name, &mut parts);
@@ -101,7 +74,10 @@ pub fn describe(a: &Activity) -> Desc {
         ActivityKind::CommunityGift => {
             b(&name, &mut parts);
             match n {
-                Some(n) => t(&format!(" gifted {} {}", numf(n), if one { "sub" } else { "subs" }), &mut parts),
+                Some(n) => t(
+                    &format!(" gifted {} {}", numf(n), if one { "sub" } else { "subs" }),
+                    &mut parts,
+                ),
                 None => t(" gifted subs", &mut parts),
             }
             pills.extend(tier);
@@ -112,14 +88,20 @@ pub fn describe(a: &Activity) -> Desc {
         ActivityKind::Cheer => {
             b(&name, &mut parts);
             match n {
-                Some(n) => t(&format!(" cheered {} {}", numf(n), if one { "bit" } else { "bits" }), &mut parts),
+                Some(n) => t(
+                    &format!(" cheered {} {}", numf(n), if one { "bit" } else { "bits" }),
+                    &mut parts,
+                ),
                 None => t(" cheered", &mut parts),
             }
         }
         ActivityKind::Tip => {
             b(&name, &mut parts);
             match n {
-                Some(n) => t(&format!(" tipped {}", money(n, a.currency.as_deref())), &mut parts),
+                Some(n) => t(
+                    &format!(" tipped {}", money(n, a.currency.as_deref())),
+                    &mut parts,
+                ),
                 None => t(" tipped", &mut parts),
             }
         }
@@ -130,15 +112,30 @@ pub fn describe(a: &Activity) -> Desc {
         }
         ActivityKind::Raid | ActivityKind::Host => {
             b(&name, &mut parts);
-            let verb = if a.kind == ActivityKind::Raid { "raided" } else { "hosted" };
+            let verb = if a.kind == ActivityKind::Raid {
+                "raided"
+            } else {
+                "hosted"
+            };
             match n {
-                Some(n) => t(&format!(" {verb} with {} {}", numf(n), if one { "viewer" } else { "viewers" }), &mut parts),
+                Some(n) => t(
+                    &format!(
+                        " {verb} with {} {}",
+                        numf(n),
+                        if one { "viewer" } else { "viewers" }
+                    ),
+                    &mut parts,
+                ),
                 None => t(&format!(" {verb}"), &mut parts),
             }
         }
         ActivityKind::Other => return other_words(a),
     }
-    Desc { parts, pills, message }
+    Desc {
+        parts,
+        pills,
+        message,
+    }
 }
 
 fn secs(n: u64) -> String {
@@ -158,7 +155,12 @@ fn secs(n: u64) -> String {
 fn other_words(a: &Activity) -> Desc {
     let null = Value::Null;
     let raw = a.raw.as_ref().unwrap_or(&null);
-    let str_ = |k: &str| raw.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let str_ = |k: &str| {
+        raw.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     let int = |k: &str| raw.get(k).and_then(Value::as_u64);
     let mut parts: Vec<(String, bool)> = Vec::new();
     let mut pills = Vec::new();
@@ -170,11 +172,22 @@ fn other_words(a: &Activity) -> Desc {
     let winner = |list: Option<&Value>, id: Option<String>| -> Option<String> {
         let list = list?.as_array()?;
         if let Some(id) = id {
-            return list.iter().find(|o| o["id"].as_str() == Some(id.as_str()))?["title"].as_str().map(str::to_string);
+            return list
+                .iter()
+                .find(|o| o["id"].as_str() == Some(id.as_str()))?["title"]
+                .as_str()
+                .map(str::to_string);
         }
-        let score = |o: &Value| o["votes"].as_f64().or(o["channel_points"].as_f64()).unwrap_or(0.0);
+        let score = |o: &Value| {
+            o["votes"]
+                .as_f64()
+                .or(o["channel_points"].as_f64())
+                .unwrap_or(0.0)
+        };
         let best = list.iter().max_by(|x, y| score(x).total_cmp(&score(y)))?;
-        (score(best) > 0.0).then(|| best["title"].as_str().map(str::to_string)).flatten()
+        (score(best) > 0.0)
+            .then(|| best["title"].as_str().map(str::to_string))
+            .flatten()
     };
     match ty {
         "stream.online" => {
@@ -188,15 +201,25 @@ fn other_words(a: &Activity) -> Desc {
         "channel.update" => {
             b("Stream info", &mut parts);
             t(" changed", &mut parts);
-            let m: Vec<String> = [str_("title"), str_("category_name")].into_iter().flatten().collect();
+            let m: Vec<String> = [str_("title"), str_("category_name")]
+                .into_iter()
+                .flatten()
+                .collect();
             message = (!m.is_empty()).then(|| m.join(" · "));
         }
         "channel.raid" => {
             b("You", &mut parts);
             t(" raided ", &mut parts);
-            b(&str_("to_broadcaster_user_name").unwrap_or_else(|| "a channel".into()), &mut parts);
+            b(
+                &str_("to_broadcaster_user_name").unwrap_or_else(|| "a channel".into()),
+                &mut parts,
+            );
             if let Some(n) = a.amount.filter(|n| *n > 0.0) {
-                pills.push(format!("{} {}", numf(n), if n == 1.0 { "viewer" } else { "viewers" }));
+                pills.push(format!(
+                    "{} {}",
+                    numf(n),
+                    if n == 1.0 { "viewer" } else { "viewers" }
+                ));
             }
         }
         "channel.ad_break.begin" => {
@@ -213,7 +236,16 @@ fn other_words(a: &Activity) -> Desc {
         }
         "channel.hype_train.begin" | "channel.hype_train.progress" | "channel.hype_train.end" => {
             b("Hype train", &mut parts);
-            t(if ends("begin") { " started" } else if ends("end") { " ended" } else { " is going" }, &mut parts);
+            t(
+                if ends("begin") {
+                    " started"
+                } else if ends("end") {
+                    " ended"
+                } else {
+                    " is going"
+                },
+                &mut parts,
+            );
             if let Some(l) = int("level").filter(|l| *l > 0) {
                 pills.push(format!("Level {}", num(Some(l))));
             }
@@ -223,18 +255,32 @@ fn other_words(a: &Activity) -> Desc {
         }
         "channel.prediction.begin" | "channel.prediction.lock" | "channel.prediction.end" => {
             b("Prediction", &mut parts);
-            t(if ends("begin") { " started" } else if ends("lock") { " locked" } else { " ended" }, &mut parts);
+            t(
+                if ends("begin") {
+                    " started"
+                } else if ends("lock") {
+                    " locked"
+                } else {
+                    " ended"
+                },
+                &mut parts,
+            );
             message = str_("title");
             if ends("end") {
-                pills.push(match winner(raw.get("outcomes"), str_("winning_outcome_id")) {
-                    Some(w) => format!("Won: {w}"),
-                    None => "Canceled".into(),
-                });
+                pills.push(
+                    match winner(raw.get("outcomes"), str_("winning_outcome_id")) {
+                        Some(w) => format!("Won: {w}"),
+                        None => "Canceled".into(),
+                    },
+                );
             }
         }
         "channel.poll.begin" | "channel.poll.end" => {
             b("Poll", &mut parts);
-            t(if ends("begin") { " started" } else { " ended" }, &mut parts);
+            t(
+                if ends("begin") { " started" } else { " ended" },
+                &mut parts,
+            );
             message = str_("title");
             if ends("end") {
                 if let Some(top) = winner(raw.get("choices"), None) {
@@ -243,7 +289,12 @@ fn other_words(a: &Activity) -> Desc {
             }
         }
         "channel.charity_campaign.donate" => {
-            b(&str_("user_name").or(a.display_name.clone()).unwrap_or_else(|| "Someone".into()), &mut parts);
+            b(
+                &str_("user_name")
+                    .or(a.display_name.clone())
+                    .unwrap_or_else(|| "Someone".into()),
+                &mut parts,
+            );
             match str_("charity_name") {
                 Some(c) => {
                     t(" donated to ", &mut parts);
@@ -254,7 +305,10 @@ fn other_words(a: &Activity) -> Desc {
             let amt = &raw["amount"];
             if let Some(v) = amt["value"].as_f64() {
                 let dp = amt["decimal_places"].as_i64().unwrap_or(0) as i32;
-                pills.push(money(v / 10f64.powi(dp), amt["currency"].as_str().or(Some("USD"))));
+                pills.push(money(
+                    v / 10f64.powi(dp),
+                    amt["currency"].as_str().or(Some("USD")),
+                ));
             }
         }
         _ => {
@@ -264,7 +318,9 @@ fn other_words(a: &Activity) -> Desc {
                 "Event".to_string()
             } else {
                 let mut c = words.chars();
-                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
             };
             match a.display_name.clone().or(a.username.clone()) {
                 Some(n) => {
@@ -275,32 +331,207 @@ fn other_words(a: &Activity) -> Desc {
             }
         }
     }
-    Desc { parts, pills, message }
+    Desc {
+        parts,
+        pills,
+        message,
+    }
 }
 
-/// Whether an activity passes the Activity page's chip and search box.
+/// The hue of an event's square.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hue {
+    Lilac,
+    Sun,
+}
+
+/// One activity as a row reads: who, what happened, the amount, and its icon.
+#[derive(Debug, PartialEq)]
+pub struct Row {
+    pub who: String,
+    pub what: String,
+    pub amount: Option<String>,
+    pub icon: Option<(&'static str, Hue)>,
+}
+
+/// The filters on All activity, in order, with the icon a kind shows.
+pub const FILTERS: &[(&str, &str, Option<&str>)] = &[
+    ("all", "All", None),
+    ("follow", "Follows", None),
+    ("sub", "Subs", Some("sstar")),
+    ("bits", "Bits", Some("gem")),
+    ("tip", "Tips", Some("dollar")),
+    ("raid", "Raids", Some("raid")),
+    ("bot", "Bot", None),
+    ("stream", "Stream", None),
+];
+
+/// Which filter an activity falls under.
+pub fn filter_of(a: &Activity) -> &'static str {
+    use ActivityKind::*;
+    match a.kind {
+        Follow => "follow",
+        Subscriber | GiftedSub | CommunityGift => "sub",
+        Cheer => "bits",
+        Tip => "tip",
+        Raid | Host => "raid",
+        Redemption => "bot",
+        Other => match a.raw_type.as_str() {
+            "channel.update" | "channel.raid" | "stream.online" | "stream.offline" => "stream",
+            t if t.starts_with("channel.ad_break") => "stream",
+            _ => "bot",
+        },
+    }
+}
+
+fn quoted(m: &Option<String>) -> Option<String> {
+    m.as_ref()
+        .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|m| !m.is_empty())
+        .map(|m| format!("\u{201c}{m}\u{201d}"))
+}
+
+fn join(parts: impl IntoIterator<Item = Option<String>>) -> String {
+    parts
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+pub fn row_of(a: &Activity) -> Row {
+    use ActivityKind::*;
+    let name = a
+        .display_name
+        .clone()
+        .or(a.username.clone())
+        .unwrap_or_else(|| "Someone".into());
+    let n = a.amount.filter(|n| n.is_finite() && *n > 0.0);
+    let tier = tier_label(a.tier.as_deref());
+    let prime = a.tier.as_deref() == Some("prime");
+    let star = Some(("sstar", Hue::Lilac));
+    let plural = |n: f64, one: &str, many: &str| {
+        format!("{} {}", numf(n), if n == 1.0 { one } else { many })
+    };
+    let gift_note = |m: &Option<String>| {
+        m.as_ref()
+            .is_some_and(|m| m.to_lowercase().contains("gift"))
+    };
+    match a.kind {
+        Follow => Row {
+            who: name,
+            what: "followed".into(),
+            amount: None,
+            icon: None,
+        },
+        Subscriber => {
+            let months = n.filter(|n| *n > 1.0).map(|n| plural(n, "month", "months"));
+            let what = if prime {
+                "subscribed with Prime".to_string()
+            } else {
+                "subscribed".to_string()
+            };
+            Row {
+                who: name,
+                what: join([Some(what), months, quoted(&a.message)]),
+                amount: if prime { None } else { tier },
+                icon: if prime {
+                    Some(("crown", Hue::Lilac))
+                } else {
+                    star
+                },
+            }
+        }
+        GiftedSub => {
+            let (who, what) = match &a.sender {
+                Some(s) => (s.clone(), format!("gifted a sub to {name}")),
+                None => (name, "got a gifted sub".to_string()),
+            };
+            let msg = if gift_note(&a.message) {
+                None
+            } else {
+                quoted(&a.message)
+            };
+            Row {
+                who,
+                what: join([Some(what), msg]),
+                amount: tier,
+                icon: star,
+            }
+        }
+        CommunityGift => {
+            let msg = if gift_note(&a.message) {
+                None
+            } else {
+                quoted(&a.message)
+            };
+            Row {
+                who: name,
+                what: join([Some("gifted subs to chat".into()), tier, msg]),
+                amount: n.map(|n| plural(n, "sub", "subs")),
+                icon: star,
+            }
+        }
+        Cheer => Row {
+            who: name,
+            what: join([Some("cheered".into()), quoted(&a.message)]),
+            amount: n.map(|n| plural(n, "bit", "bits")),
+            icon: Some(("gem", Hue::Sun)),
+        },
+        Tip => Row {
+            who: name,
+            what: join([Some("tipped".into()), quoted(&a.message)]),
+            amount: n.map(|n| money(n, a.currency.as_deref())),
+            icon: Some(("dollar", Hue::Sun)),
+        },
+        Raid | Host => Row {
+            who: name,
+            what: if a.kind == Raid {
+                "raided".into()
+            } else {
+                "hosted".into()
+            },
+            amount: n.map(|n| plural(n, "viewer", "viewers")),
+            icon: Some(("raid", Hue::Lilac)),
+        },
+        Redemption => Row {
+            who: name,
+            what: join([
+                Some(format!(
+                    "redeemed {}",
+                    a.redemption.as_deref().unwrap_or("a reward")
+                )),
+                quoted(&a.message),
+            ]),
+            amount: None,
+            icon: None,
+        },
+        Other => {
+            let d = other_words(a);
+            let who: String = d.parts.iter().map(|p| p.0.as_str()).collect();
+            let what = join(std::iter::once(d.message).chain(d.pills.into_iter().map(Some)));
+            Row {
+                who,
+                what,
+                amount: None,
+                icon: None,
+            }
+        }
+    }
+}
+
 /// Events the feed leaves out: the stream starting or ending, and ad breaks.
 pub fn hidden(a: &Activity) -> bool {
-    matches!(a.raw_type.as_str(), "stream.online" | "stream.offline" | "channel.ad_break.begin" | "channel.ad_break.end")
+    matches!(
+        a.raw_type.as_str(),
+        "stream.online" | "stream.offline" | "channel.ad_break.begin" | "channel.ad_break.end"
+    )
 }
 
-pub fn matches(a: &Activity, show: &str, query: &str) -> bool {
-    if hidden(a) {
-        return false;
-    }
-    if show != "all" && group_of(a.kind).id != show {
-        return false;
-    }
-    if query.is_empty() {
-        return true;
-    }
-    let hay = [&a.display_name, &a.username, &a.sender, &a.message, &a.redemption]
-        .iter()
-        .filter_map(|s| s.as_deref())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    hay.contains(query)
+/// Whether an activity passes the All activity filter `show`.
+pub fn matches(a: &Activity, show: &str) -> bool {
+    !hidden(a) && (show == "all" || filter_of(a) == show)
 }
 
 #[cfg(test)]
@@ -355,10 +586,48 @@ mod tests {
     fn predictions_name_the_winner() {
         let mut a = act(ActivityKind::Other);
         a.raw_type = "channel.prediction.end".into();
-        a.raw = Some(serde_json::json!({"title": "Win?", "winning_outcome_id": "b", "outcomes": [{"id": "a", "title": "Yes"}, {"id": "b", "title": "No"}]}));
+        a.raw = Some(
+            serde_json::json!({"title": "Win?", "winning_outcome_id": "b", "outcomes": [{"id": "a", "title": "Yes"}, {"id": "b", "title": "No"}]}),
+        );
         let d = describe(&a);
         assert_eq!(sentence(&d), "Prediction ended");
         assert_eq!(d.pills, vec!["Won: No".to_string()]);
         assert_eq!(d.message.as_deref(), Some("Win?"));
+    }
+    #[test]
+    fn rows_read_like_the_mock() {
+        let mut a = act(ActivityKind::Cheer);
+        a.amount = Some(500.0);
+        a.message = Some("gg".into());
+        let r = row_of(&a);
+        assert_eq!(
+            (r.who.as_str(), r.what.as_str(), r.amount.as_deref()),
+            ("Viewer", "cheered · \u{201c}gg\u{201d}", Some("500 bits"))
+        );
+        assert_eq!(r.icon, Some(("gem", Hue::Sun)));
+        assert_eq!(filter_of(&a), "bits");
+
+        let mut s = act(ActivityKind::Subscriber);
+        s.tier = Some("prime".into());
+        let r = row_of(&s);
+        assert_eq!((r.what.as_str(), r.amount), ("subscribed with Prime", None));
+        assert_eq!(r.icon.map(|i| i.0), Some("crown"));
+
+        let mut u = act(ActivityKind::Other);
+        u.raw_type = "channel.update".into();
+        u.raw = Some(serde_json::json!({"title": "Late night", "category_name": "Minecraft"}));
+        let r = row_of(&u);
+        assert_eq!(
+            (r.who.as_str(), r.what.as_str()),
+            ("Stream info changed", "Late night · Minecraft")
+        );
+        assert_eq!(filter_of(&u), "stream");
+        assert!(matches(&u, "stream") && !matches(&u, "bot") && matches(&u, "all"));
+
+        let mut p = act(ActivityKind::Other);
+        p.raw_type = "channel.poll.end".into();
+        assert_eq!(filter_of(&p), "bot");
+        p.raw_type = "stream.online".into();
+        assert!(!matches(&p, "all"));
     }
 }

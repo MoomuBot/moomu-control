@@ -11,17 +11,17 @@ the desktop app in the Sylva family. It used to be called Sylva Desktop, before 
   gifted subs, bits, raids, redemptions, ad breaks, polls and more. Each kind is its own color
   and icon. Live updates, filters, one click alert replay. Test events leave after 30 seconds.
 * **Quick actions:** mute or unmute alerts, pause or resume the alert queue, skip the current
-  alert, reload overlays.
-* **Ad breaks:** a bar at the top shows when Twitch's next ad break runs, turns amber with a
-  countdown in the last five minutes, and red with the time left while ads are running. Needs
-  Twitch connected. If Twitch has not allowed ad breaks yet (a sign-in from before they were
-  added), a note at the top of the window says so and **Reconnect Twitch** there turns them on.
+  alert and run ads, from the dock at the bottom. Reload overlays is in Settings, Display.
+* **Ad breaks:** a bar under the live numbers counts down to Twitch's next ad break and shows
+  the time left while ads run. **Run ads** starts a break. Needs Twitch connected. If Twitch has
+  not allowed ad breaks yet (a sign-in from before they were added), a note at the top of the
+  window says so and **Reconnect** there turns them on.
 * **Song requests:** viewers ask for songs in chat with `!sr` and a song name, a Spotify link
   or a YouTube link (searched on Spotify by its title). Songs play in your own Spotify app
   through Spotify's official Web API, so Spotify Premium is needed and Spotify must be open.
-  Connect Spotify once on Sylva's Song requests page. A small player on Home, above Recent
-  activity, controls it: play, pause, skip, seek, volume, the queue (play next, remove) and a
-  switch to take requests or not. Songs play one after another on their own, and Sylva's Song
+  Connect Spotify once on Sylva's Song requests page. Home shows what is playing, the queue
+  (collapsed, with its count) and a switch to take requests or not. Right click the song for
+  pause, play and skip, and a queued song for play next and remove. Songs play one after another on their own, and Sylva's Song
   requests page shows and controls the same player. Nothing is sent to Spotify until you press
   play, and if you put on something else in Spotify the player steps back until you press play.
 * **Stream info:** change your Twitch title and category (with category search). The fields
@@ -43,8 +43,8 @@ Download the latest installer from the
 * **Linux:** the `.AppImage` or `.deb`.
 
 Installed copies update themselves: Sylva Control checks the latest GitHub Release at start and
-every 15 minutes, and an **Update** button appears at the top when there is a new version. Click
-it and Sylva Control downloads, installs and restarts. On Linux this works for the AppImage;
+every 15 minutes. When there is a new version a note says so, and the Settings key and About show
+a green dot. **Update** downloads, installs and restarts. On Linux this works for the AppImage;
 `.deb` installs update through a new download. Your sign-ins are kept.
 
 **Coming from Sylva Desktop or Cortex?** It updates itself to Sylva Control like any other update.
@@ -58,6 +58,11 @@ in a webview. 0.8.0 draws it natively with egui and looks the same. Tauri copies
 like any other update, and sign-ins and the Twitch Client ID carry over. The Display settings
 (ad countdown, quick actions, compact rows) and the Activity filter start from their defaults
 once, since the old ones lived in the webview's storage.
+
+**0.11.0 is the redesign.** Sylva Control follows the Sylva design guide: new fonts and icons,
+light and dark themes that follow the system, a quick action dock, a Settings window with search,
+and a layout that never moves on its own. Running ads needs one more Twitch permission, so
+copies signed in to Twitch before 0.11.0 ask to reconnect Twitch once.
 
 ## Release a new version
 

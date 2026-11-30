@@ -13,28 +13,71 @@ mod format;
 mod secrets;
 mod updater;
 
+/// Whether the system asks for less motion. Windows has a setting for it; elsewhere
+/// SYLVA_REDUCED_MOTION=1 turns it on.
+fn reduced_motion() -> bool {
+    if std::env::var("SYLVA_REDUCED_MOTION").is_ok_and(|v| v != "0") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        };
+        let mut on: i32 = 1;
+        // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL (an i32) into the pointer given.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(&mut on as *mut i32 as *mut core::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        if ok.is_ok() {
+            return on == 0;
+        }
+    }
+    false
+}
+
 fn main() -> eframe::Result<()> {
     updater::clean_up_old_build();
+    sylva_look::theme::set_reduced_motion(reduced_motion());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .expect("tokio runtime");
     let _guard = rt.enter();
-    let icon = image::load_from_memory(include_bytes!("../icons/128x128.png")).ok().map(|i| {
-        let i = i.to_rgba8();
-        eframe::egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
-    });
+    let icon = image::load_from_memory(include_bytes!("../icons/128x128.png"))
+        .ok()
+        .map(|i| {
+            let i = i.to_rgba8();
+            eframe::egui::IconData {
+                width: i.width(),
+                height: i.height(),
+                rgba: i.into_raw(),
+            }
+        });
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Sylva Control")
         .with_app_id("app.pine.desktop")
-        .with_inner_size([1180.0, 820.0])
-        .with_min_inner_size([360.0, 420.0])
+        .with_inner_size([420.0, 760.0])
+        .with_min_inner_size([380.0, 600.0])
         .with_decorations(false);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions { viewport, persist_window: true, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport,
+        persist_window: true,
+        ..Default::default()
+    };
     let handle = rt.handle().clone();
-    eframe::run_native("Sylva Control", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, handle)))))
+    eframe::run_native(
+        "Sylva Control",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, handle)))),
+    )
 }

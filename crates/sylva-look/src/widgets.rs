@@ -1,22 +1,37 @@
-//! Controls in Sylva's look. Each one allocates its own space in a `Ui` (or paints into a
-//! given rect) and returns egui's `Response`, so callers read clicks the usual way.
+//! Controls in Sylva's look, drawn by hand with egui: keys, switches, text fields, tags,
+//! toasts and menus. Each paints into a rect the caller chose and returns egui's `Response`,
+//! so callers read clicks the usual way.
 
 use crate::icons::Icons;
 use crate::theme::*;
-use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, CursorIcon, Galley, Id, Pos2, Rect, Response, Sense, Stroke, UiBuilder};
 use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Key as EKey,
+    Rect, Response, Sense, Stroke, StrokeKind, UiBuilder,
+};
 use std::sync::Arc;
 
 pub fn uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
 }
 
+/// The one shadow: toasts, menus and the Settings window.
 pub fn shadow() -> egui::Shadow {
-    egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(110) }
+    egui::Shadow {
+        offset: [0, 16],
+        blur: 32,
+        spread: 0,
+        color: pal().shade,
+    }
 }
 
-pub fn popup_frame(radius: u8, pad: i8) -> egui::Frame {
-    egui::Frame::new().fill(POP).corner_radius(CornerRadius::same(radius)).inner_margin(pad).shadow(shadow())
+/// A menu or dropdown: raised, 8px corners, 4px inside.
+pub fn menu_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(pal().raised)
+        .corner_radius(R_MD)
+        .inner_margin(4)
+        .shadow(shadow())
 }
 
 /// The pointing hand over anything clickable.
@@ -26,12 +41,22 @@ pub fn hand(ui: &egui::Ui, r: &Response) {
     }
 }
 
-pub fn fmt(font: egui::FontId, color: Color32) -> TextFormat {
-    TextFormat { font_id: font, color, ..Default::default() }
+pub fn fmt(font: FontId, color: Color32) -> TextFormat {
+    TextFormat {
+        font_id: font,
+        color,
+        ..Default::default()
+    }
 }
 
 /// One line of text cut with an ellipsis at `max_w`.
-pub fn line(p: &egui::Painter, text: impl Into<String>, font: egui::FontId, color: Color32, max_w: f32) -> Arc<Galley> {
+pub fn line(
+    p: &egui::Painter,
+    text: impl Into<String>,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(text.into(), fmt(font, color));
     job.wrap.max_width = max_w.max(1.0);
     job.wrap.max_rows = 1;
@@ -41,7 +66,14 @@ pub fn line(p: &egui::Painter, text: impl Into<String>, font: egui::FontId, colo
 }
 
 /// Wrapped text, at most `rows` lines (0 for no limit).
-pub fn para(p: &egui::Painter, text: impl Into<String>, font: egui::FontId, color: Color32, max_w: f32, rows: usize) -> Arc<Galley> {
+pub fn para(
+    p: &egui::Painter,
+    text: impl Into<String>,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+    rows: usize,
+) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(text.into(), fmt(font, color));
     job.wrap.max_width = max_w.max(1.0);
     if rows > 0 {
@@ -51,368 +83,978 @@ pub fn para(p: &egui::Painter, text: impl Into<String>, font: egui::FontId, colo
     p.layout_job(job)
 }
 
+/// Paints a galley so its rows sit centered in a box `line_h` tall whose top is `top`.
+pub fn galley_in(p: &egui::Painter, x: f32, top: f32, line_h: f32, g: Arc<Galley>) {
+    let gh = g.size().y;
+    p.galley(pos2(x, top + (line_h - gh) / 2.0), g, pal().ink);
+}
+
+pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_premultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+
+/// 0 to 1 toward `on`, over `secs`, or at once when the system asks for less motion.
+pub fn anim(ctx: &egui::Context, id: Id, on: bool, secs: f32) -> f32 {
+    if reduced_motion() {
+        return ctx.animate_bool_with_time(id, on, 0.0);
+    }
+    ctx.animate_bool_with_time(id, on, secs)
+}
+
+/// Whether the keyboard moved focus last, so focus rings show only for keyboard users.
+pub fn keyboard_focus(ctx: &egui::Context) -> bool {
+    let id = Id::unique("sylva-keyboard-focus");
+    let (tab, pointer) = ctx.input(|i| (i.key_pressed(EKey::Tab), i.pointer.any_pressed()));
+    let mut on = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    if tab {
+        on = true;
+    }
+    if pointer {
+        on = false;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, on));
+    on
+}
+
+/// The focus ring: 2px of ink, 2px outside the control. Never on text fields.
+pub fn focus_ring(ui: &egui::Ui, resp: &Response, rect: Rect, radius: CornerRadius) {
+    if resp.has_focus() && keyboard_focus(ui.ctx()) {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            radius,
+            Stroke::new(2.0, pal().ink),
+            StrokeKind::Outside,
+        );
+    }
+}
+
+/// The width of `text` with every digit as wide as the widest one, so counts and clocks do
+/// not shift sideways as they tick.
+pub fn tabular_width(p: &egui::Painter, text: &str, font: &FontId) -> f32 {
+    let digit = digit_w(p, font);
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_digit() {
+                digit
+            } else {
+                p.fonts_mut(|f| f.glyph_width(font, c))
+            }
+        })
+        .sum()
+}
+
+fn digit_w(p: &egui::Painter, font: &FontId) -> f32 {
+    p.fonts_mut(|f| {
+        ('0'..='9')
+            .map(|c| f.glyph_width(font, c))
+            .fold(0.0, f32::max)
+    })
+}
+
+/// Paints `text` with even digit widths, its left edge at `x` and its box `line_h` tall from
+/// `top`. Returns the width.
+pub fn tabular(
+    p: &egui::Painter,
+    x: f32,
+    top: f32,
+    line_h: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> f32 {
+    let digit = digit_w(p, &font);
+    let mut cx = x;
+    for c in text.chars() {
+        let g = p.layout_no_wrap(c.to_string(), font.clone(), color);
+        let w = if c.is_ascii_digit() {
+            digit
+        } else {
+            g.size().x
+        };
+        let gx = if c.is_ascii_digit() {
+            cx + (digit - g.size().x) / 2.0
+        } else {
+            cx
+        };
+        galley_in(p, gx, top, line_h, g);
+        cx += w;
+    }
+    cx - x
+}
+
+// ---------- Keys ----------
+
 #[derive(Clone, Copy, PartialEq)]
-pub enum Kind {
-    Default,
+pub enum KeyKind {
+    /// A filled key: bar at rest, barh on hover, barp pressed.
+    Bar,
+    /// No fill until hovered.
+    Quiet,
+    /// Ink, for the one main action.
     Primary,
-    Ghost,
+    /// Quiet, in the danger color.
     Danger,
-    /// A chip that is on.
-    Pressed,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Size {
-    /// 30 tall.
-    Sm,
-    /// 36 tall.
-    Md,
-    /// 40 tall with 12px corners, as in dialogs.
-    Dialog,
-    /// 44 tall with 12px corners.
-    Lg,
-}
-
-pub struct Button<'a> {
+pub struct Key<'a> {
     text: &'a str,
     icon: Option<&'a str>,
     icon_after: bool,
-    kind: Kind,
-    size: Size,
-    in_card: bool,
+    kind: KeyKind,
+    on: bool,
+    tog: bool,
     enabled: bool,
+    font: FontId,
+    icon_size: f32,
+    pad: f32,
+    height: f32,
     width: Option<f32>,
-    spin: bool,
     tip: Option<&'a str>,
+    align_left: bool,
 }
 
-impl<'a> Button<'a> {
+impl<'a> Key<'a> {
     pub fn new(text: &'a str) -> Self {
-        Self { text, icon: None, icon_after: false, kind: Kind::Default, size: Size::Md, in_card: false, enabled: true, width: None, spin: false, tip: None }
+        Self {
+            text,
+            icon: None,
+            icon_after: false,
+            kind: KeyKind::Bar,
+            on: false,
+            tog: false,
+            enabled: true,
+            font: hd(16.0, 400),
+            icon_size: 20.0,
+            pad: 16.0,
+            height: 44.0,
+            width: None,
+            tip: None,
+            align_left: false,
+        }
     }
-    pub fn primary(mut self) -> Self {
-        self.kind = Kind::Primary;
+    pub fn quiet(mut self) -> Self {
+        self.kind = KeyKind::Quiet;
         self
     }
-    pub fn ghost(mut self) -> Self {
-        self.kind = Kind::Ghost;
+    pub fn primary(mut self) -> Self {
+        self.kind = KeyKind::Primary;
         self
     }
     pub fn danger(mut self) -> Self {
-        self.kind = Kind::Danger;
+        self.kind = KeyKind::Danger;
         self
     }
-    pub fn pressed(mut self, on: bool) -> Self {
-        if on {
-            self.kind = Kind::Pressed;
-        }
+    /// A toggle that is on, or a choice that is picked: ember.
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
         self
     }
-    pub fn size(mut self, s: Size) -> Self {
-        self.size = s;
+    /// A toggle that stays on, like Mute alerts: moss while on.
+    pub fn toggle(mut self, on: bool) -> Self {
+        self.on = on;
+        self.tog = true;
         self
-    }
-    pub fn sm(self) -> Self {
-        self.size(Size::Sm)
     }
     pub fn icon(mut self, name: &'a str) -> Self {
         self.icon = Some(name);
         self
     }
-    /// The icon goes after the words, like a chevron.
     pub fn icon_after(mut self, name: &'a str) -> Self {
         self.icon = Some(name);
         self.icon_after = true;
-        self
-    }
-    /// Inside a card the default button is a step lighter.
-    pub fn in_card(mut self, v: bool) -> Self {
-        self.in_card = v;
         self
     }
     pub fn enabled(mut self, v: bool) -> Self {
         self.enabled = v;
         self
     }
-    pub fn width(mut self, w: f32) -> Self {
-        self.width = Some(w);
+    pub fn font(mut self, f: FontId) -> Self {
+        self.font = f;
         self
     }
-    /// Turns the icon, while something loads.
-    pub fn spin(mut self, v: bool) -> Self {
-        self.spin = v;
+    pub fn pad(mut self, p: f32) -> Self {
+        self.pad = p;
+        self
+    }
+    /// A 32 tall key with a 16 icon and 14 type, as in Settings panels.
+    pub fn small(mut self) -> Self {
+        self.height = 32.0;
+        self.icon_size = 16.0;
+        self.font = tx(14.0, 400);
+        self.pad = 8.0;
+        self
+    }
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
         self
     }
     pub fn tip(mut self, t: &'a str) -> Self {
         self.tip = Some(t);
         self
     }
-
-    fn metrics(&self) -> (f32, f32, f32, f32, CornerRadius) {
-        // height, side padding, font size, icon size, corners
-        match self.size {
-            Size::Sm => (30.0, 10.0, 12.5, 14.0, R_CONTROL),
-            Size::Md => (36.0, 13.0, 13.5, 15.0, R_CONTROL),
-            Size::Dialog => (40.0, 14.0, 13.5, 15.0, R_ITEM),
-            Size::Lg => (44.0, 18.0, 14.0, 15.0, R_ITEM),
-        }
+    /// Label at the left, icon after it at the right edge (a dropdown key).
+    pub fn spread(mut self) -> Self {
+        self.align_left = true;
+        self
     }
 
     pub fn measure(&self, ui: &egui::Ui) -> egui::Vec2 {
-        let (h, pad, font, icon, _) = self.metrics();
-        let g = ui.painter().layout_no_wrap(self.text.to_string(), medium(font), TEXT);
-        let mut w = g.size().x + 2.0 * pad;
+        let g = ui
+            .painter()
+            .layout_no_wrap(self.text.to_string(), self.font.clone(), pal().ink);
+        let mut w = if self.text.is_empty() {
+            0.0
+        } else {
+            g.size().x
+        } + 2.0 * self.pad;
         if self.icon.is_some() {
-            w += icon + if self.text.is_empty() { 0.0 } else { 7.0 };
+            w += self.icon_size + if self.text.is_empty() { 0.0 } else { 8.0 };
         }
-        vec2(self.width.unwrap_or(w), h)
+        if self.text.is_empty() {
+            w = w.max(self.height);
+        }
+        vec2(self.width.unwrap_or(w).max(self.height), self.height)
     }
 
-    pub fn show(self, ui: &mut egui::Ui, icons: &Icons) -> Response {
-        let size = self.measure(ui);
-        let (rect, resp) = ui.allocate_exact_size(size, if self.enabled { Sense::click() } else { Sense::hover() });
-        self.paint(ui, icons, rect, resp)
-    }
-
-    /// Draws the button in a rect the caller chose.
+    /// Draws the key in `rect`. Its hit area is never smaller than 44 tall.
     pub fn show_at(self, ui: &mut egui::Ui, icons: &Icons, rect: Rect, id: Id) -> Response {
-        let resp = ui.interact(rect, id, if self.enabled { Sense::click() } else { Sense::hover() });
+        let hit = if rect.height() < 44.0 {
+            Rect::from_center_size(rect.center(), vec2(rect.width(), 44.0))
+        } else {
+            rect
+        };
+        let resp = ui.interact(
+            hit,
+            id,
+            if self.enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
         self.paint(ui, icons, rect, resp)
     }
 
     fn paint(self, ui: &mut egui::Ui, icons: &Icons, rect: Rect, mut resp: Response) -> Response {
-        let (_, pad, font, icon_s, radius) = self.metrics();
+        let p = *pal();
         let hover = self.enabled && resp.hovered();
-        let (fill, ink) = match self.kind {
-            Kind::Primary => (if hover { SAGE_HOVER } else { SAGE }, ON_SAGE),
-            Kind::Pressed => (SAGE, ON_SAGE),
-            Kind::Ghost => (if hover { BTN } else { Color32::TRANSPARENT }, if hover { TEXT } else { MUTED }),
-            Kind::Default | Kind::Danger => {
-                let f = match (self.in_card, hover) {
-                    (true, true) => BTN_IN_HOVER,
-                    (true, false) => BTN_IN,
-                    (false, true) => BTN_HOVER,
-                    (false, false) => BTN,
-                };
-                (f, if self.kind == Kind::Danger { DANGER } else { TEXT })
+        let down = self.enabled && resp.is_pointer_button_down_on();
+        let (fill, ink) = if !self.enabled {
+            (
+                if matches!(self.kind, KeyKind::Bar | KeyKind::Primary) || self.on {
+                    p.sunk
+                } else {
+                    Color32::TRANSPARENT
+                },
+                p.muted,
+            )
+        } else if self.on {
+            (
+                if self.tog {
+                    p.moss.bright
+                } else {
+                    p.ember.bright
+                },
+                ON,
+            )
+        } else {
+            match self.kind {
+                KeyKind::Primary => (if hover || down { p.ink2 } else { p.ink }, p.surface),
+                KeyKind::Bar => (
+                    if down {
+                        p.barp
+                    } else if hover {
+                        p.barh
+                    } else {
+                        p.bar
+                    },
+                    p.ink,
+                ),
+                KeyKind::Quiet => (
+                    if down {
+                        p.barp
+                    } else if hover {
+                        p.bar
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    p.ink,
+                ),
+                KeyKind::Danger => (
+                    if down {
+                        p.barp
+                    } else if hover {
+                        p.bar
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    p.danger,
+                ),
             }
         };
-        let dim = if self.enabled { 1.0 } else { 0.45 };
-        let p = ui.painter();
-        p.rect_filled(rect, radius, fill.gamma_multiply(dim));
-        let g = p.layout_no_wrap(self.text.to_string(), medium(font), ink.gamma_multiply(dim));
-        let gap = if self.text.is_empty() { 0.0 } else { 7.0 };
-        let total = g.size().x + self.icon.map_or(0.0, |_| icon_s + gap);
-        let mut x = (rect.center().x - total / 2.0).max(rect.left() + pad.min((rect.width() - total) / 2.0).max(0.0));
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, R_SM, fill);
+        let g = painter.layout_no_wrap(self.text.to_string(), self.font.clone(), ink);
+        let gap = if self.text.is_empty() || self.icon.is_none() {
+            0.0
+        } else {
+            8.0
+        };
+        let tw = if self.text.is_empty() {
+            0.0
+        } else {
+            g.size().x
+        };
+        let total = tw + self.icon.map_or(0.0, |_| self.icon_size + gap);
         let cy = rect.center().y;
-        let draw_icon = |x: f32, name: &str| {
-            let r = Rect::from_center_size(pos2(x + icon_s / 2.0, cy), vec2(icon_s, icon_s));
-            if self.spin {
-                let t = ui.input(|i| i.time) as f32;
-                egui::Image::new(egui::load::SizedTexture::new(icons.get(name).id(), r.size()))
-                    .tint(ink.gamma_multiply(dim))
-                    .rotate(t * std::f32::consts::TAU / 0.8, vec2(0.5, 0.5))
-                    .paint_at(ui, r);
-                ui.ctx().request_repaint();
-            } else {
-                ui.painter().image(icons.get(name).id(), r, uv(), ink.gamma_multiply(dim));
-            }
+        let mut x = if self.align_left {
+            rect.left() + self.pad
+        } else {
+            rect.center().x - total / 2.0
         };
+        x = x.max(rect.left() + 4.0);
         if let (Some(name), false) = (self.icon, self.icon_after) {
-            draw_icon(x, name);
-            x += icon_s + gap;
+            icons.paint(
+                &painter,
+                name,
+                pos2(x + self.icon_size / 2.0, cy),
+                self.icon_size,
+                ink,
+            );
+            x += self.icon_size + gap;
         }
-        ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g.clone(), TEXT);
-        x += g.size().x + gap;
+        if !self.text.is_empty() {
+            let max_w = (rect.right()
+                - self.pad.min(8.0)
+                - x
+                - if self.icon_after {
+                    self.icon_size + gap
+                } else {
+                    0.0
+                })
+            .max(1.0);
+            let g = if g.size().x > max_w {
+                line(&painter, self.text, self.font.clone(), ink, max_w)
+            } else {
+                g
+            };
+            let gw = g.size().x;
+            painter.galley(pos2(x, cy - g.size().y / 2.0), g, ink);
+            x += gw + gap;
+        }
         if let (Some(name), true) = (self.icon, self.icon_after) {
-            draw_icon(x, name);
+            let ix = if self.align_left {
+                rect.right() - self.pad - self.icon_size
+            } else {
+                x
+            };
+            icons.paint(
+                &painter,
+                name,
+                pos2(ix + self.icon_size / 2.0, cy),
+                self.icon_size,
+                ink,
+            );
         }
         if let Some(t) = self.tip {
             resp = resp.on_hover_text(t);
         }
+        focus_ring(ui, &resp, rect, R_SM);
         hand(ui, &resp);
         resp
     }
 }
 
-/// A 32 by 32 icon button with no fill until hovered.
-pub fn icon_button(ui: &mut egui::Ui, icons: &Icons, rect: Rect, id: Id, name: &str, tip: &str, enabled: bool) -> Response {
-    let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
-    let hover = enabled && resp.hovered();
-    if hover {
-        ui.painter().rect_filled(rect, R_CONTROL, BTN);
+/// A text link: Text 500 14/20, underlined, 44 tall to press.
+pub fn link(ui: &mut egui::Ui, rect: Rect, id: Id, text: &str) -> Response {
+    let p = *pal();
+    let resp = ui.interact(rect, id, Sense::click());
+    let ink = if resp.hovered() { p.ink2 } else { p.ink };
+    let painter = ui.painter();
+    let g = painter.layout_no_wrap(text.to_string(), tx(14.0, 500), ink);
+    let gp = pos2(
+        rect.center().x - g.size().x / 2.0,
+        rect.center().y - g.size().y / 2.0,
+    );
+    let under = gp.y + g.size().y + 1.0;
+    painter.line_segment(
+        [pos2(gp.x, under), pos2(gp.x + g.size().x, under)],
+        Stroke::new(1.0, ink),
+    );
+    painter.galley(gp, g, ink);
+    focus_ring(ui, &resp, rect, R_SM);
+    hand(ui, &resp);
+    resp
+}
+
+/// The width a link's words take.
+pub fn link_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_string(), tx(14.0, 500), pal().ink)
+        .size()
+        .x
+}
+
+// ---------- Switch ----------
+
+/// A 48 by 24 switch drawn with its track's left edge at `track.min`. `hit` is the area that
+/// presses it (at least 44 tall). The caller flips its value on click.
+pub fn switch(
+    ui: &mut egui::Ui,
+    track: Rect,
+    hit: Rect,
+    id: Id,
+    on: bool,
+    label: &str,
+) -> Response {
+    let p = *pal();
+    let resp = ui.interact(hit, id, Sense::click());
+    let resp = if label.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(label)
+    };
+    let t = anim(ui.ctx(), id.with("anim"), on, 0.12);
+    let painter = ui.painter();
+    let track = Rect::from_min_size(track.min, vec2(48.0, 24.0));
+    painter.rect_filled(
+        track,
+        CornerRadius::same(12),
+        lerp(p.barh, p.moss.bright, t),
+    );
+    if t < 1.0 {
+        painter.rect_stroke(
+            track,
+            CornerRadius::same(12),
+            Stroke::new(1.0, p.edge.gamma_multiply(1.0 - t)),
+            StrokeKind::Inside,
+        );
     }
-    let tint = if !enabled { MUTED.gamma_multiply(0.45) } else if hover { TEXT } else { MUTED };
-    icons.paint(ui.painter(), name, rect.center(), 16.0, tint);
+    let knob = pos2(track.left() + 4.0 + 8.0 + 24.0 * t, track.center().y);
+    painter.circle_filled(knob, 8.0, lerp(p.ink2, p.moss.deep, t));
+    focus_ring(ui, &resp, track, CornerRadius::same(12));
     hand(ui, &resp);
     resp
 }
 
-/// A 40 by 22 switch. Returns the response; the caller flips its value on click.
-pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool, tip: &str) -> Response {
-    let resp = ui.interact(rect, id, Sense::click()).on_hover_text(tip);
-    let t = ui.ctx().animate_bool_with_time(id.with("anim"), on, 0.15);
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(11), lerp(SW_OFF, SAGE, t));
-    let knob = pos2(rect.left() + 11.0 + 18.0 * t, rect.center().y);
-    p.circle_filled(knob, 8.0, lerp(KNOB_OFF, ON_SAGE, t));
-    hand(ui, &resp);
-    resp
-}
-
-pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
-}
-
-/// The rounded square that holds an icon at the start of a row.
-pub fn tile(p: &egui::Painter, icons: &Icons, rect: Rect, name: &str, fill: Color32, ink: Color32) {
-    let radius = if rect.width() >= 40.0 { R_ITEM } else { R_CONTROL };
-    p.rect_filled(rect, radius, fill);
-    let s = if rect.width() >= 40.0 { 19.0 } else if rect.width() < 30.0 { 13.0 } else { 16.0 };
-    icons.paint(p, name, rect.center(), if name == "leaf" { s + 1.0 } else { s }, ink);
-}
-
-/// A grey placeholder the size of what is coming, breathing gently.
-pub fn skel(ui: &egui::Ui, rect: Rect) {
-    let t = ui.input(|i| i.time);
-    let a = ((t * std::f64::consts::TAU / 1.8).sin() * 0.5 + 0.5) as f32;
-    ui.painter().rect_filled(rect, R_CONTROL, lerp(SURFACE_2, SURFACE_3, a));
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-}
+// ---------- Text fields ----------
 
 pub struct FieldOpts<'a> {
     pub hint: &'a str,
-    pub in_card: bool,
     pub mono: bool,
-    pub multiline: bool,
+    /// An icon at the left (16 points).
+    pub icon: Option<&'a str>,
+    /// Room kept free at the right, for a count or a key the caller paints.
+    pub right: f32,
+    pub enabled: bool,
+    /// Type size: 16 in forms, 14 in Settings' search.
+    pub size: f32,
+    /// The fill at rest; paper unless set.
+    pub fill: Option<Color32>,
+    /// Extra room kept free at the left, for a picture the caller paints.
+    pub lead: f32,
 }
 
-impl FieldOpts<'_> {
-    /// Leaves room on the left for an icon the caller paints.
-    pub fn with_icon(self) -> IconField<Self> {
-        IconField(self)
+impl Default for FieldOpts<'_> {
+    fn default() -> Self {
+        Self {
+            hint: "",
+            mono: false,
+            icon: None,
+            right: 0.0,
+            enabled: true,
+            size: 16.0,
+            fill: None,
+            lead: 0.0,
+        }
     }
 }
 
-/// A field with room for a leading icon.
-pub struct IconField<T>(pub T);
-
-/// A text field: filled, 12px corners, a sage ring while typing.
-pub fn field<'a>(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, o: impl Into<IconOr<'a>>) -> Response {
-    let IconOr(o, lead) = o.into();
+/// A one-line text field: a 1px edge, paper fill, and while typing a raised fill with a 2px
+/// bar along the bottom. Never a ring.
+pub fn field(
+    ui: &mut egui::Ui,
+    icons: &Icons,
+    rect: Rect,
+    id: Id,
+    text: &mut String,
+    o: FieldOpts,
+) -> Response {
+    let p = *pal();
     let focused = ui.ctx().memory(|m| m.has_focus(id));
-    ui.painter().rect_filled(rect, R_ITEM, if o.in_card { FIELD_IN } else { FIELD });
+    let painter = ui.painter().clone();
+    let (fill, border) = if !o.enabled {
+        (p.sunk, p.sunk)
+    } else if focused {
+        (p.raised, p.edge)
+    } else {
+        (o.fill.unwrap_or(p.paper), p.edge)
+    };
+    painter.rect_filled(rect, R_SM, fill);
+    painter.rect_stroke(rect, R_SM, Stroke::new(1.0, border), StrokeKind::Inside);
     if focused {
-        ui.painter().rect_stroke(rect.shrink(1.0), R_ITEM, Stroke::new(2.0, SAGE), egui::StrokeKind::Inside);
+        let bar = Rect::from_min_max(
+            pos2(rect.left() + 1.0, rect.bottom() - 3.0),
+            pos2(rect.right() - 1.0, rect.bottom() - 1.0),
+        );
+        painter.rect_filled(bar, 0.0, p.focusbar);
     }
-    let font = if o.mono { mono(13.0) } else { regular(13.5) };
-    let mut inner = if o.multiline { rect.shrink2(vec2(12.0, 8.0)) } else { rect.shrink2(vec2(12.0, 0.0)) };
-    inner.min.x += lead;
-    ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-        let edit = if o.multiline { egui::TextEdit::multiline(text).desired_rows(1) } else { egui::TextEdit::singleline(text) };
-        ui.add_sized(
-            inner.size(),
-            edit.id(id)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::ZERO)
-                .hint_text(egui::RichText::new(o.hint).color(FAINT).font(font.clone()))
-                .font(font)
-                .text_color(TEXT)
-                .desired_width(inner.width())
-                .align(if o.multiline { egui::Align2::LEFT_TOP } else { egui::Align2::LEFT_CENTER }),
-        )
-    })
-    .inner
+    let small = rect.height() < 40.0;
+    let pad = if small { 8.0 } else { 16.0 };
+    let mut lead = pad;
+    if let Some(i) = o.icon {
+        let s = 16.0;
+        icons.paint(
+            &painter,
+            i,
+            pos2(rect.left() + pad + s / 2.0, rect.center().y),
+            s,
+            p.muted,
+        );
+        lead = pad + s + 8.0;
+    }
+    lead += o.lead;
+    let font = if o.mono {
+        mo(o.size, 400)
+    } else {
+        tx(o.size, 400)
+    };
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + lead, rect.top() + 1.0),
+        pos2(rect.right() - pad.max(o.right), rect.bottom() - 1.0),
+    );
+    let color = if o.enabled { p.ink } else { p.muted };
+    let resp = ui
+        .scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            ui.add_enabled_ui(o.enabled, |ui| {
+                ui.add_sized(
+                    inner.size(),
+                    egui::TextEdit::singleline(text)
+                        .id(id)
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .hint_text(
+                            egui::RichText::new(o.hint)
+                                .color(p.muted)
+                                .font(font.clone()),
+                        )
+                        .font(font)
+                        .text_color(color)
+                        .desired_width(inner.width())
+                        .align(Align2::LEFT_CENTER),
+                )
+            })
+            .inner
+        })
+        .inner;
+    if resp.hovered() && o.enabled {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+    resp
 }
 
-pub struct IconOr<'a>(FieldOpts<'a>, f32);
+// ---------- Tags ----------
 
-impl<'a> From<FieldOpts<'a>> for IconOr<'a> {
-    fn from(o: FieldOpts<'a>) -> Self {
-        IconOr(o, 0.0)
+/// What sits in a tag's square.
+#[derive(Clone, Copy)]
+pub enum Mark {
+    /// An 8px dot.
+    Dot(Color32),
+    /// "!" in mono, for a warning.
+    Bang(Color32),
+}
+
+/// A tag: a 24px square (fill `sq`, with a dot or "!") joined to a label on bar. Returns the
+/// width. `top` is its top edge.
+#[allow(clippy::too_many_arguments)]
+pub fn tag(
+    painter: &egui::Painter,
+    x: f32,
+    top: f32,
+    sq: Color32,
+    mark: Mark,
+    label: &str,
+    font: FontId,
+    max_w: f32,
+) -> f32 {
+    let p = *pal();
+    let s = Rect::from_min_size(pos2(x, top), vec2(24.0, 24.0));
+    painter.rect_filled(
+        s,
+        CornerRadius {
+            nw: 4,
+            sw: 4,
+            ne: 0,
+            se: 0,
+        },
+        sq,
+    );
+    match mark {
+        Mark::Dot(c) => {
+            painter.circle_filled(s.center(), 4.0, c);
+        }
+        Mark::Bang(c) => {
+            painter.text(s.center(), Align2::CENTER_CENTER, "!", mo(13.0, 500), c);
+        }
+    }
+    let g = line(painter, label, font, p.ink, (max_w - 24.0 - 16.0).max(8.0));
+    let lw = g.size().x + 16.0;
+    let lr = Rect::from_min_size(pos2(s.right(), top), vec2(lw, 24.0));
+    painter.rect_filled(
+        lr,
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 4,
+            se: 4,
+        },
+        p.bar,
+    );
+    galley_in(painter, lr.left() + 8.0, top, 24.0, g);
+    24.0 + lw
+}
+
+/// A 24px square with a dot, alone (now playing).
+pub fn dot_square(painter: &egui::Painter, r: Rect, sq: Color32, dot: Color32) {
+    painter.rect_filled(r, R_SM, sq);
+    painter.circle_filled(r.center(), 4.0, dot);
+}
+
+/// A 4px progress line on a bar track.
+pub fn progress(painter: &egui::Painter, r: Rect, frac: f32, color: Color32) {
+    let p = *pal();
+    painter.rect_filled(r, CornerRadius::same(2), p.bar);
+    let w = r.width() * frac.clamp(0.0, 1.0);
+    if w > 0.5 {
+        painter.rect_filled(
+            Rect::from_min_size(r.min, vec2(w.max(4.0), r.height())),
+            CornerRadius::same(2),
+            color,
+        );
     }
 }
 
-impl<'a> From<IconField<FieldOpts<'a>>> for IconOr<'a> {
-    fn from(o: IconField<FieldOpts<'a>>) -> Self {
-        IconOr(o.0, 24.0)
+// ---------- Menus ----------
+
+/// One row of a menu: 44 tall, with an optional icon. Returns the response.
+pub fn menu_item(
+    ui: &mut egui::Ui,
+    icons: &Icons,
+    label: &str,
+    icon: Option<&str>,
+    danger: bool,
+    enabled: bool,
+) -> Response {
+    let p = *pal();
+    let w = ui.available_width().max(176.0);
+    let (r, resp) = ui.allocate_exact_size(
+        vec2(w, 44.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let painter = ui.painter();
+    if enabled && resp.hovered() {
+        painter.rect_filled(r, R_SM, p.bar);
+    }
+    let ink = if !enabled {
+        p.muted
+    } else if danger {
+        p.danger
+    } else {
+        p.ink
+    };
+    let mut x = r.left() + 12.0;
+    if let Some(i) = icon {
+        icons.paint(painter, i, pos2(x + 8.0, r.center().y), 16.0, ink);
+        x += 16.0 + 8.0;
+    }
+    let g = line(painter, label, tx(14.0, 400), ink, r.right() - 12.0 - x);
+    galley_in(painter, x, r.top(), 44.0, g);
+    focus_ring(ui, &resp, r, R_SM);
+    hand(ui, &resp);
+    resp
+}
+
+// ---------- Toasts ----------
+
+/// A toast's kind sets the strip on its right and the icon before its words.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ToastKind {
+    Plain,
+    Ok,
+    Warn,
+    Info,
+    Error,
+    Update,
+    Sub,
+    Prime,
+    Bits,
+    Tip,
+}
+
+impl ToastKind {
+    fn strip(self) -> Color32 {
+        let p = pal();
+        match self {
+            ToastKind::Plain | ToastKind::Update => p.strip,
+            ToastKind::Ok => p.moss.bright,
+            ToastKind::Warn | ToastKind::Bits | ToastKind::Tip => p.sun.bright,
+            ToastKind::Info | ToastKind::Sub | ToastKind::Prime => p.lilac.bright,
+            ToastKind::Error => p.red,
+        }
+    }
+    fn icon(self) -> Option<(&'static str, Color32)> {
+        let p = pal();
+        match self {
+            ToastKind::Sub => Some(("sstar", p.lilac.text)),
+            ToastKind::Prime => Some(("crown", p.lilac.text)),
+            ToastKind::Bits => Some(("gem", p.sun.text)),
+            ToastKind::Tip => Some(("dollar", p.sun.text)),
+            _ => None,
+        }
     }
 }
 
-pub struct Toast {
+struct Toast {
+    key: Option<String>,
+    kind: ToastKind,
     text: String,
-    bad: bool,
-    until: f64,
+    action: Option<(String, String)>,
+    born: f64,
+    until: Option<f64>,
+    seq: u64,
 }
 
-/// Short notes at the bottom of the window.
+/// Toasts stack from the top of the window, under the title bar, newest on top, three at
+/// most. They never cover the bottom, where new things arrive.
 #[derive(Default)]
 pub struct Toasts {
     list: Vec<Toast>,
+    seq: u64,
+}
+
+pub struct ToastSpec {
+    pub kind: ToastKind,
+    pub text: String,
+    /// The words on its key and the id handed back when it is pressed.
+    pub action: Option<(String, String)>,
+    /// Seconds it stays; `None` stays until dismissed.
+    pub secs: Option<f64>,
+    /// A toast with the same key replaces the earlier one instead of stacking.
+    pub key: Option<String>,
+}
+
+impl ToastSpec {
+    /// An ordinary note that leaves after four seconds.
+    pub fn new(kind: ToastKind, text: impl Into<String>) -> Self {
+        let stays = matches!(kind, ToastKind::Error | ToastKind::Update);
+        Self {
+            kind,
+            text: text.into(),
+            action: None,
+            secs: if stays { None } else { Some(4.0) },
+            key: None,
+        }
+    }
+    pub fn action(mut self, label: impl Into<String>, id: impl Into<String>) -> Self {
+        self.action = Some((label.into(), id.into()));
+        self
+    }
+    pub fn stays(mut self) -> Self {
+        self.secs = None;
+        self
+    }
+    pub fn key(mut self, k: impl Into<String>) -> Self {
+        self.key = Some(k.into());
+        self
+    }
 }
 
 impl Toasts {
-    pub fn push(&mut self, ctx: &egui::Context, text: impl Into<String>, bad: bool, secs: f64) {
+    pub fn push(&mut self, ctx: &egui::Context, s: ToastSpec) {
         let now = ctx.input(|i| i.time);
-        self.list.push(Toast { text: text.into(), bad, until: now + secs });
-        if self.list.len() > 4 {
+        let mut born = now;
+        if let Some(k) = &s.key {
+            if let Some(old) = self.list.iter().find(|t| t.key.as_ref() == Some(k)) {
+                // The same note again keeps its place and does not slide in twice.
+                if old.text == s.text {
+                    born = old.born;
+                }
+            }
+            self.list.retain(|t| t.key.as_ref() != Some(k));
+        }
+        self.seq += 1;
+        self.list.push(Toast {
+            key: s.key,
+            kind: s.kind,
+            text: s.text,
+            action: s.action,
+            born,
+            until: s.secs.map(|x| now + x),
+            seq: self.seq,
+        });
+        self.list.sort_by_key(|t| t.seq);
+        while self.list.len() > 3 {
             self.list.remove(0);
         }
         ctx.request_repaint();
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, bottom: f32) {
+    /// Removes the toast with `key`, if one is up.
+    pub fn dismiss(&mut self, key: &str) {
+        self.list.retain(|t| t.key.as_deref() != Some(key));
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.list.iter().any(|t| t.key.as_deref() == Some(key))
+    }
+
+    /// Paints the stack with its top at `top`, 16 in from each side of `area`. Returns the
+    /// action ids pressed this frame, and the keys of toasts closed with their x.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        icons: &Icons,
+        area: Rect,
+        top: f32,
+    ) -> (Vec<String>, Vec<String>) {
+        let p = *pal();
         let now = ctx.input(|i| i.time);
-        self.list.retain(|t| t.until > now);
+        self.list.retain(|t| t.until.is_none_or(|u| u > now));
+        let mut pressed = Vec::new();
+        let mut closed = Vec::new();
         if self.list.is_empty() {
-            return;
+            return (pressed, closed);
         }
-        let screen = ctx.content_rect();
-        let mut y = bottom;
+        let w = (area.width() - 32.0).max(120.0);
+        let x = area.left() + 16.0;
+        let mut y = top;
         let mut soonest = f64::MAX;
-        for (i, t) in self.list.iter().enumerate().rev() {
-            let alpha = ((t.until - now) / 0.15).clamp(0.0, 1.0) as f32;
-            soonest = soonest.min(t.until - now - 0.15);
-            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique(("toast", i))));
-            let color = if t.bad { DANGER } else { TEXT };
-            let g = p.layout(t.text.clone(), regular(13.5), color, (screen.width() - 60.0).min(460.0));
-            let size = g.size() + vec2(28.0, 20.0);
-            let rect = Rect::from_min_size(pos2(screen.center().x - size.x / 2.0, y - size.y), size);
-            y -= size.y + 8.0;
-            p.add(shadow().as_shape(rect, R_ITEM));
-            p.rect_filled(rect, R_ITEM, POP.gamma_multiply(alpha));
-            p.galley_with_override_text_color(rect.min + vec2(14.0, 10.0), g, color.gamma_multiply(alpha));
+        let mut remove: Vec<u64> = Vec::new();
+        let order: Vec<usize> = (0..self.list.len()).rev().collect();
+        for i in order {
+            let t = &self.list[i];
+            if let Some(u) = t.until {
+                soonest = soonest.min(u - now);
+            }
+            let age = if reduced_motion() {
+                1.0
+            } else {
+                ((now - t.born) / 0.18).clamp(0.0, 1.0) as f32
+            };
+            if age < 1.0 {
+                ctx.request_repaint();
+            }
+            let ease = 1.0 - (1.0 - age).powi(3);
+            let dy = -16.0 * (1.0 - ease);
+            let rect = Rect::from_min_size(pos2(x, y + dy), vec2(w, 56.0));
+            y += 56.0 + 8.0;
+            let seq = t.seq;
+            let layer = egui::LayerId::new(egui::Order::Tooltip, Id::unique(("toast", seq)));
+            let painter = ctx.layer_painter(layer);
+            let alpha = ease;
+            painter.add(
+                egui::Shadow {
+                    color: p.shade.gamma_multiply(alpha),
+                    ..shadow()
+                }
+                .as_shape(rect, R_MD),
+            );
+            painter.rect_filled(rect, R_MD, p.raised.gamma_multiply(alpha));
+            let strip = Rect::from_min_max(pos2(rect.right() - 8.0, rect.top()), rect.max);
+            painter.rect_filled(
+                strip,
+                CornerRadius {
+                    ne: 8,
+                    se: 8,
+                    nw: 0,
+                    sw: 0,
+                },
+                t.kind.strip().gamma_multiply(alpha),
+            );
+            // Right side: the action key and the close key.
+            let mut rx = strip.left() - 4.0;
+            let close =
+                Rect::from_min_size(pos2(rx - 44.0, rect.center().y - 22.0), vec2(44.0, 44.0));
+            rx = close.left() - 4.0;
+            let mut area_ui = egui::Ui::new(
+                ctx.clone(),
+                Id::unique(("toast-ui", seq)),
+                egui::UiBuilder::new().layer_id(layer).max_rect(rect),
+            );
+            let action_rect = t.action.as_ref().map(|(label, _)| {
+                let k = Key::new(label).quiet().pad(8.0);
+                let s = k.measure(&area_ui);
+                Rect::from_min_size(pos2(rx - s.x, rect.center().y - 22.0), vec2(s.x, 44.0))
+            });
+            if let Some(ar) = action_rect {
+                rx = ar.left() - 4.0;
+            }
+            // Words, with an icon first for subs, bits and tips.
+            let mut tx_ = rect.left() + 16.0;
+            if let Some((name, c)) = t.kind.icon() {
+                icons.paint(
+                    &painter,
+                    name,
+                    pos2(tx_ + 10.0, rect.center().y),
+                    20.0,
+                    c.gamma_multiply(alpha),
+                );
+                tx_ += 20.0 + 8.0;
+            }
+            let g = line(
+                &painter,
+                t.text.clone(),
+                hd(16.0, 500),
+                p.ink.gamma_multiply(alpha),
+                (rx - 8.0 - tx_).max(8.0),
+            );
+            galley_in(&painter, tx_, rect.top(), 56.0, g);
+            area_ui.interact(rect, Id::unique(("toast-bg", seq)), Sense::click());
+            if let (Some(ar), Some((label, id))) = (action_rect, t.action.clone()) {
+                if Key::new(&label)
+                    .quiet()
+                    .pad(8.0)
+                    .show_at(&mut area_ui, icons, ar, Id::unique(("toast-act", seq)))
+                    .clicked()
+                {
+                    pressed.push(id);
+                    remove.push(seq);
+                }
+            }
+            if Key::new("")
+                .quiet()
+                .icon("x")
+                .width(44.0)
+                .tip("Dismiss")
+                .show_at(&mut area_ui, icons, close, Id::unique(("toast-x", seq)))
+                .clicked()
+            {
+                remove.push(seq);
+                if let Some(k) = &t.key {
+                    closed.push(k.clone());
+                }
+            }
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(soonest.max(0.016)));
+        self.list.retain(|t| !remove.contains(&t.seq));
+        if soonest < f64::MAX {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(soonest.max(0.016)));
+        }
+        (pressed, closed)
     }
 }
 
-/// A round avatar: the picture when it loads, the first letter on sage until then.
-pub fn avatar(p: &egui::Painter, images: &crate::Images, center: Pos2, size: f32, name: &str, url: Option<&str>) {
-    let r = Rect::from_center_size(center, vec2(size, size));
-    if let Some(a) = url.filter(|u| u.starts_with("https://")).and_then(|u| images.get(u)) {
-        let (tex, _) = a.frame(0);
-        // Round by drawing the picture as a textured circle.
-        let mut mesh = egui::Mesh::with_texture(tex.id());
-        let n = 48;
-        let c = center;
-        mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: pos2(0.5, 0.5), color: Color32::WHITE });
-        for i in 0..=n {
-            let a = i as f32 / n as f32 * std::f32::consts::TAU;
-            let (s, co) = a.sin_cos();
-            mesh.vertices.push(egui::epaint::Vertex { pos: c + vec2(co, s) * size / 2.0, uv: pos2(0.5 + co / 2.0, 0.5 + s / 2.0), color: Color32::WHITE });
-        }
-        for i in 1..=n as u32 {
-            mesh.indices.extend([0, i, i + 1]);
-        }
-        p.add(mesh);
-        return;
-    }
-    p.circle_filled(r.center(), size / 2.0, SAGE);
-    let letter = name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    p.text(r.center(), egui::Align2::CENTER_CENTER, letter, semibold(size * 0.41), ON_SAGE);
-}
+// ---------- Pictures ----------
 
 /// Fits a picture of `size` inside `slot`, keeping its shape.
 pub fn fit_rect(slot: Rect, size: egui::Vec2) -> Rect {
@@ -435,5 +1077,35 @@ pub fn cover_uv(slot: Rect, size: egui::Vec2) -> Rect {
     } else {
         let h = ia / sa;
         Rect::from_min_max(pos2(0.0, 0.5 - h / 2.0), pos2(1.0, 0.5 + h / 2.0))
+    }
+}
+
+/// Draws an image texture into `slot`, cropped to fill it, with small corners.
+pub fn cover(painter: &egui::Painter, tex: &egui::TextureHandle, size: egui::Vec2, slot: Rect) {
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    mesh.add_rect_with_uv(slot, cover_uv(slot, size), Color32::WHITE);
+    painter.with_clip_rect(slot).add(mesh);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lerp_ends() {
+        let a = Color32::from_rgb(0, 0, 0);
+        let b = Color32::from_rgb(200, 100, 50);
+        assert_eq!(lerp(a, b, 0.0), a);
+        assert_eq!(lerp(a, b, 1.0), b);
+        assert_eq!(lerp(a, b, 2.0), b);
+    }
+
+    #[test]
+    fn cover_crops_the_long_side() {
+        let slot = Rect::from_min_size(pos2(0.0, 0.0), vec2(24.0, 32.0));
+        let uv = cover_uv(slot, vec2(72.0, 96.0));
+        assert!((uv.width() - 1.0).abs() < 1e-4 && (uv.height() - 1.0).abs() < 1e-4);
+        let uv = cover_uv(slot, vec2(100.0, 100.0));
+        assert!(uv.width() < 1.0);
     }
 }

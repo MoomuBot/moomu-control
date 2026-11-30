@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 pub const ID_BASE: &str = "https://id.twitch.tv";
 pub const API_BASE: &str = "https://api.twitch.tv/helix";
 pub const SCOPES: &str = "channel:read:subscriptions moderator:read:followers moderator:read:chatters \
-     channel:manage:broadcast channel:read:ads";
+     channel:manage:broadcast channel:read:ads channel:edit:commercial";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TwitchTokens {
@@ -571,6 +571,67 @@ impl TwitchClient {
         Ok(())
     }
 
+    /// When the live stream started (Get Streams), as Unix seconds. `None` while offline.
+    pub async fn stream_started_at(&self) -> Result<Option<i64>> {
+        let uid = self.tokens().await.user_id;
+        let v: Value = self.get("/streams", &[("user_id", uid)]).await?;
+        Ok(v.get("data")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|s| s.get("started_at"))
+            .and_then(unix_time))
+    }
+
+    /// When the last saved broadcast ended, as Unix seconds (Get Videos, newest archive). `None`
+    /// when the channel keeps no past broadcasts.
+    pub async fn last_broadcast_end(&self) -> Result<Option<i64>> {
+        let uid = self.tokens().await.user_id;
+        let q = [
+            ("user_id", uid),
+            ("type", "archive".to_string()),
+            ("first", "1".to_string()),
+        ];
+        let v: Value = self.get("/videos", &q).await?;
+        let Some(video) = v
+            .get("data")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+        else {
+            return Ok(None);
+        };
+        let start = video.get("created_at").and_then(unix_time);
+        let length = video
+            .get("duration")
+            .and_then(Value::as_str)
+            .map(parse_duration)
+            .unwrap_or(0);
+        Ok(start.map(|s| s + length))
+    }
+
+    /// Starts an ad break of `length` seconds (Start Commercial, scope `channel:edit:commercial`).
+    /// Twitch picks the nearest length it allows (30 to 180) and says how long it runs.
+    pub async fn start_commercial(&self, length: u64) -> Result<u64> {
+        let uid = self.tokens().await.user_id;
+        let body = serde_json::json!({ "broadcaster_id": uid, "length": length.clamp(30, 180) });
+        let v: Value = self
+            .send(
+                reqwest::Method::POST,
+                "/channels/commercial",
+                &[],
+                Some(&body),
+            )
+            .await?
+            .json()
+            .await?;
+        let ran = v
+            .get("data")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|d| d.get("length"))
+            .and_then(Value::as_u64);
+        Ok(ran.unwrap_or(length))
+    }
+
     /// The channel's ad schedule (Get Ad Schedule, scope `channel:read:ads`). Twitch only
     /// schedules ads while the channel is live, so offline channels get an empty schedule.
     pub async fn ad_schedule(&self) -> Result<AdSchedule> {
@@ -651,6 +712,21 @@ fn unix_time(v: &Value) -> Option<i64> {
         }
         _ => None,
     }
+}
+
+/// A Twitch video length like `3h8m33s` to seconds. Unknown parts count as nothing.
+fn parse_duration(s: &str) -> i64 {
+    let (mut total, mut n) = (0i64, 0i64);
+    for c in s.chars() {
+        match c {
+            '0'..='9' => n = n.saturating_mul(10).saturating_add(c as i64 - '0' as i64),
+            'h' => (total, n) = (total.saturating_add(n.saturating_mul(3600)), 0),
+            'm' => (total, n) = (total.saturating_add(n.saturating_mul(60)), 0),
+            's' => (total, n) = (total.saturating_add(n), 0),
+            _ => n = 0,
+        }
+    }
+    total
 }
 
 /// `2023-08-01T23:08:18Z` or with a `+hh:mm` offset (fractions ignored) to Unix seconds.
@@ -895,7 +971,7 @@ mod tests {
             let first = head.lines().next().unwrap();
             if first.starts_with("GET /oauth2/validate") {
                 assert!(head.contains("OAuth old"));
-                return (200, r#"{"client_id":"cid","login":"renamed","scopes":["channel:read:subscriptions","moderator:read:followers","moderator:read:chatters","channel:manage:broadcast"],"user_id":"42","expires_in":14000}"#.into());
+                return (200, r#"{"client_id":"cid","login":"renamed","scopes":["channel:read:subscriptions","moderator:read:followers","moderator:read:chatters","channel:manage:broadcast","channel:edit:commercial"],"user_id":"42","expires_in":14000}"#.into());
             }
             (404, "{}".into())
         })
@@ -1033,5 +1109,46 @@ mod tests {
             user_id: "42".into(),
             login: "streamer".into(),
         });
+    }
+
+    #[tokio::test]
+    async fn reads_stream_times_and_starts_ads() {
+        let base = mock(|head, body| {
+            let first = head.lines().next().unwrap();
+            if first.starts_with("GET /helix/streams?user_id=42 ") {
+                return (
+                    200,
+                    r#"{"data":[{"viewer_count":12,"started_at":"2026-11-30T01:00:00Z"}]}"#.into(),
+                );
+            }
+            if first.starts_with("GET /helix/videos?user_id=42&type=archive&first=1 ") {
+                return (
+                    200,
+                    r#"{"data":[{"created_at":"2026-11-28T20:00:00Z","duration":"3h2m1s"}]}"#
+                        .into(),
+                );
+            }
+            if first.starts_with("POST /helix/channels/commercial ") {
+                let v: Value = serde_json::from_str(body).unwrap();
+                assert_eq!(v, serde_json::json!({"broadcaster_id":"42","length":180}));
+                return (
+                    200,
+                    r#"{"data":[{"length":180,"message":"","retry_after":480}]}"#.into(),
+                );
+            }
+            (404, format!("{{\"unexpected\":\"{first}\"}}"))
+        })
+        .await;
+        let c = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
+        assert_eq!(
+            c.stream_started_at().await.unwrap(),
+            parse_rfc3339("2026-11-30T01:00:00Z")
+        );
+        let end = parse_rfc3339("2026-11-28T20:00:00Z").unwrap() + 3 * 3600 + 2 * 60 + 1;
+        assert_eq!(c.last_broadcast_end().await.unwrap(), Some(end));
+        assert_eq!(c.start_commercial(400).await.unwrap(), 180);
+        assert_eq!(parse_duration("45s"), 45);
+        assert_eq!(parse_duration("1h"), 3600);
+        assert_eq!(parse_duration("??"), 0);
     }
 }
