@@ -6,13 +6,13 @@
 //! how much room it used. Network work runs in `Backend`; its answers arrive as `Ev`.
 
 use crate::activity::{self, chips, describe, group_of};
-use crate::backend::{AdStatus, AuthState, Backend, Ev, UpdateInfo, ViewerSource};
+use crate::backend::{AuthState, Backend, Ev, TwitchAuth, UpdateInfo, ViewerSource};
 use crate::format::{self, ago, num};
 use crate::updater;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Order, Pos2, Rect, Response, Sense, Stroke, UiBuilder};
 use eframe::egui::text::LayoutJob;
 use pine_core::sr::{PlayerState, SongControl};
-use pine_core::twitch::{Category, ChannelInfo, DeviceCode};
+use pine_core::twitch::{AdSchedule, Category, ChannelInfo, DeviceCode, Health};
 use pine_core::Activity;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -27,6 +27,15 @@ const RECENT: usize = 6;
 /// Test events leave the feed 30 seconds after they came in, as on Sylva.
 const TEST_TTL: f64 = 30.0;
 const AD_SOON_S: f64 = 5.0 * 60.0;
+/// Twitch scopes the window's features need, with how the Twitch note names each one.
+const SCOPE_ADS: &str = "channel:read:ads";
+const SCOPE_EDIT: &str = "channel:manage:broadcast";
+const SCOPE_FEATURES: [(&str, &str); 4] = [
+    (SCOPE_ADS, "ad breaks"),
+    (SCOPE_EDIT, "title and category changes"),
+    ("moderator:read:followers", "follower totals"),
+    ("channel:read:subscriptions", "subscriber totals"),
+];
 const UPDATE_CHECK_S: f64 = 15.0 * 60.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -137,7 +146,7 @@ pub struct App {
     cat_due: Option<f64>,
     cat_had_focus: bool,
 
-    ads: Option<AdStatus>,
+    ads: Option<AdSchedule>,
     ad_lengths: Vec<(i64, u64)>,
 
     sr: Option<PlayerState>,
@@ -148,8 +157,10 @@ pub struct App {
     twitch_dialog: bool,
     tw_code: Option<DeviceCode>,
     tw_busy: bool,
-    /// A sign-in Twitch or Sylva stopped accepting, shown as a banner with a way to fix it.
-    problem: Option<Problem>,
+    /// Sylva stopped accepting its sign-in. Twitch's state lives in `auth.twitch`.
+    sylva_lost: bool,
+    /// "Not now" on the note about Twitch permissions, until the Twitch sign-in changes.
+    scope_note_dismissed: bool,
     update: Option<UpdateInfo>,
     update_supported: bool,
     announced_behind: u32,
@@ -239,7 +250,8 @@ impl App {
             twitch_dialog: false,
             tw_code: None,
             tw_busy: false,
-            problem: None,
+            sylva_lost: false,
+            scope_note_dismissed: false,
             update: None,
             update_supported: false,
             announced_behind: 0,
@@ -263,10 +275,13 @@ impl App {
     /// Sample data for looking at the layout without signing in (SYLVA_CONTROL_DEMO=1).
     fn demo(&mut self) {
         self.auth.sylva = Some(pine_core::sylva::SylvaChannel { key: "demo".into(), name: Some("Josh".into()), login: Some("haruxee".into()), avatar: None });
-        self.auth.twitch = Some("haruxee".into());
-        if std::env::var_os("SYLVA_CONTROL_DEMO_PROBLEM").is_some() {
-            self.problem = Some(Problem::Twitch);
-        }
+        // SYLVA_CONTROL_DEMO_PROBLEM=1 shows an ended Twitch sign-in, =scopes a missing permission.
+        let health = match std::env::var("SYLVA_CONTROL_DEMO_PROBLEM").as_deref() {
+            Ok("scopes") => Health::MissingScopes(vec![SCOPE_ADS.into()]),
+            Ok(_) => Health::Lost,
+            Err(_) => Health::Ok,
+        };
+        self.auth.twitch = Some(TwitchAuth { login: "haruxee".into(), client_id: String::new(), health });
         self.restored = true;
         self.feed_loaded = true;
         self.followers = Some("12,408".into());
@@ -303,7 +318,7 @@ impl App {
             ev(5, K::Follow, "channel.follow", "birchbark", None, None),
         ];
         self.feed = items.into_iter().map(|a| FeedItem { a, expires: None, born: -1.0 }).collect();
-        self.ads = Some(AdStatus { schedule: Some(pine_core::twitch::AdSchedule { next_ad_at: Some((wall_s() + 200.0) as i64), last_ad_at: None, duration: 90, snooze_count: 2, ..Default::default() }), needs_reconnect: false });
+        self.ads = Some(AdSchedule { next_ad_at: Some((wall_s() + 200.0) as i64), last_ad_at: None, duration: 90, snooze_count: 2, ..Default::default() });
         let f = f64::MAX;
         (self.next_viewers, self.next_stats, self.next_tips, self.next_info, self.next_ads, self.next_update) = (f, f, f, f, f, f);
     }
@@ -427,9 +442,11 @@ impl App {
                     }
                 }
                 Ev::Ads(r) => {
+                    // A sign-in without the ads permission stops these polls in `timers`, and
+                    // the note at the top of the window asks to reconnect.
                     let mut next = 30.0;
                     if let Ok(s) = r {
-                        if let Some(sch) = &s.schedule {
+                        if let Some(sch) = &s {
                             if let Some(at) = sch.next_ad_at.filter(|_| sch.duration > 0) {
                                 if !self.ad_lengths.iter().any(|x| x.0 == at) {
                                     self.ad_lengths.push((at, sch.duration));
@@ -438,19 +455,14 @@ impl App {
                                     self.ad_lengths.remove(0);
                                 }
                             }
-                        }
-                        // A sign-in without the ads permission stays that way until Twitch is reconnected.
-                        if s.needs_reconnect {
-                            next = f64::MAX;
-                        } else if let Some(sch) = &s.schedule {
                             let t = wall_s();
                             if self.running_ad(sch, t).is_some() || sch.next_ad_at.is_some_and(|n| (n as f64) - t <= 90.0) {
                                 next = 5.0;
                             }
                         }
-                        self.ads = Some(s);
+                        self.ads = s;
                     }
-                    self.next_ads = if next == f64::MAX { f64::MAX } else { now + next };
+                    self.next_ads = now + next;
                 }
                 Ev::Categories { req, result } => {
                     if req != self.cat_req {
@@ -507,8 +519,7 @@ impl App {
                     }
                     self.sr = s;
                 }
-                Ev::SylvaUnauthorized => self.problem = Some(Problem::Sylva),
-                Ev::TwitchRejected => self.problem = Some(Problem::Twitch),
+                Ev::SylvaUnauthorized => self.sylva_lost = true,
                 Ev::Done { key, result, ok_text } => {
                     self.busy.remove(&key);
                     match result {
@@ -571,12 +582,12 @@ impl App {
         let twitch_changed = self.auth.twitch != a.twitch;
         self.auth = a;
         self.restored = true;
-        // A fresh sign-in, or none at all, ends the banner about it.
-        if self.auth.twitch.is_none() || twitch_changed {
-            self.problem = self.problem.filter(|p| *p != Problem::Twitch);
+        if twitch_changed {
+            self.scope_note_dismissed = false;
         }
+        // A fresh sign-in, or none at all, ends the banner about it.
         if before != after {
-            self.problem = self.problem.filter(|p| *p != Problem::Sylva);
+            self.sylva_lost = false;
         }
         if let Some(n) = notice {
             self.toast(ctx, n, true);
@@ -600,11 +611,23 @@ impl App {
             self.next_tips = now;
             if self.auth.twitch.is_none() {
                 self.channel = None;
+            }
+            if !self.twitch_allows(SCOPE_ADS) {
                 self.ads = None;
             }
             let b = self.backend.clone();
             self.run(b.alert_state());
         }
+    }
+
+    /// Twitch is connected and still accepts the sign-in.
+    fn twitch_usable(&self) -> bool {
+        self.auth.twitch.as_ref().is_some_and(TwitchAuth::usable)
+    }
+
+    /// Twitch is usable and granted `scope`.
+    fn twitch_allows(&self, scope: &str) -> bool {
+        self.auth.twitch.as_ref().is_some_and(|t| t.allows(scope))
     }
 
     fn load_feed(&mut self) {
@@ -647,14 +670,14 @@ impl App {
         }
         if now >= self.next_info {
             self.next_info = now + 30.0;
-            if self.auth.twitch.is_some() && !hidden {
+            if self.twitch_usable() && !hidden {
                 let quiet = self.channel.is_some();
                 self.run(b().channel_info(quiet));
             }
         }
         if now >= self.next_ads {
             self.next_ads = f64::MAX;
-            if self.auth.twitch.is_some() {
+            if self.twitch_allows(SCOPE_ADS) {
                 self.run(b().ads());
             } else {
                 self.ads = None;
@@ -700,7 +723,7 @@ impl App {
     }
 
     fn save_info(&mut self) {
-        if !self.info_changed() || self.saving {
+        if !self.info_changed() || self.saving || !self.twitch_allows(SCOPE_EDIT) {
             return;
         }
         let c = self.channel.clone().unwrap();
@@ -724,20 +747,38 @@ impl App {
         (now < last + length).then_some((last, length))
     }
 
-    /// A banner when Twitch or Sylva stopped accepting the sign-in. Returns the height it takes.
+    /// The one note about a sign-in: Sylva stopped accepting it, Twitch ended it, or Twitch
+    /// has not granted a permission a feature needs. Every way to reconnect Twitch is here or
+    /// in Settings. Returns the height it takes.
     fn problem_banner(&mut self, ui: &mut egui::Ui, panel: Rect) -> f32 {
-        let Some(problem) = self.problem else { return 0.0 };
-        let (text, buttons): (&str, Vec<Button>) = match problem {
-            Problem::Twitch => (
-                "Twitch no longer accepts Sylva Control. A permission may have been removed, or the sign-in expired.",
+        let missing_features = match self.auth.twitch.as_ref().map(|t| &t.health) {
+            Some(Health::MissingScopes(m)) if !self.scope_note_dismissed => scope_features(m),
+            _ => Vec::new(),
+        };
+        let problem = if self.sylva_lost {
+            Problem::Sylva
+        } else if self.auth.twitch.as_ref().is_some_and(|t| t.health == Health::Lost) {
+            Problem::TwitchLost
+        } else if !missing_features.is_empty() {
+            Problem::TwitchScopes
+        } else {
+            return 0.0;
+        };
+        let (text, buttons): (String, Vec<Button>) = match problem {
+            Problem::TwitchLost => (
+                "Twitch ended Sylva Control's sign-in. Stream info, ad breaks and follower and subscriber totals are paused until you reconnect.".into(),
                 vec![Button::new("Reconnect Twitch").primary().sm(), Button::new("Disconnect").danger().sm()],
             ),
-            Problem::Sylva => ("Sylva no longer accepts Sylva Control. Sign in again to keep alerts and activity coming.", vec![Button::new("Sign in again").primary().sm()]),
+            Problem::TwitchScopes => (
+                format!("Twitch has not allowed {} yet. Reconnect Twitch once to turn {} on.", join_and(&missing_features), if missing_features.len() == 1 { "it" } else { "them" }),
+                vec![Button::new("Reconnect Twitch").primary().sm(), Button::new("Not now").sm()],
+            ),
+            Problem::Sylva => ("Sylva no longer accepts Sylva Control. Sign in again to keep alerts and activity coming.".into(), vec![Button::new("Sign in again").primary().sm()]),
         };
         let w = panel.width() - 32.0;
         let sizes: Vec<egui::Vec2> = buttons.iter().map(|b| b.measure(ui)).collect();
         let btn_w: f32 = sizes.iter().map(|s| s.x + 8.0).sum();
-        let g = ui.painter().layout(text.into(), regular(13.0), TEXT, (w - 32.0 - btn_w).max(160.0));
+        let g = ui.painter().layout(text, regular(13.0), TEXT, (w - 32.0 - btn_w).max(160.0));
         let h = (g.size().y + 24.0).max(54.0);
         let card = Rect::from_min_size(pos2(panel.left() + 16.0, panel.top() + 12.0), vec2(w, h));
         ui.painter().rect_filled(card, R_ITEM, SURFACE);
@@ -752,14 +793,14 @@ impl App {
             rx -= s.x + 8.0;
         }
         match (problem, clicked) {
-            (Problem::Twitch, Some(0)) => self.open_twitch_dialog(),
-            (Problem::Twitch, Some(1)) => {
-                self.problem = None;
+            (Problem::TwitchLost | Problem::TwitchScopes, Some(0)) => self.open_twitch_dialog(),
+            (Problem::TwitchLost, Some(1)) => {
                 let b = self.backend.clone();
                 self.run(b.twitch_sign_out());
             }
+            (Problem::TwitchScopes, Some(1)) => self.scope_note_dismissed = true,
             (Problem::Sylva, Some(0)) => {
-                self.problem = None;
+                self.sylva_lost = false;
                 let b = self.backend.clone();
                 self.run(b.sylva_sign_out());
             }
@@ -770,8 +811,10 @@ impl App {
 
     fn open_twitch_dialog(&mut self) {
         self.settings = None;
-        if self.twitch_client_id.is_empty() {
-            self.twitch_client_id = self.auth.default_twitch_client_id.clone().unwrap_or_default();
+        if self.twitch_client_id.trim().is_empty() {
+            // Reconnecting uses the Client ID the sign-in was made with.
+            let current = self.auth.twitch.as_ref().map(|t| t.client_id.clone()).filter(|c| !c.is_empty());
+            self.twitch_client_id = current.or_else(|| self.auth.default_twitch_client_id.clone()).unwrap_or_default();
         }
         self.twitch_dialog = true;
     }
@@ -935,16 +978,15 @@ impl App {
     }
 
     fn adbar(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w: f32) -> f32 {
-        let Some(ads) = &self.ads else { return 0.0 };
-        if self.auth.twitch.is_none() {
+        // Without Twitch, or without its ads permission, the bar stays away; the note at the
+        // top of the window is the one place that asks to reconnect.
+        if !self.twitch_allows(SCOPE_ADS) {
             return 0.0;
         }
+        let Some(sch) = &self.ads else { return 0.0 };
         let now = wall_s();
         // state: 0 calm, 1 soon, 2 running
-        let (state, title, sub, time, progress) = if ads.needs_reconnect {
-            (0, "See ad breaks here".to_string(), "Reconnect Twitch once so Sylva Control can read your ad schedule.".to_string(), String::new(), 0.0)
-        } else {
-            let Some(sch) = &ads.schedule else { return 0.0 };
+        let (state, title, sub, time, progress): (u8, String, String, String, f32) = {
             if let Some((start, length)) = self.running_ad(sch, now) {
                 let left = start + length - now;
                 (2, "Ads are running".into(), format!("{} second break. Back at {}.", length as u64, format::time_at((start + length) as i64)), format::clock(left), ((now - start) / length) as f32)
@@ -968,12 +1010,9 @@ impl App {
             _ => FAINT,
         };
         let bg = if state == 0 { SURFACE } else { w::lerp(SURFACE, c, 0.10) };
-        let needs_reconnect = ads.needs_reconnect;
         let p = ui.painter().clone();
-        let btn = needs_reconnect.then(|| Button::new("Reconnect Twitch").sm().in_card(true));
-        let btn_w = btn.as_ref().map_or(0.0, |b| b.measure(ui).x + 14.0);
         let tg = p.layout_no_wrap(time.clone(), mono(20.0), if state == 0 { TEXT } else { c });
-        let text_w = w - 32.0 - 32.0 - 14.0 - if time.is_empty() { 0.0 } else { tg.size().x + 14.0 } - btn_w;
+        let text_w = w - 32.0 - 32.0 - 14.0 - if time.is_empty() { 0.0 } else { tg.size().x + 14.0 };
         let g1 = line(&p, title, medium(14.0), if state == 0 { TEXT } else { c }, text_w);
         let g2 = if full_narrow(w) { para(&p, sub, regular(12.5), FAINT, text_w, 0) } else { line(&p, sub, regular(12.5), FAINT, text_w) };
         let text_h = 20.0 + 2.0 + g2.size().y;
@@ -987,19 +1026,11 @@ impl App {
         let ty = r.center().y - text_h / 2.0;
         p.galley(pos2(tx, ty), g1, TEXT);
         p.galley(pos2(tx, ty + 22.0), g2, TEXT);
-        let mut rx = r.right() - 16.0;
-        if let Some(b) = btn {
-            let s = b.measure(ui);
-            let br = Rect::from_min_size(pos2(rx - s.x, r.center().y - s.y / 2.0), s);
-            if b.show_at(ui, &self.icons, br, Id::unique("ad-reconnect")).clicked() {
-                self.open_twitch_dialog();
-            }
-            rx -= s.x + 14.0;
-        }
-        if !time.is_empty() && !needs_reconnect {
+        let rx = r.right() - 16.0;
+        if !time.is_empty() {
             p.galley(pos2(rx - tg.size().x, r.center().y - tg.size().y / 2.0), tg, TEXT);
         }
-        if state > 0 && !needs_reconnect {
+        if state > 0 {
             let bar = Rect::from_min_size(pos2(r.left(), r.bottom() - 3.0), vec2(w * progress.clamp(0.0, 1.0), 3.0));
             p.with_clip_rect(r).rect_filled(bar, CornerRadius { sw: 12, ..Default::default() }, c);
         }
@@ -1508,20 +1539,30 @@ impl App {
         let mut y = y0;
         y += self.sect_head(ui, x, y, w, "Stream info", "", 0.0);
         let p = ui.painter().clone();
-        if self.auth.twitch.is_none() {
-            let btn = Button::new("Connect Twitch").primary();
-            let bs = btn.measure(ui);
-            let tw = w - 16.0 - 40.0 - 14.0 - bs.x - 14.0 - 16.0;
-            let g2 = para(&p, "Connect once to change your title and category from here.", regular(12.5), FAINT, tw, 0);
+        if !self.twitch_usable() {
+            // Not connected: a way to connect. Connected but ended: say so, and leave
+            // reconnecting to the note at the top of the window.
+            let connect = self.auth.twitch.is_none();
+            let btn = connect.then(|| Button::new("Connect Twitch").primary());
+            let bs = btn.as_ref().map_or(vec2(0.0, 0.0), |b| b.measure(ui));
+            let tw = w - 16.0 - 40.0 - 14.0 - if connect { bs.x + 14.0 } else { 0.0 } - 16.0;
+            let (title, sub) = if connect {
+                ("Connect Twitch", "Connect once to change your title and category from here.")
+            } else {
+                ("Stream info is paused", "Twitch ended the sign-in. Reconnect Twitch at the top of the window to change your title and category here.")
+            };
+            let g2 = para(&p, sub, regular(12.5), FAINT, tw, 0);
             let h = (14.0 + 20.0 + 2.0 + g2.size().y + 14.0).max(64.0);
             let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
             p.rect_filled(r, R_ITEM, SURFACE);
             tile(&p, &self.icons, Rect::from_min_size(pos2(x + 16.0, r.center().y - 16.0), vec2(32.0, 32.0)), "twitch", TILE, TILE_INK);
             let ty = r.center().y - (22.0 + g2.size().y) / 2.0;
-            p.galley(pos2(x + 62.0, ty), line(&p, "Connect Twitch", medium(14.0), TEXT, tw), TEXT);
+            p.galley(pos2(x + 62.0, ty), line(&p, title, medium(14.0), TEXT, tw), TEXT);
             p.galley(pos2(x + 62.0, ty + 22.0), g2, TEXT);
-            if btn.show_at(ui, &self.icons, Rect::from_min_size(pos2(r.right() - 16.0 - bs.x, r.center().y - bs.y / 2.0), bs), Id::unique("info-connect")).clicked() {
-                self.open_twitch_dialog();
+            if let Some(btn) = btn {
+                if btn.show_at(ui, &self.icons, Rect::from_min_size(pos2(r.right() - 16.0 - bs.x, r.center().y - bs.y / 2.0), bs), Id::unique("info-connect")).clicked() {
+                    self.open_twitch_dialog();
+                }
             }
             return y + h - y0;
         }
@@ -1631,8 +1672,11 @@ impl App {
         yy += 60.0 + 16.0;
         // Foot: what state the fields are in, and Save.
         let changed = self.info_changed();
+        let can_edit = self.twitch_allows(SCOPE_EDIT);
         let state = if self.saving {
             "Saving"
+        } else if !can_edit {
+            "Reconnect Twitch to save changes"
         } else if self.channel.is_none() {
             "Reading from Twitch"
         } else if changed {
@@ -1640,7 +1684,7 @@ impl App {
         } else {
             "Saved on Twitch"
         };
-        let save = Button::new("Save").primary().enabled(changed && !self.saving);
+        let save = Button::new("Save").primary().enabled(changed && !self.saving && can_edit);
         let ss = vec2(save.measure(ui).x.max(88.0), 36.0);
         let sr = Rect::from_min_size(pos2(fx + iw - ss.x, yy), ss);
         let sg = p.layout_no_wrap(state.to_string(), regular(12.5), FAINT);
@@ -1878,12 +1922,18 @@ impl App {
             let b = self.backend.clone();
             self.run(b.sylva_sign_out());
         }
-        let connected = self.auth.twitch.clone();
-        let tb = if connected.is_some() { Button::new("Disconnect") } else { Button::new("Connect") }.sm().in_card(true);
+        let twitch = self.auth.twitch.clone();
+        // An ended sign-in can only be reconnected; Disconnect is on the note at the top.
+        let (status, tb) = match &twitch {
+            None => ("Not connected".to_string(), Button::new("Connect")),
+            Some(t) if !t.usable() => (format!("Sign-in ended for {}", t.login), Button::new("Reconnect")),
+            Some(t) => (format!("Connected as {}", t.login), Button::new("Disconnect")),
+        };
+        let tb = tb.sm().in_card(true);
         let tw = tb.measure(ui).x;
-        self.set_row(ui, r2, Some("twitch"), "Twitch", &connected.as_ref().map_or("Not connected".into(), |l| format!("Connected as {l}")), tw, false);
+        self.set_row(ui, r2, Some("twitch"), "Twitch", &status, tw, false);
         if tb.show_at(ui, &self.icons, Rect::from_min_size(pos2(r2.right() - 16.0 - tw, r2.center().y - 15.0), vec2(tw, 30.0)), Id::unique("tw-account")).clicked() {
-            if connected.is_some() {
+            if twitch.as_ref().is_some_and(TwitchAuth::usable) {
                 let b = self.backend.clone();
                 self.run(b.twitch_sign_out());
             } else {
@@ -1945,12 +1995,23 @@ impl App {
         let dw = (screen.width() - 32.0).min(440.0);
         let iw = dw - 48.0;
         let fonts_p = ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("tw-measure")));
-        let intro = para(&fonts_p, "Connecting lets Sylva Control change your stream title and category, read your viewer count straight from Twitch, and warn you before an ad break. You need a free Twitch app Client ID, once.", regular(13.5), MUTED, iw, 0);
-        let steps: [Vec<(String, bool, bool)>; 3] = [
-            vec![("Register an app at ".into(), false, false), ("dev.twitch.tv/console/apps".into(), false, true), (".".into(), false, false)],
-            vec![("Set Client Type to ".into(), false, false), ("Public".into(), true, false), (". For the redirect URL, use http://localhost.".into(), false, false)],
-            vec![("Paste the Client ID below.".into(), false, false)],
-        ];
+        // Reconnecting an existing sign-in keeps its Client ID, so the setup steps are left out.
+        let reconnect = self.auth.twitch.is_some() && !self.twitch_client_id.trim().is_empty();
+        let intro_text = if reconnect {
+            "Approve Sylva Control on Twitch again. Your Client ID is filled in below."
+        } else {
+            "Connecting lets Sylva Control change your stream title and category, read your viewer count straight from Twitch, and warn you before an ad break. You need a free Twitch app Client ID, once."
+        };
+        let intro = para(&fonts_p, intro_text, regular(13.5), MUTED, iw, 0);
+        let steps: Vec<Vec<(String, bool, bool)>> = if reconnect {
+            Vec::new()
+        } else {
+            vec![
+                vec![("Register an app at ".into(), false, false), ("dev.twitch.tv/console/apps".into(), false, true), (".".into(), false, false)],
+                vec![("Set Client Type to ".into(), false, false), ("Public".into(), true, false), (". For the redirect URL, use http://localhost.".into(), false, false)],
+                vec![("Paste the Client ID below.".into(), false, false)],
+            ]
+        };
         let step_g: Vec<Arc<egui::Galley>> = steps
             .iter()
             .map(|parts| {
@@ -1964,7 +2025,7 @@ impl App {
             })
             .collect();
         let code_h = if self.tw_code.is_some() { 16.0 + 20.0 + 8.0 + 32.0 + 8.0 + 20.0 + 16.0 + 12.0 } else { 0.0 };
-        let steps_h: f32 = step_g.iter().map(|g| g.size().y.max(20.0)).sum::<f32>() + 16.0;
+        let steps_h: f32 = if step_g.is_empty() { 0.0 } else { step_g.iter().map(|g| g.size().y.max(20.0)).sum::<f32>() + 16.0 };
         let h = 24.0 + 40.0 + 12.0 + 26.0 + 12.0 + intro.size().y + 12.0 + steps_h + 12.0 + 18.0 + 8.0 + 36.0 + 12.0 + 40.0 + code_h + 24.0;
         let rect = Rect::from_center_size(pos2(screen.center().x, (screen.top() + TITLEBAR + screen.bottom()) / 2.0), vec2(dw, h.min(screen.height() - TITLEBAR - 32.0)));
         egui::Area::new(Id::unique("twitch-dialog")).order(Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
@@ -1979,7 +2040,7 @@ impl App {
                 self.close_twitch_dialog();
             }
             y += 40.0 + 12.0;
-            p.text(pos2(x, y + 13.0), Align2::LEFT_CENTER, "Connect Twitch", medium(20.0), TEXT);
+            p.text(pos2(x, y + 13.0), Align2::LEFT_CENTER, if reconnect { "Reconnect Twitch" } else { "Connect Twitch" }, medium(20.0), TEXT);
             y += 26.0 + 12.0;
             let ih = intro.size().y;
             p.galley(pos2(x, y), intro, TEXT);
@@ -2155,8 +2216,24 @@ impl FeedScope {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Problem {
-    Twitch,
     Sylva,
+    TwitchLost,
+    TwitchScopes,
+}
+
+/// How the Twitch note names the features `missing` scopes turn off. Scopes no feature in the
+/// window uses are left out, so they never ask for a reconnect on their own.
+fn scope_features(missing: &[String]) -> Vec<&'static str> {
+    SCOPE_FEATURES.iter().filter(|(s, _)| missing.iter().any(|m| m == s)).map(|(_, f)| *f).collect()
+}
+
+/// "a", "a and b", "a, b and c".
+fn join_and(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 struct RowLayout {
