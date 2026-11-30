@@ -9,7 +9,8 @@ the desktop app in the Sylva family. It used to be called Sylva Desktop, before 
   and subscribers below when Twitch is connected.
 * **Activity feed:** Sylva's activity, the same list every Sylva page shows: follows, subs,
   gifted subs, bits, raids, redemptions, ad breaks, polls and more. Each kind is its own color
-  and icon. Live updates, filters, one click alert replay. Test events leave after 30 seconds.
+  and icon. A gift of subs is one row for the gifter ("ivyleaf gifted 5 subs"), not a row for
+  each person who got one. Live updates, filters, one click alert replay. Test events leave after 30 seconds.
 * **Quick actions:** mute or unmute alerts, pause or resume the alert queue, skip the current
   alert and run ads, from the dock at the bottom. Reload overlays is in Settings, Display.
 * **Ad breaks:** a bar under the live numbers counts down to Twitch's next ad break and shows
@@ -24,8 +25,9 @@ the desktop app in the Sylva family. It used to be called Sylva Desktop, before 
   pause, play and skip, and a queued song for play next and remove. Songs play one after another on their own, and Sylva's Song
   requests page shows and controls the same player. Nothing is sent to Spotify until you press
   play, and if you put on something else in Spotify the player steps back until you press play.
-* **Stream info:** change your Twitch title and category (with category search). The fields
-  follow what is live on Twitch, refreshed every 30 seconds. Needs Twitch connected once.
+* **Stream info:** change your Twitch title and category (with category search). The title
+  takes emoji, typed or pasted, and shows them in color. The fields follow what is live on
+  Twitch, refreshed every 30 seconds. Needs Twitch connected once.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built and why.
 
@@ -76,6 +78,12 @@ Update files are signed: the SylvaBot organization secret `TAURI_SIGNING_PRIVATE
 private key (no password), and its public key is `UPDATE_PUBKEY` in `app/src/updater.rs`. Keep the
 private key safe: losing it means installed copies can no longer update themselves, and anyone
 holding it could sign an update.
+
+## Fonts
+
+Stack Sans and Geist Mono are under the SIL Open Font License. Emoji are Twemoji (graphics
+CC-BY 4.0, from Twitter and contributors) in Mozilla's color font build, Apache 2.0. The license
+texts are in `crates/sylva-look/assets/fonts`.
 
 ## Run from source
 

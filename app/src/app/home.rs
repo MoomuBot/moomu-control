@@ -675,8 +675,9 @@ impl App {
                 .replace("\r\n", " ")
                 .replace(['\r', '\n'], " ");
         }
+        // Twitch takes 140 characters. A paste past that is cut, never through an emoji.
         if n > 140 {
-            self.title_edit = self.title_edit.chars().take(140).collect();
+            self.title_edit = sylva_look::emoji::clip(&self.title_edit, 140).to_string();
         }
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             self.save_info();

@@ -303,8 +303,16 @@ pub fn install(ctx: &egui::Context) {
         "mo5",
         include_bytes!("../assets/fonts/GeistMono-500.ttf"),
     );
-    // egui's own fonts stay behind for symbols the Sylva fonts lack.
-    let fallbacks = fonts.families[&FontFamily::Proportional].clone();
+    // Twemoji in color, so emoji typed or pasted anywhere (the stream title included) show as
+    // pictures, matching the Twemoji pictures in the activity feed.
+    add(
+        &mut fonts,
+        "emoji",
+        include_bytes!("../assets/fonts/TwemojiMozilla.ttf"),
+    );
+    // Then egui's own fonts, for symbols the Sylva fonts lack.
+    let mut fallbacks = vec!["emoji".to_string()];
+    fallbacks.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
     let family = |first: &str| {
         let mut v = vec![first.to_string()];
         v.extend(fallbacks.iter().cloned());
@@ -318,7 +326,7 @@ pub fn install(ctx: &egui::Context) {
     fonts
         .families
         .insert(FontFamily::Proportional, family("tx4"));
-    let mut mono_family = vec!["mo4".to_string()];
+    let mut mono_family = vec!["mo4".to_string(), "emoji".to_string()];
     mono_family.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
     fonts.families.insert(FontFamily::Monospace, mono_family);
     ctx.set_fonts(fonts);
@@ -412,6 +420,43 @@ pub fn parse_hex(hex: &str) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lays `text` out in Text 400 16 with Sylva's fonts installed.
+    fn shaped(text: &str) -> Arc<egui::Galley> {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut galley = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            galley =
+                Some(ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(text.to_string(), tx(16.0, 400), Color32::WHITE)
+                }));
+        });
+        out.textures_delta.clear();
+        galley.expect("laid out")
+    }
+
+    #[test]
+    fn emoji_are_color_pictures() {
+        // A plain emoji, one with a skin tone, a family joined with U+200D, and a flag.
+        let text = "SUSSY 🎮 👍🏽 👨\u{200d}👩\u{200d}👧 🇺🇸 ok";
+        let g = shaped(text);
+        let glyphs: Vec<_> = g.rows.iter().flat_map(|r| r.glyphs.iter()).collect();
+        // One glyph per character, so the cursor, selection and count line up with the text.
+        assert_eq!(glyphs.len(), text.chars().count());
+        let color: Vec<char> = glyphs
+            .iter()
+            .filter(|gl| gl.is_color)
+            .map(|gl| gl.chr)
+            .collect();
+        // Each emoji is one color picture; the letters stay plain.
+        assert_eq!(color, vec!['🎮', '👍', '👨', '🇺']);
+        let width = |c: char| glyphs.iter().find(|gl| gl.chr == c).unwrap().advance_width;
+        assert!(width('🎮') > 12.0);
+        // The pieces after the first in a joined emoji take no room.
+        assert_eq!(width('\u{200d}'), 0.0);
+        assert!(!glyphs.iter().find(|gl| gl.chr == 'S').unwrap().is_color);
+    }
 
     #[test]
     fn weights_pick_a_face() {

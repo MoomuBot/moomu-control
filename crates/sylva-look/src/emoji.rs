@@ -59,6 +59,21 @@ pub fn swap(p: &egui::Painter, text: &str, font: &FontId, base: usize, marks: &m
     out
 }
 
+/// The text cut to at most `max` characters without splitting an emoji: an emoji made of
+/// several characters (a skin tone, a flag, a family joined with U+200D) stays whole or goes.
+pub fn clip(text: &str, max: usize) -> &str {
+    let mut count = 0;
+    let mut end = 0;
+    for (at, g) in text.grapheme_indices(true) {
+        count += g.chars().count();
+        if count > max {
+            break;
+        }
+        end = at + g.len();
+    }
+    &text[..end]
+}
+
 /// Paints the pictures into the gaps of a galley that was laid out from swapped text and drawn at `pos`.
 pub fn paint(p: &egui::Painter, images: &Images, pos: Pos2, galley: &Galley, marks: &[Mark], tint: Color32) {
     for m in marks {
@@ -87,5 +102,19 @@ mod tests {
         assert_eq!(url_of("👍🏽").unwrap(), format!("{TWEMOJI}/1f44d-1f3fd.png"));
         assert!(url_of("a").is_none());
         assert!(url_of("©").is_none());
+    }
+
+    #[test]
+    fn clip_keeps_emoji_whole() {
+        assert_eq!(clip("hello", 140), "hello");
+        assert_eq!(clip("hello", 3), "hel");
+        // 👍🏽 is two characters: at 6 it fits, at 5 it goes whole.
+        assert_eq!(clip("abcd👍🏽", 6), "abcd👍🏽");
+        assert_eq!(clip("abcd👍🏽", 5), "abcd");
+        // A family is five characters joined with U+200D.
+        let fam = "x👨\u{200d}👩\u{200d}👧";
+        assert_eq!(clip(fam, 5), "x");
+        assert_eq!(clip(fam, 6), fam);
+        assert_eq!(clip("", 4), "");
     }
 }

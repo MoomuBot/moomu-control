@@ -459,20 +459,33 @@ pub fn row_of(a: &Activity) -> Row {
                 who,
                 what: join([Some(what), msg]),
                 amount: tier,
-                icon: star,
+                icon: ("sgift", Hue::Lilac),
             }
         }
+        // One row per gift, under the gifter, however many subs it holds. Twitch sends this
+        // once per gift (a single gift too) and a separate sub event for each person who got
+        // one; those are hidden, see `hidden`.
         CommunityGift => {
             let msg = if gift_note(&a.message) {
                 None
             } else {
                 quoted(&a.message)
             };
+            let what = match n {
+                Some(1.0) => "gifted a sub".to_string(),
+                Some(n) => format!("gifted {}", plural(n, "sub", "subs")),
+                None => "gifted subs".to_string(),
+            };
             Row {
-                who: name,
-                what: join([Some("gifted subs to chat".into()), tier, msg]),
-                amount: n.map(|n| plural(n, "sub", "subs")),
-                icon: star,
+                who: a
+                    .display_name
+                    .clone()
+                    .or(a.username.clone())
+                    .or(a.sender.clone())
+                    .unwrap_or_else(|| "Anonymous".into()),
+                what: join([Some(what), msg]),
+                amount: tier,
+                icon: ("sgift", Hue::Lilac),
             }
         }
         Cheer => Row {
@@ -549,10 +562,12 @@ fn other_icon(ty: &str) -> (&'static str, Hue) {
 
 /// Events the feed leaves out: the stream starting or ending, and ad breaks.
 pub fn hidden(a: &Activity) -> bool {
-    matches!(
-        a.raw_type.as_str(),
-        "stream.online" | "stream.offline" | "channel.ad_break.begin" | "channel.ad_break.end"
-    )
+    // Each person who got a gifted sub: the gifter's one row already says how many.
+    a.kind == ActivityKind::GiftedSub
+        || matches!(
+            a.raw_type.as_str(),
+            "stream.online" | "stream.offline" | "channel.ad_break.begin" | "channel.ad_break.end"
+        )
 }
 
 /// Whether an activity passes the All activity filter `show`.
@@ -606,6 +621,40 @@ mod tests {
         let d = describe(&g);
         assert_eq!(sentence(&d), "Gifter gifted a sub to Viewer");
         assert!(d.message.is_none());
+    }
+
+    #[test]
+    fn a_gift_is_one_row_for_the_gifter() {
+        // Twitch sends one gift event for the gifter and one sub event per recipient.
+        let mut gift = act(ActivityKind::CommunityGift);
+        gift.display_name = Some("Gifter".into());
+        gift.amount = Some(5.0);
+        gift.tier = Some("1000".into());
+        gift.message = Some("Gifter gifted 5 subs!".into());
+        let r = row_of(&gift);
+        assert_eq!(
+            (r.who.as_str(), r.what.as_str(), r.amount.as_deref()),
+            ("Gifter", "gifted 5 subs", Some("Tier 1"))
+        );
+        assert!(matches(&gift, "all") && matches(&gift, "sub"));
+        for _ in 0..5 {
+            let mut got = act(ActivityKind::GiftedSub);
+            got.gifted = true;
+            assert!(hidden(&got) && !matches(&got, "all") && !matches(&got, "sub"));
+        }
+        // A single gift reads as one, and an anonymous gifter has a name.
+        gift.amount = Some(1.0);
+        gift.message = None;
+        assert_eq!(row_of(&gift).what, "gifted a sub");
+        let mut anon = act(ActivityKind::CommunityGift);
+        anon.display_name = None;
+        anon.username = None;
+        anon.amount = Some(3.0);
+        let r = row_of(&anon);
+        assert_eq!(
+            (r.who.as_str(), r.what.as_str()),
+            ("Anonymous", "gifted 3 subs")
+        );
     }
 
     #[test]
@@ -703,6 +752,10 @@ mod tests {
         }
         let mut f = act(ActivityKind::Follow);
         assert_eq!(row_of(&f).icon, ("sheart", Hue::Lilac));
+        assert_eq!(
+            row_of(&act(ActivityKind::CommunityGift)).icon,
+            ("sgift", Hue::Lilac)
+        );
         f.kind = ActivityKind::Redemption;
         assert_eq!(row_of(&f).icon, ("ticket", Hue::Moss));
         f.kind = ActivityKind::Other;
