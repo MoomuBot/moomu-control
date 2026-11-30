@@ -18,7 +18,7 @@ SylvaBot/sylva-control (it was haruxee/pine, then haruxee/cortex).
 | Layer | Choice | Reason |
 | --- | --- | --- |
 | Window | egui (eframe, glow) | Native drawing, no webview: starts fast, small, and the same on every OS. Up to 0.7 it was Tauri with an HTML UI; 0.8.0 redraws the same design natively. |
-| Look | `crates/sylva-look` | Sylva's fonts (Geist), Phosphor icons, colors, buttons, fields, switches, toasts and the frameless title bar, shared with Sylva Chat's style. |
+| Look | `crates/sylva-look` | The Sylva design guide in egui: Stack Sans and Geist Mono fonts, the guide's icons drawn from SVG (resvg) at their exact size, light and dark colors, keys, fields, switches, toasts and the frameless title bar. Shared with Sylva Chat. |
 | HTTP | reqwest with the OS TLS stack | Uses the Windows and macOS certificate stores, so corporate proxies and antivirus TLS work. |
 | Realtime | tokio-tungstenite | Sylva's live socket is a plain JSON websocket. |
 | Secrets | keyring | Tokens go in Windows Credential Manager, macOS Keychain or Linux Secret Service. Never in files. |
@@ -35,12 +35,24 @@ crates/pine-core/       Pure Rust library, no GUI code, unit tested
   src/public.rs             Viewer count without a Twitch sign-in (DecAPI)
 crates/sylva-look/      Sylva's look for egui: theme, icons, widgets, title bar
 app/                    The desktop app (Cargo package `pine`)
-  src/app.rs                The window: pages, Settings, dialogs, timers
+  src/app.rs                The window: state, events, timers, title bar, dock, toasts
+  src/app/home.rs           Home: live numbers, ad bar, recent activity, song requests,
+                            stream info, held tips
+  src/app/feed.rs           Activity rows and the Activity page
+  src/app/settings.rs       The Settings window (Accounts, Display, About) and search
   src/backend.rs            Signed-in sessions and every network call, answering with events
   src/activity.rs           How each activity reads in the feed, filters and search
   src/updater.rs            Release updates, and git checkout updates
   src/secrets.rs            OS credential store
 ```
+
+## Layout never moves on its own
+
+Everything on Home that changes by itself keeps its space: the viewer slot is always 56 tall
+(count, "Checking", "Last live" or Reconnect), the ad bar is always there (counting, running or
+idle), Recent activity holds four rows, the song request block holds its now playing line and
+the queue list holds a fixed height. Only a click (opening the queue, a dropdown) changes the
+layout. Toasts float over the top of the window, below the title bar, and never push anything.
 
 ## Data sources
 
