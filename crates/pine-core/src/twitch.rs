@@ -19,7 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 pub const ID_BASE: &str = "https://id.twitch.tv";
 pub const API_BASE: &str = "https://api.twitch.tv/helix";
-pub const SCOPES: &str = "channel:read:subscriptions moderator:read:followers moderator:read:chatters \
+pub const SCOPES: &str =
+    "channel:read:subscriptions moderator:read:followers moderator:read:chatters \
      channel:manage:broadcast channel:read:ads channel:edit:commercial";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -113,7 +114,10 @@ impl<T> From<HelixPage<T>> for Page<T> {
         Page {
             items: p.data,
             total: p.total,
-            cursor: p.pagination.and_then(|p| p.cursor).filter(|c| !c.is_empty()),
+            cursor: p
+                .pagination
+                .and_then(|p| p.cursor)
+                .filter(|c| !c.is_empty()),
         }
     }
 }
@@ -126,7 +130,11 @@ pub fn http_client() -> Result<reqwest::Client> {
 }
 
 /// Step 1 of sign-in: ask Twitch for a code the user enters at `verification_uri`.
-pub async fn start_device_flow(http: &reqwest::Client, id_base: &str, client_id: &str) -> Result<DeviceCode> {
+pub async fn start_device_flow(
+    http: &reqwest::Client,
+    id_base: &str,
+    client_id: &str,
+) -> Result<DeviceCode> {
     let resp = http
         .post(format!("{id_base}/oauth2/device"))
         .form(&[("client_id", client_id), ("scopes", SCOPES)])
@@ -147,7 +155,9 @@ pub async fn finish_device_flow(
     let interval = Duration::from_secs(code.interval.max(1));
     loop {
         if Instant::now() >= deadline {
-            return Err(Error::Other("the Twitch sign-in code expired, please try again".into()));
+            return Err(Error::Other(
+                "the Twitch sign-in code expired, please try again".into(),
+            ));
         }
         tokio::select! {
             _ = cancel.cancelled() => return Err(Error::Other("Twitch sign-in was cancelled".into())),
@@ -168,7 +178,10 @@ pub async fn finish_device_flow(
             if body.get("message").and_then(Value::as_str) == Some("authorization_pending") {
                 continue;
             }
-            return Err(Error::Http { status: 400, body: body.to_string() });
+            return Err(Error::Http {
+                status: 400,
+                body: body.to_string(),
+            });
         }
         let tok: TokenResponse = check(resp).await?.json().await?;
         let (user_id, login) = validate(http, id_base, &tok.access_token).await?;
@@ -183,15 +196,25 @@ pub async fn finish_device_flow(
 }
 
 /// `GET /oauth2/validate`: returns `(user_id, login)` for a user token.
-pub async fn validate(http: &reqwest::Client, id_base: &str, access_token: &str) -> Result<(String, String)> {
+pub async fn validate(
+    http: &reqwest::Client,
+    id_base: &str,
+    access_token: &str,
+) -> Result<(String, String)> {
     let v = validate_token(http, id_base, access_token).await?;
     match (v.user_id, v.login) {
         (Some(id), Some(login)) => Ok((id, login)),
-        _ => Err(Error::Other("Twitch returned an app token; a user token is required".into())),
+        _ => Err(Error::Other(
+            "Twitch returned an app token; a user token is required".into(),
+        )),
     }
 }
 
-async fn validate_token(http: &reqwest::Client, id_base: &str, access_token: &str) -> Result<ValidateResponse> {
+async fn validate_token(
+    http: &reqwest::Client,
+    id_base: &str,
+    access_token: &str,
+) -> Result<ValidateResponse> {
     let resp = http
         .get(format!("{id_base}/oauth2/validate"))
         .header("Authorization", format!("OAuth {access_token}"))
@@ -217,7 +240,14 @@ fn missing_scope(body: &str) -> Option<Vec<String>> {
         return None;
     }
     let named = msg.split_once(':').map_or("", |(_, rest)| rest);
-    Some(named.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+    Some(
+        named
+            .split([',', ' '])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// True when Twitch refused a request because the sign-in lacks a permission. A new token
@@ -243,7 +273,10 @@ pub enum Health {
 const LOST: &str = "Twitch no longer accepts this sign-in";
 
 fn lost_error() -> Error {
-    Error::Unauthorized { status: 401, body: LOST.into() }
+    Error::Unauthorized {
+        status: 401,
+        body: LOST.into(),
+    }
 }
 
 /// Refresh this long before the access token runs out.
@@ -376,7 +409,10 @@ impl TwitchClient {
             return Ok(());
         }
         let Some(rt) = t.refresh_token.clone() else {
-            return Err(Error::Unauthorized { status: 401, body: "Twitch session expired".into() });
+            return Err(Error::Unauthorized {
+                status: 401,
+                body: "Twitch session expired".into(),
+            });
         };
         let resp = self
             .http
@@ -421,13 +457,19 @@ impl TwitchClient {
             r => r?,
         };
         let t = self.tokens().await;
-        if v.expires_in.is_some_and(|s| s > 0 && s <= REFRESH_BEFORE_S) && t.refresh_token.is_some() {
+        if v.expires_in.is_some_and(|s| s > 0 && s <= REFRESH_BEFORE_S) && t.refresh_token.is_some()
+        {
             self.refresh_after(&t.access_token).await?;
             let token = self.tokens().await.access_token;
             v = validate_token(&self.http, &self.id_base, &token).await?;
         }
         if let Some(granted) = &v.scopes {
-            self.set_missing(scopes().filter(|s| !granted.iter().any(|g| g == s)).map(str::to_string).collect());
+            self.set_missing(
+                scopes()
+                    .filter(|s| !granted.iter().any(|g| g == s))
+                    .map(str::to_string)
+                    .collect(),
+            );
         }
         if let (Some(id), Some(login)) = (v.user_id, v.login) {
             let renamed = {
@@ -445,7 +487,10 @@ impl TwitchClient {
                 self.changed();
             }
         }
-        let left = v.expires_in.filter(|&s| s > 0).map_or(CHECK_EVERY_S, |s| s.saturating_sub(REFRESH_BEFORE_S));
+        let left = v
+            .expires_in
+            .filter(|&s| s > 0)
+            .map_or(CHECK_EVERY_S, |s| s.saturating_sub(REFRESH_BEFORE_S));
         Ok(Duration::from_secs(left.clamp(60, CHECK_EVERY_S)))
     }
 
@@ -474,27 +519,51 @@ impl TwitchClient {
             if resp.status().as_u16() != 401 {
                 return check(resp).await;
             }
-            let text: String = resp.text().await.unwrap_or_default().chars().take(500).collect();
+            let text: String = resp
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(500)
+                .collect();
             if let Some(scopes) = missing_scope(&text) {
                 // A refreshed token keeps the same scopes, so refreshing would not help.
                 self.note_missing(scopes);
-                return Err(Error::Unauthorized { status: 401, body: text });
+                return Err(Error::Unauthorized {
+                    status: 401,
+                    body: text,
+                });
             }
             if attempt == 0 {
                 self.refresh_after(&t.access_token).await?;
                 continue;
             }
-            return Err(Error::Unauthorized { status: 401, body: text });
+            return Err(Error::Unauthorized {
+                status: 401,
+                body: text,
+            });
         }
         unreachable!("the loop returns on its second attempt")
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
-        Ok(self.send(reqwest::Method::GET, path, query, None).await?.json().await?)
+        Ok(self
+            .send(reqwest::Method::GET, path, query, None)
+            .await?
+            .json()
+            .await?)
     }
 
-    fn page_query(user_id: &str, first: u32, after: Option<&str>, as_moderator: bool) -> Vec<(&'static str, String)> {
-        let mut q = vec![("broadcaster_id", user_id.to_string()), ("first", first.to_string())];
+    fn page_query(
+        user_id: &str,
+        first: u32,
+        after: Option<&str>,
+        as_moderator: bool,
+    ) -> Vec<(&'static str, String)> {
+        let mut q = vec![
+            ("broadcaster_id", user_id.to_string()),
+            ("first", first.to_string()),
+        ];
         if as_moderator {
             // Get Chatters requires moderator_id; the broadcaster counts as their own moderator.
             q.push(("moderator_id", user_id.to_string()));
@@ -520,41 +589,61 @@ impl TwitchClient {
     pub async fn chatters(&self, after: Option<&str>) -> Result<Page<Chatter>> {
         let uid = self.tokens().await.user_id;
         let q = Self::page_query(&uid, 1000, after, true);
-        Ok(self.get::<HelixPage<Chatter>>("/chat/chatters", &q).await?.into())
+        Ok(self
+            .get::<HelixPage<Chatter>>("/chat/chatters", &q)
+            .await?
+            .into())
     }
 
     /// Current subscribers (scope `channel:read:subscriptions`).
     pub async fn subscribers(&self, after: Option<&str>) -> Result<Page<Subscriber>> {
         let uid = self.tokens().await.user_id;
         let q = Self::page_query(&uid, 100, after, false);
-        Ok(self.get::<HelixPage<Subscriber>>("/subscriptions", &q).await?.into())
+        Ok(self
+            .get::<HelixPage<Subscriber>>("/subscriptions", &q)
+            .await?
+            .into())
     }
 
     /// Followers, newest first (scope `moderator:read:followers`).
     pub async fn followers(&self, after: Option<&str>) -> Result<Page<Follower>> {
         let uid = self.tokens().await.user_id;
         let q = Self::page_query(&uid, 100, after, false);
-        Ok(self.get::<HelixPage<Follower>>("/channels/followers", &q).await?.into())
+        Ok(self
+            .get::<HelixPage<Follower>>("/channels/followers", &q)
+            .await?
+            .into())
     }
 
     /// Current stream title and category (Get Channel Information, no scope needed).
     pub async fn channel_info(&self) -> Result<ChannelInfo> {
         let uid = self.tokens().await.user_id;
-        let page: HelixPage<ChannelInfo> = self.get("/channels", &[("broadcaster_id", uid)]).await?;
-        page.data.into_iter().next().ok_or_else(|| Error::Other("Twitch returned no channel".into()))
+        let page: HelixPage<ChannelInfo> =
+            self.get("/channels", &[("broadcaster_id", uid)]).await?;
+        page.data
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Other("Twitch returned no channel".into()))
     }
 
     /// Categories matching `query`, best match first (Search Categories).
     pub async fn search_categories(&self, query: &str) -> Result<Vec<Category>> {
         let page: HelixPage<Category> = self
-            .get("/search/categories", &[("query", query.to_string()), ("first", "8".into())])
+            .get(
+                "/search/categories",
+                &[("query", query.to_string()), ("first", "8".into())],
+            )
             .await?;
         Ok(page.data)
     }
 
     /// Change the stream title and/or category (Modify Channel Information,
     /// scope `channel:manage:broadcast`). `None` leaves that field as it is.
-    pub async fn update_channel(&self, title: Option<&str>, category_id: Option<&str>) -> Result<()> {
+    pub async fn update_channel(
+        &self,
+        title: Option<&str>,
+        category_id: Option<&str>,
+    ) -> Result<()> {
         let uid = self.tokens().await.user_id;
         let mut body = serde_json::Map::new();
         if let Some(t) = title {
@@ -566,8 +655,13 @@ impl TwitchClient {
         if body.is_empty() {
             return Ok(());
         }
-        self.send(reqwest::Method::PATCH, "/channels", &[("broadcaster_id", uid)], Some(&Value::Object(body)))
-            .await?;
+        self.send(
+            reqwest::Method::PATCH,
+            "/channels",
+            &[("broadcaster_id", uid)],
+            Some(&Value::Object(body)),
+        )
+        .await?;
         Ok(())
     }
 
@@ -636,7 +730,9 @@ impl TwitchClient {
     /// schedules ads while the channel is live, so offline channels get an empty schedule.
     pub async fn ad_schedule(&self) -> Result<AdSchedule> {
         let uid = self.tokens().await.user_id;
-        let v: Value = self.get("/channels/ads", &[("broadcaster_id", uid)]).await?;
+        let v: Value = self
+            .get("/channels/ads", &[("broadcaster_id", uid)])
+            .await?;
         Ok(v.get("data")
             .and_then(Value::as_array)
             .and_then(|a| a.first())
@@ -802,10 +898,15 @@ mod tests {
         .await;
         let c = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
         let info = c.channel_info().await.unwrap();
-        assert_eq!((info.title.as_str(), info.game_name.as_str()), ("Old title", "Just Chatting"));
+        assert_eq!(
+            (info.title.as_str(), info.game_name.as_str()),
+            ("Old title", "Just Chatting")
+        );
         let cats = c.search_categories("mine").await.unwrap();
         assert_eq!(cats[0].name, "Minecraft");
-        c.update_channel(Some("New title"), Some("27471")).await.unwrap();
+        c.update_channel(Some("New title"), Some("27471"))
+            .await
+            .unwrap();
         c.update_channel(None, None).await.unwrap();
     }
 
@@ -831,9 +932,14 @@ mod tests {
                 snooze_count: 3,
             }
         );
-        let empty = AdSchedule::from_helix(&serde_json::json!({"next_ad_at":0,"last_ad_at":"","duration":0}));
+        let empty = AdSchedule::from_helix(
+            &serde_json::json!({"next_ad_at":0,"last_ad_at":"","duration":0}),
+        );
         assert_eq!(empty, AdSchedule::default());
-        assert_eq!(parse_rfc3339("2023-11-14T23:13:20.5+01:00"), Some(1_700_000_000));
+        assert_eq!(
+            parse_rfc3339("2023-11-14T23:13:20.5+01:00"),
+            Some(1_700_000_000)
+        );
         assert_eq!(parse_rfc3339("not a time at all here"), None);
     }
 
@@ -864,7 +970,9 @@ mod tests {
         let saved2 = saved.clone();
         let c = TwitchClient::with_bases(
             tokens(),
-            Some(Box::new(move |t: &TwitchTokens| *saved2.lock().unwrap() = Some(t.clone()))),
+            Some(Box::new(move |t: &TwitchTokens| {
+                *saved2.lock().unwrap() = Some(t.clone())
+            })),
             &base,
             &format!("{base}/helix"),
         )
@@ -887,7 +995,11 @@ mod tests {
             }
             if first.starts_with("GET /helix/") {
                 if head.contains("Bearer old") {
-                    return (401, r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#.into());
+                    return (
+                        401,
+                        r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#
+                            .into(),
+                    );
                 }
                 return (200, r#"{"data":[],"total":3,"pagination":{}}"#.into());
             }
@@ -930,10 +1042,19 @@ mod tests {
             assert!(is_missing_scope(&e));
         }
         assert_eq!(refreshes.load(Ordering::SeqCst), 0);
-        assert_eq!(c.health(), Health::MissingScopes(vec!["channel:read:ads".into()]));
+        assert_eq!(
+            c.health(),
+            Health::MissingScopes(vec!["channel:read:ads".into()])
+        );
         assert_eq!(changes.load(Ordering::SeqCst), 1);
-        assert!(!is_missing_scope(&Error::Unauthorized { status: 401, body: r#"{"message":"Invalid OAuth token"}"#.into() }));
-        assert_eq!(missing_scope(r#"{"message":"Missing required scope"}"#), Some(vec![]));
+        assert!(!is_missing_scope(&Error::Unauthorized {
+            status: 401,
+            body: r#"{"message":"Invalid OAuth token"}"#.into()
+        }));
+        assert_eq!(
+            missing_scope(r#"{"message":"Missing required scope"}"#),
+            Some(vec![])
+        );
     }
 
     #[tokio::test]
@@ -944,9 +1065,15 @@ mod tests {
             c2.fetch_add(1, Ordering::SeqCst);
             let first = head.lines().next().unwrap();
             if first.starts_with("POST /oauth2/token") {
-                return (400, r#"{"status":400,"message":"Invalid refresh token"}"#.into());
+                return (
+                    400,
+                    r#"{"status":400,"message":"Invalid refresh token"}"#.into(),
+                );
             }
-            (401, r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#.into())
+            (
+                401,
+                r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#.into(),
+            )
         })
         .await;
         let c = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
@@ -962,7 +1089,11 @@ mod tests {
         let before = calls.load(Ordering::SeqCst);
         assert!(c.followers(None).await.unwrap_err().is_unauthorized());
         assert!(c.check().await.is_err());
-        assert_eq!(calls.load(Ordering::SeqCst), before, "a lost sign-in makes no more requests");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            before,
+            "a lost sign-in makes no more requests"
+        );
     }
 
     #[tokio::test]
@@ -980,7 +1111,9 @@ mod tests {
         let saved2 = saved.clone();
         let c = TwitchClient::with_bases(
             tokens(),
-            Some(Box::new(move |t: &TwitchTokens| *saved2.lock().unwrap() = Some(t.clone()))),
+            Some(Box::new(move |t: &TwitchTokens| {
+                *saved2.lock().unwrap() = Some(t.clone())
+            })),
             &base,
             &format!("{base}/helix"),
         )
@@ -992,7 +1125,10 @@ mod tests {
         });
         let next = c.check().await.unwrap();
         assert_eq!(next, Duration::from_secs(CHECK_EVERY_S));
-        assert_eq!(c.health(), Health::MissingScopes(vec!["channel:read:ads".into()]));
+        assert_eq!(
+            c.health(),
+            Health::MissingScopes(vec!["channel:read:ads".into()])
+        );
         assert_eq!(c.tokens().await.login, "renamed");
         assert_eq!(saved.lock().unwrap().clone().unwrap().login, "renamed");
         assert_eq!(changes.load(Ordering::SeqCst), 2);
@@ -1030,8 +1166,20 @@ mod tests {
         c.check().await.unwrap();
         assert_eq!(refreshes.load(Ordering::SeqCst), 2);
         let t = c.tokens().await;
-        assert_eq!((t.access_token.as_str(), t.refresh_token.as_deref()), ("new", Some("r3")));
-        assert_eq!(c.health(), Health::MissingScopes(scopes().map(str::to_string).collect::<BTreeSet<_>>().into_iter().collect()));
+        assert_eq!(
+            (t.access_token.as_str(), t.refresh_token.as_deref()),
+            ("new", Some("r3"))
+        );
+        assert_eq!(
+            c.health(),
+            Health::MissingScopes(
+                scopes()
+                    .map(str::to_string)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            )
+        );
     }
 
     #[tokio::test]
@@ -1100,15 +1248,20 @@ mod tests {
         let http = http_client().unwrap();
         let code = start_device_flow(&http, &base, "cid").await.unwrap();
         assert_eq!(code.user_code, "ABCD-EFGH");
-        let t = finish_device_flow(&http, &base, "cid", &code, &CancellationToken::new()).await.unwrap();
+        let t = finish_device_flow(&http, &base, "cid", &code, &CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(polls.load(Ordering::SeqCst), 2);
-        assert_eq!(t, TwitchTokens {
-            client_id: "cid".into(),
-            access_token: "at".into(),
-            refresh_token: Some("rt".into()),
-            user_id: "42".into(),
-            login: "streamer".into(),
-        });
+        assert_eq!(
+            t,
+            TwitchTokens {
+                client_id: "cid".into(),
+                access_token: "at".into(),
+                refresh_token: Some("rt".into()),
+                user_id: "42".into(),
+                login: "streamer".into(),
+            }
+        );
     }
 
     #[tokio::test]

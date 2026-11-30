@@ -13,7 +13,7 @@ mod settings;
 
 use crate::activity;
 use crate::backend::{AuthState, Backend, Ev, TwitchAuth, UpdateInfo, ViewerSource};
-use crate::format::num;
+use crate::format::{self, num};
 use crate::updater;
 use eframe::egui::{self, pos2, vec2, Id, Rect, UiBuilder, ViewportCommand};
 use pine_core::sr::PlayerState;
@@ -103,6 +103,58 @@ struct ViewerView {
     failed: Option<String>,
     /// Sylva knows no Twitch channel for this account.
     no_channel: bool,
+}
+
+/// Where the stream stands. The channel tag's square shows it, and the Home stats say it in
+/// words, so Control has one status and not two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stream {
+    /// Sylva itself can't be reached.
+    Disconnected,
+    /// The first viewer read hasn't come back yet.
+    Connecting,
+    /// The last viewer read failed.
+    Reconnecting,
+    Live,
+    Offline,
+}
+
+impl Stream {
+    fn of(sylva_lost: bool, v: &ViewerView) -> Self {
+        if sylva_lost {
+            Self::Disconnected
+        } else if !v.loaded {
+            Self::Connecting
+        } else if v.failed.is_some() {
+            Self::Reconnecting
+        } else if v.live {
+            Self::Live
+        } else {
+            Self::Offline
+        }
+    }
+
+    /// The state in a word, for the tag's tooltip.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Disconnected => "Disconnected",
+            Self::Connecting => "Connecting",
+            Self::Reconnecting => "Reconnecting",
+            Self::Live => "Live",
+            Self::Offline => "Offline",
+        }
+    }
+
+    /// The tag's square: blue live, red offline, lilac while connecting, sun with a bang
+    /// when Sylva is away.
+    fn square(self, p: &Palette) -> (egui::Color32, w::Mark) {
+        match self {
+            Self::Disconnected => (p.sun.bright, w::Mark::Bang(p.sun.deep)),
+            Self::Connecting | Self::Reconnecting => (p.lilac.bright, w::Mark::Dot(p.lilac.deep)),
+            Self::Live => (p.blue.bright, w::Mark::Dot(p.blue.deep)),
+            Self::Offline => (p.red, w::Mark::Dot(p.onred)),
+        }
+    }
 }
 
 pub struct App {
@@ -1044,22 +1096,65 @@ impl App {
 
     // ---------- Frame ----------
 
-    /// The row under the title bar: the channel tag, then the Settings gear.
+    /// The row under the title bar: one tag for the channel and where its stream stands,
+    /// the uptime, then the Settings gear. Nothing in it moves when the stream starts or ends:
+    /// only the tag's square and the timer change.
     fn channel_row(&mut self, ui: &mut egui::Ui, row: Rect) {
         let p = *pal();
         let painter = ui.painter().clone();
         let gear = Rect::from_min_size(pos2(row.right() - 8.0 - 44.0, row.top()), vec2(44.0, 44.0));
-        let name = self.channel_name();
-        w::tag(
+        let top = row.center().y - 12.0;
+        let state = Stream::of(self.sylva_lost, &self.viewers);
+        // Uptime, right before the gear. The tag's room is worked out against the widest
+        // timer, so a stream that runs past nine hours never squeezes the name.
+        let live = self.viewers.live && self.viewers.failed.is_none();
+        let started = if live {
+            self.started_at.or_else(|| self.feed_time("stream.online"))
+        } else {
+            None
+        };
+        let up_text = format::uptime(started.map_or(0, |s| wall_s() as i64 - s));
+        let timer = mo(14.0, 500);
+        let uw = w::tabular_width(&painter, &up_text, &timer);
+        let reserved = w::tabular_width(&painter, "00:00:00", &timer).max(uw);
+        let right = gear.left() - 4.0;
+        w::tabular(
             &painter,
-            row.left() + 16.0,
-            row.center().y - 12.0,
-            p.barh,
-            w::Mark::Dot(p.ink2),
-            &name,
-            hd(14.0, 400),
-            gear.left() - 4.0 - row.left() - 16.0,
+            right - uw,
+            top,
+            24.0,
+            &up_text,
+            timer,
+            if live { p.ink } else { p.muted },
         );
+        let label = painter.layout_no_wrap("Uptime".into(), tx(13.0, 400), p.muted);
+        let label_w = label.size().x;
+        painter.galley(
+            pos2(
+                right - uw - 8.0 - label_w,
+                top + (24.0 - label.size().y) / 2.0,
+            ),
+            label,
+            p.muted,
+        );
+        if live {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(
+                    1000 - (chrono::Utc::now().timestamp_subsec_millis() as u64).min(999),
+                ));
+        }
+        // The tag: its square says where the stream stands, its label names the channel.
+        let x = row.left() + 16.0;
+        let max_w = (right - reserved - 8.0 - label_w - 16.0 - x).max(64.0);
+        let name = self.channel_name();
+        let (sq, mark) = state.square(&p);
+        let tw = w::tag(&painter, x, top, sq, mark, &name, hd(14.0, 400), max_w);
+        ui.interact(
+            Rect::from_min_size(pos2(x, top), vec2(tw, 24.0)),
+            Id::unique("channel-tag"),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(format!("{name}, {}", state.word()));
         let tip = if self.update.is_some() {
             "Settings, update ready"
         } else {
@@ -1416,6 +1511,40 @@ fn count(n: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn view(loaded: bool, live: bool, failed: bool) -> ViewerView {
+        ViewerView {
+            loaded,
+            live,
+            count: None,
+            failed: failed.then(|| "timed out".to_string()),
+            no_channel: false,
+        }
+    }
+
+    #[test]
+    fn one_status_for_the_channel_tag() {
+        assert_eq!(Stream::of(false, &view(true, true, false)), Stream::Live);
+        assert_eq!(
+            Stream::of(false, &view(true, false, false)),
+            Stream::Offline
+        );
+        assert_eq!(
+            Stream::of(false, &view(false, false, false)),
+            Stream::Connecting
+        );
+        // A failed read wins over a stale live flag.
+        assert_eq!(
+            Stream::of(false, &view(true, true, true)),
+            Stream::Reconnecting
+        );
+        // Sylva being away wins over everything.
+        assert_eq!(
+            Stream::of(true, &view(true, true, false)),
+            Stream::Disconnected
+        );
+        assert_eq!(Stream::Offline.word(), "Offline");
+    }
 
     #[test]
     fn missing_scopes_name_their_features() {

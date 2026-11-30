@@ -7,7 +7,9 @@ use crate::secrets;
 use pine_core::public::{PublicViewers, SiteViewers};
 use pine_core::sr::{self, Input, PlayerHandle, PlayerState, SongControl};
 use pine_core::sylva::{self, AlertState, LiveEvent, LiveStatus, SylvaChannel, SylvaClient};
-use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens};
+use pine_core::twitch::{
+    self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens,
+};
 use pine_core::{Activity, Error};
 use serde_json::Value;
 use std::sync::{Arc, Weak};
@@ -46,7 +48,9 @@ fn twitch_err(c: &TwitchClient, e: Error) -> String {
             Some(m) => format!("Twitch did not allow this: {m}"),
             None => "Twitch did not allow this for your channel.".into(),
         },
-        Error::Unauthorized { .. } => "Twitch turned the request down. Try again in a moment.".into(),
+        Error::Unauthorized { .. } => {
+            "Twitch turned the request down. Try again in a moment.".into()
+        }
         Error::Http { status, body } => match helix_message(&body) {
             Some(m) => format!("Twitch said: {m}"),
             None => format!("Twitch answered with an error (HTTP {status})."),
@@ -58,7 +62,13 @@ fn twitch_err(c: &TwitchClient, e: Error) -> String {
 
 /// The `message` Helix puts in its error answers.
 fn helix_message(body: &str) -> Option<String> {
-    serde_json::from_str::<Value>(body).ok()?.get("message")?.as_str().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
+    serde_json::from_str::<Value>(body)
+        .ok()?
+        .get("message")?
+        .as_str()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
 }
 
 #[derive(Clone, Default)]
@@ -116,18 +126,30 @@ pub struct UpdateInfo {
 
 /// What background work tells the window.
 pub enum Ev {
-    Auth { auth: AuthState, notice: Option<String> },
+    Auth {
+        auth: AuthState,
+        notice: Option<String>,
+    },
     Feed(Result<Vec<Activity>, String>),
     Live(Box<Activity>),
     TipsChanged,
     HeldTips(Vec<Value>),
-    Stats { followers: Option<u64>, subscribers: Option<u64> },
+    Stats {
+        followers: Option<u64>,
+        subscribers: Option<u64>,
+    },
     Viewers(Result<Viewers, String>),
-    ChannelInfo { info: Result<Option<ChannelInfo>, String>, quiet: bool },
+    ChannelInfo {
+        info: Result<Option<ChannelInfo>, String>,
+        quiet: bool,
+    },
     ChannelSaved(Result<ChannelInfo, String>),
     /// The ad schedule, or `None` when it cannot be read (no Twitch, or no permission).
     Ads(Result<Option<AdSchedule>, String>),
-    Categories { req: u64, result: Result<Vec<Category>, String> },
+    Categories {
+        req: u64,
+        result: Result<Vec<Category>, String>,
+    },
     /// When the stream started, and when the last saved broadcast ended (Unix seconds).
     StreamTimes {
         started_at: Option<i64>,
@@ -141,9 +163,16 @@ pub enum Ev {
     Sr(Option<PlayerState>),
     SylvaUnauthorized,
     /// A button's work finished: its key, and the error if any.
-    Done { key: String, result: Result<(), String>, ok_text: Option<String> },
+    Done {
+        key: String,
+        result: Result<(), String>,
+        ok_text: Option<String>,
+    },
     Update(Result<UpdateInfo, String>, bool),
-    UpdateStatus { step: &'static str, text: String },
+    UpdateStatus {
+        step: &'static str,
+        text: String,
+    },
 }
 
 pub type Notify = Arc<dyn Fn(Ev) + Send + Sync>;
@@ -194,11 +223,19 @@ impl Backend {
         let twitch = match self.twitch_client().await {
             Some(c) => {
                 let t = c.tokens().await;
-                Some(TwitchAuth { login: t.login, client_id: t.client_id, health: c.health() })
+                Some(TwitchAuth {
+                    login: t.login,
+                    client_id: t.client_id,
+                    health: c.health(),
+                })
             }
             None => None,
         };
-        AuthState { sylva, twitch, default_twitch_client_id: DEFAULT_TWITCH_CLIENT_ID.map(str::to_string) }
+        AuthState {
+            sylva,
+            twitch,
+            default_twitch_client_id: DEFAULT_TWITCH_CLIENT_ID.map(str::to_string),
+        }
     }
 
     async fn send_auth(&self, notice: Option<String>) {
@@ -284,7 +321,13 @@ impl Backend {
             });
         }
         let (tx, mut rx) = mpsc::channel::<LiveEvent>(256);
-        tokio::spawn(sylva::run_live(client.clone(), channel.key.clone(), head, tx, cancel.clone()));
+        tokio::spawn(sylva::run_live(
+            client.clone(),
+            channel.key.clone(),
+            head,
+            tx,
+            cancel.clone(),
+        ));
         {
             let notify = self.notify.clone();
             let to_player = player.clone();
@@ -292,7 +335,9 @@ impl Backend {
                 while let Some(ev) = rx.recv().await {
                     match ev {
                         LiveEvent::Activity(a) => notify(Ev::Live(a)),
-                        LiveEvent::Status(LiveStatus::Unauthorized) => notify(Ev::SylvaUnauthorized),
+                        LiveEvent::Status(LiveStatus::Unauthorized) => {
+                            notify(Ev::SylvaUnauthorized)
+                        }
                         LiveEvent::Status(_) => {}
                         LiveEvent::Tips(_) => notify(Ev::TipsChanged),
                         LiveEvent::Songs(v) => to_player.send(Input::Songs(v)),
@@ -301,7 +346,12 @@ impl Backend {
                 }
             });
         }
-        let old = self.sylva.write().await.replace(SylvaSession { client, channel, live: cancel, player });
+        let old = self.sylva.write().await.replace(SylvaSession {
+            client,
+            channel,
+            live: cancel,
+            player,
+        });
         if let Some(old) = old {
             old.live.cancel();
         }
@@ -349,7 +399,11 @@ impl Backend {
         };
         let code = match sylva::start_device_flow(&http, sylva::BASE).await {
             Ok(c) => c,
-            Err(e) => return self.send(Ev::SylvaSignIn(Err(format!("Could not start sign-in: {e}")))),
+            Err(e) => {
+                return self.send(Ev::SylvaSignIn(Err(format!(
+                    "Could not start sign-in: {e}"
+                ))))
+            }
         };
         let cancel = CancellationToken::new();
         if let Some(old) = self.sylva_login.lock().await.replace(cancel.clone()) {
@@ -362,7 +416,12 @@ impl Backend {
         let result = match sylva::finish_device_flow(&http, sylva::BASE, &code, &cancel).await {
             Ok(token) => match (secrets::save_sylva(&token), SylvaClient::new(token)) {
                 (Ok(()), Ok(client)) => match self.open_sylva(client).await {
-                    Ok(()) => Ok(self.sylva.read().await.as_ref().and_then(|s| s.channel.name.clone())),
+                    Ok(()) => Ok(self
+                        .sylva
+                        .read()
+                        .await
+                        .as_ref()
+                        .and_then(|s| s.channel.name.clone())),
                     Err(e) => Err(sylva_err(e)),
                 },
                 (Err(e), _) => Err(e),
@@ -394,7 +453,11 @@ impl Backend {
 
     pub async fn feed(self: Arc<Self>) {
         let r = match self.with_sylva().await {
-            Ok((c, key)) => c.history(&key, 100).await.map(|(a, _)| a).map_err(sylva_err),
+            Ok((c, key)) => c
+                .history(&key, 100)
+                .await
+                .map(|(a, _)| a)
+                .map_err(sylva_err),
             Err(e) => Err(e),
         };
         self.send(Ev::Feed(r));
@@ -402,11 +465,17 @@ impl Backend {
 
     pub async fn stats(self: Arc<Self>) {
         let Some(client) = self.twitch_usable().await else {
-            return self.send(Ev::Stats { followers: None, subscribers: None });
+            return self.send(Ev::Stats {
+                followers: None,
+                subscribers: None,
+            });
         };
         let followers = client.followers(None).await.ok().and_then(|p| p.total);
         let subscribers = client.subscribers(None).await.ok().and_then(|p| p.total);
-        self.send(Ev::Stats { followers, subscribers });
+        self.send(Ev::Stats {
+            followers,
+            subscribers,
+        });
     }
 
     pub async fn viewers(self: Arc<Self>) {
@@ -429,17 +498,29 @@ impl Backend {
         if let Some(login) = channel {
             let site = match self.site_viewers.get() {
                 Some(p) => Some(p.clone()),
-                None => SiteViewers::new().ok().map(|p| self.site_viewers.get_or_init(|| p).clone()),
+                None => SiteViewers::new()
+                    .ok()
+                    .map(|p| self.site_viewers.get_or_init(|| p).clone()),
             };
             if let Some(site) = site {
                 if let Ok(count) = site.viewer_count(&login).await {
-                    return Ok(Viewers { source: ViewerSource::Site, live: count.is_some(), viewers: count });
+                    return Ok(Viewers {
+                        source: ViewerSource::Site,
+                        live: count.is_some(),
+                        viewers: count,
+                    });
                 }
             }
         }
         if let Some(client) = self.twitch_usable().await {
             match client.viewer_count().await {
-                Ok(count) => return Ok(Viewers { source: ViewerSource::Twitch, live: count.is_some(), viewers: count }),
+                Ok(count) => {
+                    return Ok(Viewers {
+                        source: ViewerSource::Twitch,
+                        live: count.is_some(),
+                        viewers: count,
+                    })
+                }
                 // Twitch just ended the sign-in: fall through to DecAPI below.
                 Err(_) if client.is_lost() => {}
                 Err(e) => return Err(twitch_err(&client, e)),
@@ -447,7 +528,11 @@ impl Backend {
         }
         // DecAPI needs no sign-in, so it also covers a Twitch sign-in that has ended.
         let Some(login) = sylva_login.or(twitch_login) else {
-            return Ok(Viewers { source: ViewerSource::None, live: false, viewers: None });
+            return Ok(Viewers {
+                source: ViewerSource::None,
+                live: false,
+                viewers: None,
+            });
         };
         let public = match self.public_viewers.get() {
             Some(p) => p.clone(),
@@ -456,14 +541,25 @@ impl Backend {
                 self.public_viewers.get_or_init(|| p).clone()
             }
         };
-        let count = public.viewer_count(&login).await.map_err(|e| format!("Could not get the viewer count: {e}"))?;
-        Ok(Viewers { source: ViewerSource::Public, live: count.is_some(), viewers: count })
+        let count = public
+            .viewer_count(&login)
+            .await
+            .map_err(|e| format!("Could not get the viewer count: {e}"))?;
+        Ok(Viewers {
+            source: ViewerSource::Public,
+            live: count.is_some(),
+            viewers: count,
+        })
     }
 
     pub async fn channel_info(self: Arc<Self>, quiet: bool) {
         let info = match self.twitch_usable().await {
             None => Ok(None),
-            Some(c) => c.channel_info().await.map(Some).map_err(|e| twitch_err(&c, e)),
+            Some(c) => c
+                .channel_info()
+                .await
+                .map(Some)
+                .map_err(|e| twitch_err(&c, e)),
         };
         self.send(Ev::ChannelInfo { info, quiet });
     }
@@ -527,12 +623,19 @@ impl Backend {
     pub async fn search_categories(self: Arc<Self>, req: u64, query: String) {
         let result = match self.twitch_client().await {
             None => Err(CONNECT_TWITCH.to_string()),
-            Some(c) => c.search_categories(query.trim()).await.map_err(|e| twitch_err(&c, e)),
+            Some(c) => c
+                .search_categories(query.trim())
+                .await
+                .map_err(|e| twitch_err(&c, e)),
         };
         self.send(Ev::Categories { req, result });
     }
 
-    pub async fn update_channel(self: Arc<Self>, title: Option<String>, category_id: Option<String>) {
+    pub async fn update_channel(
+        self: Arc<Self>,
+        title: Option<String>,
+        category_id: Option<String>,
+    ) {
         let r = async {
             if let Some(t) = &title {
                 if t.trim().is_empty() {
@@ -543,15 +646,26 @@ impl Backend {
                 }
             }
             let client = self.twitch_client().await.ok_or(CONNECT_TWITCH)?;
-            client.update_channel(title.as_deref().map(str::trim), category_id.as_deref()).await.map_err(|e| twitch_err(&client, e))?;
-            client.channel_info().await.map_err(|e| twitch_err(&client, e))
+            client
+                .update_channel(title.as_deref().map(str::trim), category_id.as_deref())
+                .await
+                .map_err(|e| twitch_err(&client, e))?;
+            client
+                .channel_info()
+                .await
+                .map_err(|e| twitch_err(&client, e))
         }
         .await;
         self.send(Ev::ChannelSaved(r));
     }
 
     /// Pause, resume, mute, unmute or skip Sylva's alert queue, or reload overlays.
-    pub async fn alert_action(self: Arc<Self>, key: String, action: &'static str, ok_text: &'static str) {
+    pub async fn alert_action(
+        self: Arc<Self>,
+        key: String,
+        action: &'static str,
+        ok_text: &'static str,
+    ) {
         let r = match self.with_sylva().await {
             Ok((c, k)) => c.alerts(&k, action).await.map_err(sylva_err),
             Err(e) => Err(e),
@@ -561,7 +675,11 @@ impl Backend {
                 self.send(Ev::AlertState(s.clone()));
             }
         }
-        self.send(Ev::Done { key, result: r.map(|_| ()), ok_text: Some(ok_text.into()) });
+        self.send(Ev::Done {
+            key,
+            result: r.map(|_| ()),
+            ok_text: Some(ok_text.into()),
+        });
     }
 
     pub async fn alert_state(self: Arc<Self>) {
@@ -582,27 +700,46 @@ impl Backend {
 
     pub async fn decide_tip(self: Arc<Self>, id: String, approve: bool) {
         let r = match self.with_sylva().await {
-            Ok((c, k)) => c.tip_action(&k, &id, if approve { "approve" } else { "reject" }).await.map_err(sylva_err),
+            Ok((c, k)) => c
+                .tip_action(&k, &id, if approve { "approve" } else { "reject" })
+                .await
+                .map_err(sylva_err),
             Err(e) => Err(e),
         };
-        let ok_text = if approve { "Tip sent to the stream" } else { "Tip refunded" };
-        self.send(Ev::Done { key: format!("tip:{id}"), result: r, ok_text: Some(ok_text.into()) });
+        let ok_text = if approve {
+            "Tip sent to the stream"
+        } else {
+            "Tip refunded"
+        };
+        self.send(Ev::Done {
+            key: format!("tip:{id}"),
+            result: r,
+            ok_text: Some(ok_text.into()),
+        });
     }
 
     pub async fn replay(self: Arc<Self>, id: String) {
         let r = async {
-            let seq: u64 = id.parse().map_err(|_| "This event cannot be replayed.".to_string())?;
+            let seq: u64 = id
+                .parse()
+                .map_err(|_| "This event cannot be replayed.".to_string())?;
             let (c, k) = self.with_sylva().await?;
             c.replay(&k, seq).await.map_err(sylva_err)
         }
         .await;
-        self.send(Ev::Done { key: format!("replay:{id}"), result: r, ok_text: Some("Alert replayed".into()) });
+        self.send(Ev::Done {
+            key: format!("replay:{id}"),
+            result: r,
+            ok_text: Some("Alert replayed".into()),
+        });
     }
 
     pub async fn twitch_sign_in(self: Arc<Self>, client_id: String) {
         let client_id = client_id.trim().to_string();
         if client_id.is_empty() {
-            return self.send(Ev::TwitchSignIn(Err("Enter your Twitch application's Client ID first.".into())));
+            return self.send(Ev::TwitchSignIn(Err(
+                "Enter your Twitch application's Client ID first.".into(),
+            )));
         }
         let http = match twitch::http_client() {
             Ok(h) => h,
@@ -610,9 +747,10 @@ impl Backend {
         };
         let code = match twitch::start_device_flow(&http, twitch::ID_BASE, &client_id).await {
             Ok(c) => c,
-            Err(Error::Http { status: 400, .. }) => {
-                return self.send(Ev::TwitchSignIn(Err("Twitch did not accept that Client ID. Check that the app's Client Type is Public.".into())))
-            }
+            Err(Error::Http { status: 400, .. }) => return self.send(Ev::TwitchSignIn(Err(
+                "Twitch did not accept that Client ID. Check that the app's Client Type is Public."
+                    .into(),
+            ))),
             Err(e) => return self.send(Ev::TwitchSignIn(Err(e.to_string()))),
         };
         let cancel = CancellationToken::new();
@@ -623,19 +761,25 @@ impl Backend {
             log::warn!("could not open the browser: {e}");
         }
         self.send(Ev::TwitchCode(code.clone()));
-        let result = match twitch::finish_device_flow(&http, twitch::ID_BASE, &client_id, &code, &cancel).await {
-            Ok(tokens) => {
-                let login = tokens.login.clone();
-                match (secrets::save_twitch(&tokens), self.new_twitch_session(tokens)) {
-                    (Ok(()), Ok(s)) => {
-                        self.set_twitch(Some(s)).await;
-                        Ok(login)
+        let result =
+            match twitch::finish_device_flow(&http, twitch::ID_BASE, &client_id, &code, &cancel)
+                .await
+            {
+                Ok(tokens) => {
+                    let login = tokens.login.clone();
+                    match (
+                        secrets::save_twitch(&tokens),
+                        self.new_twitch_session(tokens),
+                    ) {
+                        (Ok(()), Ok(s)) => {
+                            self.set_twitch(Some(s)).await;
+                            Ok(login)
+                        }
+                        (Err(e), _) | (_, Err(e)) => Err(e),
                     }
-                    (Err(e), _) | (_, Err(e)) => Err(e),
                 }
-            }
-            Err(e) => Err(e.to_string()),
-        };
+                Err(e) => Err(e.to_string()),
+            };
         let ok = result.is_ok();
         self.send(Ev::TwitchSignIn(result));
         if ok {
@@ -667,7 +811,13 @@ impl Backend {
     }
 
     /// Change the queue on Sylva: `next`, `clear`, `remove` or `move` a song, or turn requests on or off.
-    pub async fn sr_queue(self: Arc<Self>, action: &'static str, id: Option<u64>, to: Option<u64>, enabled: Option<bool>) {
+    pub async fn sr_queue(
+        self: Arc<Self>,
+        action: &'static str,
+        id: Option<u64>,
+        to: Option<u64>,
+        enabled: Option<bool>,
+    ) {
         let r = async {
             let (client, key, player) = {
                 let guard = self.sylva.read().await;
@@ -676,18 +826,28 @@ impl Backend {
             };
             let st = player.state();
             let (path, body) = match action {
-                "next" => ("next".to_string(), serde_json::json!({ "from": st.view.current.as_ref().map(|s| s.id) })),
+                "next" => (
+                    "next".to_string(),
+                    serde_json::json!({ "from": st.view.current.as_ref().map(|s| s.id) }),
+                ),
                 "clear" => ("clear".to_string(), Value::Null),
                 "remove" => (format!("{}/remove", id.ok_or("which song?")?), Value::Null),
-                "move" => (format!("{}/move", id.ok_or("which song?")?), serde_json::json!({ "to": to.unwrap_or(0) })),
+                "move" => (
+                    format!("{}/move", id.ok_or("which song?")?),
+                    serde_json::json!({ "to": to.unwrap_or(0) }),
+                ),
                 "enabled" => {
-                    let mut settings = serde_json::to_value(&st.view.settings).map_err(|e| e.to_string())?;
+                    let mut settings =
+                        serde_json::to_value(&st.view.settings).map_err(|e| e.to_string())?;
                     settings["enabled"] = Value::Bool(enabled.unwrap_or(false));
                     ("settings".to_string(), settings)
                 }
                 other => return Err(format!("unknown action: {other}")),
             };
-            let v = client.songs_action(&key, &path, body).await.map_err(sylva_err)?;
+            let v = client
+                .songs_action(&key, &path, body)
+                .await
+                .map_err(sylva_err)?;
             player.send(Input::Songs(Box::new(v)));
             Ok(())
         }
@@ -697,7 +857,11 @@ impl Backend {
             ("enabled", _) => Some("Song requests off".to_string()),
             _ => None,
         };
-        self.send(Ev::Done { key: format!("sr:{action}"), result: r, ok_text });
+        self.send(Ev::Done {
+            key: format!("sr:{action}"),
+            result: r,
+            ok_text,
+        });
     }
 }
 
