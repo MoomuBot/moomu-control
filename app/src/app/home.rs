@@ -61,52 +61,9 @@ impl App {
         let now = wall_s() as i64;
         let v = &self.viewers;
         let live = v.live && v.failed.is_none();
-        // The status tag.
-        let (sq, mark, label) = if self.sylva_lost {
-            (pl.sun.bright, w::Mark::Bang(pl.sun.deep), "Disconnected")
-        } else if !v.loaded {
-            (pl.lilac.bright, w::Mark::Dot(pl.lilac.deep), "Connecting")
-        } else if v.failed.is_some() {
-            (pl.lilac.bright, w::Mark::Dot(pl.lilac.deep), "Reconnecting")
-        } else if live {
-            (pl.blue.bright, w::Mark::Dot(pl.blue.deep), "Live")
-        } else {
-            (pl.red, w::Mark::Dot(pl.onred), "Offline")
-        };
-        w::tag(&p, x, y0, sq, mark, label, hd(14.0, 400), w / 2.0);
-        // Uptime, at the right.
-        let started = if live {
-            self.started_at.or_else(|| self.feed_time("stream.online"))
-        } else {
-            None
-        };
-        let up = started.map_or(0, |s| now - s);
-        let up_text = format::uptime(up);
-        let uw = w::tabular_width(&p, &up_text, &mo(14.0, 500));
-        w::tabular(
-            &p,
-            x + w - uw,
-            y0,
-            24.0,
-            &up_text,
-            mo(14.0, 500),
-            if live { pl.ink } else { pl.muted },
-        );
-        p.text(
-            pos2(x + w - uw - 8.0, y0 + 12.0),
-            Align2::RIGHT_CENTER,
-            "Uptime",
-            tx(13.0, 400),
-            pl.muted,
-        );
-        if live {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(
-                    1000 - (chrono::Utc::now().timestamp_subsec_millis() as u64).min(999),
-                ));
-        }
-        // The 56 tall row: the slot on the left, followers and subs on the right.
-        let y = y0 + 24.0 + 16.0;
+        // The 56 tall row: the slot on the left, followers and subs on the right. Where the
+        // stream stands and its uptime are on the channel row above.
+        let y = y0;
         let stack_w = self.totals(ui, x, y, w);
         let slot_w = (w - stack_w - 16.0).max(80.0);
         if self.sylva_lost {
@@ -148,7 +105,7 @@ impl App {
                 w::line(&p, text, hd(22.0, 500), pl.muted, slot_w),
             );
         }
-        24.0 + 16.0 + 56.0
+        56.0
     }
 
     /// Followers and subs, stacked at the right of the stats row. Returns their width.
@@ -184,7 +141,7 @@ impl App {
     }
 
     /// When the newest feed event of `raw_type` happened (Unix seconds).
-    fn feed_time(&self, raw_type: &str) -> Option<i64> {
+    pub(super) fn feed_time(&self, raw_type: &str) -> Option<i64> {
         self.feed
             .iter()
             .find(|f| f.a.raw_type == raw_type && !f.a.test)
