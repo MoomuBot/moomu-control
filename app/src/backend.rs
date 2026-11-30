@@ -30,8 +30,8 @@ fn sylva_err(e: Error) -> String {
     }
 }
 
-pub const TWITCH_LOST: &str = "Twitch ended Sylva Control's sign-in. Reconnect Twitch at the top of the window.";
-const CONNECT_TWITCH: &str = "Connect Twitch first (Settings, Connect Twitch).";
+pub const TWITCH_LOST: &str = "Twitch ended Sylva Control's sign-in. Reconnect Twitch in Settings.";
+const CONNECT_TWITCH: &str = "Connect Twitch first, in Settings under Accounts.";
 
 /// A plain message for a failed Twitch request.
 fn twitch_err(c: &TwitchClient, e: Error) -> String {
@@ -39,7 +39,7 @@ fn twitch_err(c: &TwitchClient, e: Error) -> String {
         return TWITCH_LOST.into();
     }
     if twitch::is_missing_scope(&e) {
-        return "Twitch has not given Sylva Control permission for this yet. Reconnect Twitch at the top of the window to allow it.".into();
+        return "Twitch has not allowed this yet. Reconnect Twitch in Settings to allow it.".into();
     }
     match e {
         Error::Unauthorized { status: 403, body } => match helix_message(&body) {
@@ -128,6 +128,11 @@ pub enum Ev {
     /// The ad schedule, or `None` when it cannot be read (no Twitch, or no permission).
     Ads(Result<Option<AdSchedule>, String>),
     Categories { req: u64, result: Result<Vec<Category>, String> },
+    /// When the stream started, and when the last saved broadcast ended (Unix seconds).
+    StreamTimes {
+        started_at: Option<i64>,
+        last_end: Option<i64>,
+    },
     AlertState(AlertState),
     SylvaCode(String),
     SylvaSignIn(Result<Option<String>, String>),
@@ -475,6 +480,48 @@ impl Backend {
             },
         };
         self.send(Ev::Ads(r));
+    }
+
+    /// When the live stream started and when the last one ended, for the uptime and the
+    /// "Last live" line. Quietly empty without a Twitch sign-in.
+    pub async fn stream_times(self: Arc<Self>) {
+        let (started_at, last_end) = match self.twitch_usable().await {
+            None => (None, None),
+            Some(c) => {
+                let started = c.stream_started_at().await.ok().flatten();
+                let ended = if started.is_some() {
+                    None
+                } else {
+                    c.last_broadcast_end().await.ok().flatten()
+                };
+                (started, ended)
+            }
+        };
+        self.send(Ev::StreamTimes {
+            started_at,
+            last_end,
+        });
+    }
+
+    /// Starts an ad break now, `length` seconds long.
+    pub async fn run_ads(self: Arc<Self>, length: u64) {
+        let r = match self.twitch_client().await {
+            None => Err(CONNECT_TWITCH.to_string()),
+            Some(c) => c
+                .start_commercial(length)
+                .await
+                .map(|_| ())
+                .map_err(|e| twitch_err(&c, e)),
+        };
+        let ok = r.is_ok();
+        self.send(Ev::Done {
+            key: "ads:run".into(),
+            result: r,
+            ok_text: Some("Ad break started".into()),
+        });
+        if ok {
+            self.ads().await;
+        }
     }
 
     pub async fn search_categories(self: Arc<Self>, req: u64, query: String) {
