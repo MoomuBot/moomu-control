@@ -109,6 +109,62 @@ const ICONS: &[(&str, &str, bool)] = &[
         r#"<path d="M5 4.5h14V7H5ZM5 4.5h2.5v8.75H5ZM5 10.75h14v2.5H5ZM16.5 10.75H19v8.75h-2.5ZM5 17h14v2.5H5ZM10.75 2h2.5v20h-2.5Z"/>"#,
         true,
     ),
+    // The rest of the event set, one per activity row: square cut, solid, like the four above.
+    (
+        "sheart",
+        r#"<path d="M12 21L2 11V6l3.5-3.5h4L12 5l2.5-2.5h4L22 6v5Z"/>"#,
+        true,
+    ),
+    (
+        "sraid",
+        r#"<path d="M2 10.5h11.5V6l8.5 6-8.5 6v-4.5H2Z"/>"#,
+        true,
+    ),
+    (
+        "ticket",
+        r#"<path d="M2 5h20v5h-2v4h2v5H2v-5h2v-4H2ZM14.75 6.5v2.5h1.5V6.5ZM14.75 10.75v2.5h1.5v-2.5ZM14.75 15v2.5h1.5V15Z"/>"#,
+        true,
+    ),
+    (
+        "sbolt",
+        r#"<path d="M14.5 2L4 13.5h7L9.5 22L20 10.5h-7Z"/>"#,
+        true,
+    ),
+    (
+        "sbars",
+        r#"<path d="M3 12h5v9H3ZM9.5 3h5v18h-5ZM16 8h5v13h-5Z"/>"#,
+        true,
+    ),
+    (
+        "orb",
+        r#"<path d="M9 2h6l4.5 4.5v6L15 17H9l-4.5-4.5v-6ZM7.5 6.5v3H9V8h1.5V6.5ZM6.5 18.5h11L19 22H5Z"/>"#,
+        true,
+    ),
+    (
+        "charity",
+        r#"<path d="M12 16L4 8V5l2.5-2.5h3L12 5l2.5-2.5h3L20 5v3ZM2 18.5h20V21H2Z"/>"#,
+        true,
+    ),
+    (
+        "spencil",
+        r#"<path d="M13 5.5l5.5 5.5L8 21.5H2.5V16ZM14.5 4l2.5-2.5L22.5 7L20 9.5Z"/>"#,
+        true,
+    ),
+    (
+        "screen",
+        r#"<path d="M2 3.5h20V16H2ZM7 18.5h10V21H7Z"/>"#,
+        true,
+    ),
+    (
+        "smega",
+        r#"<path d="M2 8.5h5L18 3v18L7 15.5H2ZM7 17h3.5L12 21.5H8.5Z"/>"#,
+        true,
+    ),
+    (
+        "spark",
+        r#"<path d="M12 2l2.75 7.25L22 12l-7.25 2.75L12 22l-2.75-7.25L2 12l7.25-2.75Z"/>"#,
+        true,
+    ),
 ];
 
 /// The window buttons: 16 units square, square caps.
@@ -136,6 +192,12 @@ impl Icons {
     /// Whether `name` is one of the icons.
     pub fn has(name: &str) -> bool {
         name == "leaf" || ICONS.iter().any(|i| i.0 == name) || WINDOW.iter().any(|i| i.0 == name)
+    }
+
+    /// Whether `name` is a solid glyph (the event icons). Solid glyphs draw larger in event
+    /// squares; line icons keep their stroke.
+    pub fn is_solid(name: &str) -> bool {
+        ICONS.iter().any(|i| i.0 == name && i.2)
     }
 
     /// Paints an icon tinted, centered on `center`, `size` points square. Line icons get the

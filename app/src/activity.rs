@@ -338,20 +338,26 @@ fn other_words(a: &Activity) -> Desc {
     }
 }
 
-/// The hue of an event's square.
+/// The hue of an event's square, by category: blue for live and stream changes, lilac for the
+/// community (follows, subs, raids), sun for money and hype, moss for the bot and rewards.
+/// Neutral is only for events Sylva Control has no word for yet.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hue {
+    Blue,
     Lilac,
     Sun,
+    Moss,
+    Neutral,
 }
 
-/// One activity as a row reads: who, what happened, the amount, and its icon.
+/// One activity as a row reads: who, what happened, the amount, and its icon. Every row has
+/// an icon, so no row shows an empty square.
 #[derive(Debug, PartialEq)]
 pub struct Row {
     pub who: String,
     pub what: String,
     pub amount: Option<String>,
-    pub icon: Option<(&'static str, Hue)>,
+    pub icon: (&'static str, Hue),
 }
 
 /// The filters on All activity, in order, with the icon a kind shows.
@@ -361,7 +367,7 @@ pub const FILTERS: &[(&str, &str, Option<&str>)] = &[
     ("sub", "Subs", Some("sstar")),
     ("bits", "Bits", Some("gem")),
     ("tip", "Tips", Some("dollar")),
-    ("raid", "Raids", Some("raid")),
+    ("raid", "Raids", Some("sraid")),
     ("bot", "Bot", None),
     ("stream", "Stream", None),
 ];
@@ -410,7 +416,7 @@ pub fn row_of(a: &Activity) -> Row {
     let n = a.amount.filter(|n| n.is_finite() && *n > 0.0);
     let tier = tier_label(a.tier.as_deref());
     let prime = a.tier.as_deref() == Some("prime");
-    let star = Some(("sstar", Hue::Lilac));
+    let star = ("sstar", Hue::Lilac);
     let plural = |n: f64, one: &str, many: &str| {
         format!("{} {}", numf(n), if n == 1.0 { one } else { many })
     };
@@ -423,7 +429,7 @@ pub fn row_of(a: &Activity) -> Row {
             who: name,
             what: "followed".into(),
             amount: None,
-            icon: None,
+            icon: ("sheart", Hue::Lilac),
         },
         Subscriber => {
             let months = n.filter(|n| *n > 1.0).map(|n| plural(n, "month", "months"));
@@ -436,11 +442,7 @@ pub fn row_of(a: &Activity) -> Row {
                 who: name,
                 what: join([Some(what), months, quoted(&a.message)]),
                 amount: if prime { None } else { tier },
-                icon: if prime {
-                    Some(("crown", Hue::Lilac))
-                } else {
-                    star
-                },
+                icon: if prime { ("crown", Hue::Lilac) } else { star },
             }
         }
         GiftedSub => {
@@ -477,13 +479,13 @@ pub fn row_of(a: &Activity) -> Row {
             who: name,
             what: join([Some("cheered".into()), quoted(&a.message)]),
             amount: n.map(|n| plural(n, "bit", "bits")),
-            icon: Some(("gem", Hue::Sun)),
+            icon: ("gem", Hue::Sun),
         },
         Tip => Row {
             who: name,
             what: join([Some("tipped".into()), quoted(&a.message)]),
             amount: n.map(|n| money(n, a.currency.as_deref())),
-            icon: Some(("dollar", Hue::Sun)),
+            icon: ("dollar", Hue::Sun),
         },
         Raid | Host => Row {
             who: name,
@@ -493,7 +495,7 @@ pub fn row_of(a: &Activity) -> Row {
                 "hosted".into()
             },
             amount: n.map(|n| plural(n, "viewer", "viewers")),
-            icon: Some(("raid", Hue::Lilac)),
+            icon: ("sraid", Hue::Lilac),
         },
         Redemption => Row {
             who: name,
@@ -505,7 +507,7 @@ pub fn row_of(a: &Activity) -> Row {
                 quoted(&a.message),
             ]),
             amount: None,
-            icon: None,
+            icon: ("ticket", Hue::Moss),
         },
         Other => {
             let d = other_words(a);
@@ -515,9 +517,33 @@ pub fn row_of(a: &Activity) -> Row {
                 who,
                 what,
                 amount: None,
-                icon: None,
+                icon: other_icon(&a.raw_type),
             }
         }
+    }
+}
+
+/// The icon for an event that is not a follow, sub or the like, by its Twitch type.
+fn other_icon(ty: &str) -> (&'static str, Hue) {
+    let is = |family: &str| ty == family || ty.starts_with(&format!("{family}."));
+    if is("stream.online") || is("stream.offline") {
+        ("screen", Hue::Blue)
+    } else if is("channel.update") {
+        ("spencil", Hue::Blue)
+    } else if is("channel.raid") {
+        ("sraid", Hue::Lilac)
+    } else if is("channel.ad_break") {
+        ("smega", Hue::Sun)
+    } else if is("channel.hype_train") {
+        ("sbolt", Hue::Sun)
+    } else if is("channel.prediction") {
+        ("orb", Hue::Blue)
+    } else if is("channel.poll") {
+        ("sbars", Hue::Blue)
+    } else if is("channel.charity_campaign") {
+        ("charity", Hue::Sun)
+    } else {
+        ("spark", Hue::Neutral)
     }
 }
 
@@ -604,14 +630,14 @@ mod tests {
             (r.who.as_str(), r.what.as_str(), r.amount.as_deref()),
             ("Viewer", "cheered · \u{201c}gg\u{201d}", Some("500 bits"))
         );
-        assert_eq!(r.icon, Some(("gem", Hue::Sun)));
+        assert_eq!(r.icon, ("gem", Hue::Sun));
         assert_eq!(filter_of(&a), "bits");
 
         let mut s = act(ActivityKind::Subscriber);
         s.tier = Some("prime".into());
         let r = row_of(&s);
         assert_eq!((r.what.as_str(), r.amount), ("subscribed with Prime", None));
-        assert_eq!(r.icon.map(|i| i.0), Some("crown"));
+        assert_eq!(r.icon.0, "crown");
 
         let mut u = act(ActivityKind::Other);
         u.raw_type = "channel.update".into();
@@ -629,5 +655,66 @@ mod tests {
         assert_eq!(filter_of(&p), "bot");
         p.raw_type = "stream.online".into();
         assert!(!matches(&p, "all"));
+    }
+
+    #[test]
+    fn every_row_has_a_solid_icon() {
+        use sylva_look::icons::Icons;
+        let kinds = [
+            ActivityKind::Follow,
+            ActivityKind::Subscriber,
+            ActivityKind::GiftedSub,
+            ActivityKind::CommunityGift,
+            ActivityKind::Cheer,
+            ActivityKind::Tip,
+            ActivityKind::Redemption,
+            ActivityKind::Raid,
+            ActivityKind::Host,
+            ActivityKind::Other,
+        ];
+        let types = [
+            "",
+            "stream.online",
+            "stream.offline",
+            "channel.update",
+            "channel.raid",
+            "channel.ad_break.begin",
+            "channel.hype_train.begin",
+            "channel.hype_train.progress",
+            "channel.hype_train.end",
+            "channel.prediction.begin",
+            "channel.prediction.lock",
+            "channel.prediction.end",
+            "channel.poll.begin",
+            "channel.poll.end",
+            "channel.charity_campaign.donate",
+            "channel.shoutout.create",
+        ];
+        for k in kinds {
+            for t in types {
+                let mut a = act(k);
+                a.raw_type = t.into();
+                let (name, _) = row_of(&a).icon;
+                assert!(
+                    Icons::has(name) && Icons::is_solid(name),
+                    "{k:?} {t}: {name}"
+                );
+            }
+        }
+        let mut f = act(ActivityKind::Follow);
+        assert_eq!(row_of(&f).icon, ("sheart", Hue::Lilac));
+        f.kind = ActivityKind::Redemption;
+        assert_eq!(row_of(&f).icon, ("ticket", Hue::Moss));
+        f.kind = ActivityKind::Other;
+        f.raw_type = "channel.poll.end".into();
+        assert_eq!(row_of(&f).icon, ("sbars", Hue::Blue));
+        f.raw_type = "channel.update".into();
+        assert_eq!(row_of(&f).icon, ("spencil", Hue::Blue));
+        // A type with no icon of its own still gets the neutral spark, never a blank square.
+        f.raw_type = "channel.goal.begin".into();
+        assert_eq!(row_of(&f).icon, ("spark", Hue::Neutral));
+        // A look-alike prefix is not the poll family.
+        f.raw_type = "channel.pollster".into();
+        assert_eq!(row_of(&f).icon.0, "spark");
     }
 }
