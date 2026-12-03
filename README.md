@@ -18,13 +18,14 @@ the desktop app in the Sylva family. It used to be called Sylva Desktop, before 
   not allowed ad breaks yet (a sign-in from before they were added), a note at the top of the
   window says so and **Reconnect** there turns them on.
 * **Song requests:** viewers ask for songs in chat with `!sr` and a song name, a Spotify link
-  or a YouTube link (searched on Spotify by its title). Songs play in your own Spotify app
-  through Spotify's official Web API, so Spotify Premium is needed and Spotify must be open.
-  Connect Spotify once on Sylva's Song requests page. Home shows what is playing, the queue
-  (collapsed, with its count) and a switch to take requests or not. Right click the song for
-  pause, play and skip, and a queued song for play next and remove. Songs play one after another on their own, and Sylva's Song
-  requests page shows and controls the same player. Nothing is sent to Spotify until you press
-  play, and if you put on something else in Spotify the player steps back until you press play.
+  or a YouTube link (searched on Spotify by its title). Sylva adds each one straight to your
+  own Spotify queue, so Spotify Premium is needed; connect Spotify once on Sylva's Song
+  requests page. Home shows what Spotify plays and who asked for it, the requests waiting
+  (collapsed, with its count) with who asked for each, and a switch to take requests or not.
+  Remove a request with the x at the end of its row: Spotify can't take a song back out of its
+  queue, so Sylva skips it when it comes up. Right click the song playing to skip it. Sylva
+  Control never plays or controls Spotify itself; Sylva does that, so requests keep working
+  with Control closed.
 * **Stream info:** change your Twitch title and category (with category search). The title
   takes emoji, typed or pasted, and shows them in color. The fields follow what is live on
   Twitch, refreshed every 30 seconds. Needs Twitch connected once.

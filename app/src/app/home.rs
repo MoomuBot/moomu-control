@@ -5,7 +5,6 @@ use super::feed::{one_line, put_line, row_h};
 use super::*;
 use crate::format;
 use eframe::egui::{Align2, CornerRadius, Popup, Sense, Stroke};
-use pine_core::sr::SongControl;
 use pine_core::twitch::Category;
 
 /// Room between sections.
@@ -17,6 +16,8 @@ const RECENT: usize = 4;
 /// The open queue shows this many rows, and keeps their room when it has fewer.
 const QUEUE_ROWS: usize = 5;
 const QUEUE_ROW_H: f32 = 37.0;
+/// The remove key at the end of each queue row: the row's height, square.
+const REMOVE_W: f32 = 36.0;
 
 /// What the ad bar shows.
 enum AdBar {
@@ -329,8 +330,9 @@ impl App {
         if sw.clicked() {
             if let Some(s) = self.sr.as_mut() {
                 s.view.settings.enabled = !on;
+                let settings = s.view.settings.clone();
                 let b = self.backend.clone();
-                self.run(b.sr_queue("enabled", None, None, Some(!on)));
+                self.run(b.sr_action("settings", None, Some(settings)));
             }
         }
         // Now playing: 56, kept whether or not a song plays.
@@ -338,39 +340,38 @@ impl App {
         let tx0 = x + 24.0 + 16.0;
         let text_w = w - 24.0 - 16.0;
         let sq = Rect::from_min_size(pos2(x, y + 2.0), vec2(24.0, 24.0));
+        // What Spotify plays now, request or not. Sylva reads Spotify, so this
+        // shows whatever the streamer has on, with who asked when it's a request.
         let current = self.sr.as_ref().and_then(|s| {
-            s.view
-                .current
-                .clone()
-                .map(|c| (c, s.playing, s.position_ms, s.duration_ms, s.status.clone()))
+            s.view.now.clone().map(|n| {
+                let by = s.view.asked_by().map(str::to_string);
+                (n, by, s.position_ms())
+            })
         });
         match &current {
-            Some((song, playing, pos, dur, status)) if on || *playing => {
-                if *playing {
+            Some((now, by, pos)) => {
+                if now.playing {
                     w::dot_square(&p, sq, pl.moss.bright, pl.moss.deep);
                 } else {
                     w::dot_square(&p, sq, pl.bar, pl.muted);
                 }
-                let (g, m) = one_line(&p, &[(&song.title, hd(16.0, 500), pl.ink)], text_w);
+                let (g, m) = one_line(&p, &[(&now.title, hd(16.0, 500), pl.ink)], text_w);
                 put_line(&p, &self.images, tx0, y, 28.0, g, &m);
-                let total = if *dur > 0 {
-                    *dur
+                let total = now.duration_ms;
+                let clock = if total > 0 {
+                    format!("{} / {}", format::song_clock(*pos), format::song_clock(total))
                 } else {
-                    song.duration_s as u64 * 1000
+                    format::song_clock(*pos)
                 };
-                let meta = match status.as_deref().filter(|s| !s.is_empty()) {
-                    Some(s) => s.to_string(),
-                    None if song.by.is_empty() => format!(
-                        "{} / {}",
-                        format::song_clock(*pos),
-                        format::song_clock(total)
-                    ),
-                    None => format!(
-                        "{} / {} · asked by {}",
-                        format::song_clock(*pos),
-                        format::song_clock(total),
-                        song.by
-                    ),
+                let who = match by {
+                    Some(by) => format!("asked by {by}"),
+                    None if now.playing => "from your Spotify".to_string(),
+                    None => "paused in Spotify".to_string(),
+                };
+                let meta = if by.is_some() && !now.playing {
+                    format!("{clock} · {who} · paused")
+                } else {
+                    format!("{clock} · {who}")
                 };
                 w::galley_in(
                     &p,
@@ -390,17 +391,17 @@ impl App {
                     frac,
                     pl.moss.text,
                 );
-                if *playing {
+                if now.playing {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(500));
                 }
             }
-            _ => {
+            None => {
                 w::dot_square(&p, sq, pl.bar, pl.muted);
                 let text = if self.sr.is_none() {
                     "Checking song requests…"
                 } else if on {
-                    "Viewers add songs with !sr"
+                    "Viewers add songs to your Spotify with !sr"
                 } else {
                     "Turn requests on to take !sr in chat"
                 };
@@ -413,37 +414,21 @@ impl App {
                 );
             }
         }
-        if let Some((_, playing, ..)) = &current {
-            let playing = *playing;
+        if let Some((now, ..)) = &current {
+            let request = now.request_id;
             let resp = ui.interact(block, Id::unique("now-playing"), Sense::click());
-            let mut control = None;
+            let mut skip = false;
             Popup::context_menu(&resp)
                 .frame(w::menu_frame())
                 .show(|ui| {
-                    if w::menu_item(
-                        ui,
-                        &self.icons,
-                        if playing { "Pause" } else { "Play" },
-                        Some(if playing { "pause" } else { "play" }),
-                        false,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        control = Some(if playing { "pause" } else { "play" });
-                        ui.close();
-                    }
                     if w::menu_item(ui, &self.icons, "Skip", Some("skip"), false, true).clicked() {
-                        control = Some("skip");
+                        skip = true;
                         ui.close();
                     }
                 });
-            let b = self.backend.clone();
-            match control {
-                Some("pause") => self.run(b.sr_control(SongControl::Pause)),
-                Some("play") => self.run(b.sr_control(SongControl::Play)),
-                Some(_) => self.run(b.sr_queue("next", None, None, None)),
-                None => {}
+            if skip {
+                let b = self.backend.clone();
+                self.run(b.sr_action("skip", request, None));
             }
         }
         y += 56.0 + 16.0;
@@ -451,7 +436,7 @@ impl App {
         let queue: Vec<pine_core::sr::Song> = self
             .sr
             .as_ref()
-            .map(|s| s.view.queue.clone())
+            .map(|s| s.view.requests.clone())
             .unwrap_or_default();
         let n = queue.len();
         let enabled = n > 0 || self.sr_open;
@@ -548,7 +533,7 @@ impl App {
             );
             return hold;
         }
-        let mut action: Option<(&'static str, u64)> = None;
+        let mut action: Option<u64> = None;
         let icons = &self.icons;
         let images = &self.images;
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -577,49 +562,58 @@ impl App {
                             36.0,
                             w::line(p, (i + 1).to_string(), mo(13.0, 400), pl.muted, 24.0),
                         );
-                        let d = format::song_clock(song.duration_s as u64 * 1000);
-                        let dw = w::tabular_width(p, &d, &mo(13.0, 400));
-                        w::tabular(
-                            p,
-                            body.right() - dw,
-                            body.top() + 8.0,
-                            20.0,
-                            &d,
-                            mo(13.0, 400),
-                            pl.muted,
+                        // Right to left: the remove key, then who asked.
+                        let key = Rect::from_min_size(
+                            pos2(body.right() - REMOVE_W, body.top()),
+                            vec2(REMOVE_W, 36.0),
                         );
-                        let (g, m) = one_line(
-                            p,
-                            &[(&song.title, tx(14.0, 400), pl.ink)],
-                            body.width() - 24.0 - 16.0 - dw,
-                        );
+                        let by_w = (body.width() * 0.3).min(160.0);
+                        let by = w::line(p, song.by.clone(), tx(14.0, 400), pl.ink2, by_w);
+                        let bw = by.size().x;
+                        w::galley_in(p, key.left() - 8.0 - bw, body.top() + 8.0, 20.0, by);
+                        let title_w = (key.left() - 8.0 - bw - 16.0 - (body.left() + 24.0)).max(0.0);
+                        let (g, m) =
+                            one_line(p, &[(&song.title, tx(14.0, 400), pl.ink)], title_w);
                         put_line(p, images, body.left() + 24.0, body.top() + 8.0, 20.0, g, &m);
                         let resp =
                             ui.interact(r, Id::unique(("queue-row", song.id)), Sense::click());
                         Popup::context_menu(&resp)
                             .frame(w::menu_frame())
                             .show(|ui| {
-                                if w::menu_item(ui, icons, "Play next", Some("play"), false, i > 0)
-                                    .clicked()
-                                {
-                                    action = Some(("move", song.id));
-                                    ui.close();
-                                }
                                 if w::menu_item(ui, icons, "Remove", Some("x"), true, true)
                                     .clicked()
                                 {
-                                    action = Some(("remove", song.id));
+                                    action = Some(song.id);
                                     ui.close();
                                 }
                             });
+                        let kr = ui
+                            .interact(key, Id::unique(("queue-remove", song.id)), Sense::click())
+                            .on_hover_text(format!("Remove, asked by {}", song.by));
+                        let p = ui.painter();
+                        let down = kr.is_pointer_button_down_on();
+                        if kr.hovered() || down {
+                            p.rect_filled(key.shrink(2.0), R_SM, if down { pl.barp } else { pl.barh });
+                        }
+                        icons.paint(
+                            p,
+                            "x",
+                            key.center(),
+                            16.0,
+                            if kr.hovered() { pl.ink } else { pl.muted },
+                        );
+                        w::focus_ring(ui, &kr, key.shrink(2.0), R_SM);
+                        w::hand(ui, &kr);
+                        if kr.clicked() {
+                            action = Some(song.id);
+                        }
                     }
                     ui.set_min_size(vec2(w, queue.len() as f32 * QUEUE_ROW_H));
                 });
         });
-        if let Some((what, id)) = action {
-            let to = (what == "move").then_some(0);
+        if let Some(id) = action {
             let b = self.backend.clone();
-            self.run(b.sr_queue(what, Some(id), to, None));
+            self.run(b.sr_action("remove", Some(id), None));
         }
         hold
     }

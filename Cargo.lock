@@ -2940,7 +2940,7 @@ checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "pine"
-version = "0.11.3"
+version = "0.12.0"
 dependencies = [
  "cargo-packager-updater",
  "chrono",
@@ -2963,7 +2963,7 @@ dependencies = [
 
 [[package]]
 name = "pine-core"
-version = "0.11.3"
+version = "0.12.0"
 dependencies = [
  "futures-util",
  "log",
@@ -3937,7 +3937,7 @@ dependencies = [
 
 [[package]]
 name = "sylva-look"
-version = "0.11.3"
+version = "0.12.0"
 dependencies = [
  "eframe",
  "emojis",
