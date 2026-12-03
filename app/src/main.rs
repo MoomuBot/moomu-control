@@ -10,6 +10,7 @@ mod app;
 mod backend;
 mod drag;
 mod format;
+mod logfile;
 mod secrets;
 mod updater;
 
@@ -42,6 +43,7 @@ fn reduced_motion() -> bool {
 }
 
 fn main() -> eframe::Result<()> {
+    logfile::init();
     updater::clean_up_old_build();
     sylva_look::theme::set_reduced_motion(reduced_motion());
     let rt = tokio::runtime::Builder::new_multi_thread()

@@ -81,8 +81,23 @@ layout. Toasts float over the top of the window, below the title bar, and never 
   * The token is checked with `/oauth2/validate` at start, then hourly or five minutes before it
     expires, which refreshes it early, learns which permissions Twitch granted and follows a
     renamed channel. If Twitch cannot be reached, checks retry with backoff up to 15 minutes.
+    The wait is kept by the wall clock, so a computer that slept refreshes as soon as it wakes.
+  * Access tokens last about 4 hours. The saved tokens keep when the access token runs out
+    (`expires_at`), so a restart refreshes before using a token that has expired.
   * An expired token refreshes on a 401, once for all requests that failed together, because
-    Twitch's refresh tokens work only once. New tokens are saved back to the credential store.
+    Twitch's refresh tokens for Public clients work only once. New tokens are saved back to the
+    credential store.
+  * Before refreshing, the client reads the saved tokens: when another copy of Sylva Control
+    (an installed copy and a git checkout, or two windows) already refreshed, it takes that
+    copy's newer tokens instead of spending the used refresh token. If Twitch refuses the
+    refresh, it looks at the saved tokens a few more times over two seconds before giving up.
+  * A refresh token for a Public client lasts 30 days and is replaced at every refresh, so a
+    copy that runs at least once a month stays signed in. It ends when the streamer removes the
+    app under Twitch's Connections or changes their password.
+  * A Client ID whose type is Confidential cannot refresh without a secret. When Twitch says
+    so, Settings asks for a new, Public Client ID instead of reconnecting with the same one.
+  * Sign-in events (refreshes, refusals with Twitch's reason) go to `sylva-control.log` in the
+    app's settings folder. Tokens are never logged.
   * A 401 for a missing permission ("Missing scope") does not refresh. That feature turns off and
     one note at the top of the window offers **Reconnect Twitch**.
   * When Twitch refuses the refresh token (the app was removed under Twitch's Connections, the
