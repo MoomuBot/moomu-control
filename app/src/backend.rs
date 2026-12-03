@@ -75,6 +75,9 @@ pub struct TwitchAuth {
     /// The Client ID it was made with, so reconnecting does not ask for it again.
     pub client_id: String,
     pub health: Health,
+    /// Twitch ended the sign-in because the Client ID's type is not Public, so reconnecting
+    /// needs a new Client ID.
+    pub needs_public_client: bool,
 }
 
 impl TwitchAuth {
@@ -194,7 +197,12 @@ impl Backend {
         let twitch = match self.twitch_client().await {
             Some(c) => {
                 let t = c.tokens().await;
-                Some(TwitchAuth { login: t.login, client_id: t.client_id, health: c.health() })
+                Some(TwitchAuth {
+                    login: t.login,
+                    client_id: t.client_id,
+                    health: c.health(),
+                    needs_public_client: c.needs_public_client(),
+                })
             }
             None => None,
         };
@@ -229,11 +237,26 @@ impl Backend {
                     return;
                 }
                 if let Err(e) = secrets::save_twitch(t) {
-                    log::warn!("{e}");
+                    log::warn!("Twitch: {e}");
                 }
             })),
         )
         .map_err(|e| e.to_string())?;
+        // Refresh tokens work once: read what is saved now before refreshing, in case another
+        // copy of Sylva Control used the saved one first.
+        let current = watch.clone();
+        client.on_load(move || {
+            if current.is_cancelled() {
+                return None;
+            }
+            match secrets::load_twitch() {
+                Ok(t) => t,
+                Err(e) => {
+                    log::warn!("Twitch: {e}");
+                    None
+                }
+            }
+        });
         let me = Arc::downgrade(self);
         let current = watch.clone();
         client.on_change(move || {
@@ -706,7 +729,21 @@ async fn watch_twitch(client: Arc<TwitchClient>, stop: CancellationToken) {
         };
         tokio::select! {
             _ = stop.cancelled() => return,
-            _ = tokio::time::sleep(wait) => {}
+            _ = sleep_wall(wait) => {}
         }
+    }
+}
+
+/// Sleeps for `d` by the wall clock, waking at least every 5 minutes to look at it. A timer
+/// alone can run late by however long the computer slept, and the token runs out meanwhile.
+async fn sleep_wall(d: std::time::Duration) {
+    const STEP: u64 = 5 * 60;
+    let due = twitch::unix_now().saturating_add(d.as_secs().min(i64::MAX as u64) as i64);
+    loop {
+        let left = due - twitch::unix_now();
+        if left <= 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs((left as u64).min(STEP))).await;
     }
 }
