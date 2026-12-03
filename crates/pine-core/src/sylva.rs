@@ -205,7 +205,7 @@ impl SylvaClient {
         Ok(())
     }
 
-    /// The song request queue now.
+    /// Song requests now: what Spotify plays and the requests waiting.
     pub async fn songs(&self, key: &str) -> Result<crate::sr::SongsView> {
         let resp = self
             .http
@@ -216,8 +216,8 @@ impl SylvaClient {
         Ok(check(resp).await?.json().await?)
     }
 
-    /// Change the song queue: `next`, `clear`, `settings`, `control`,
-    /// `{id}/remove` or `{id}/move`. Returns the queue after it.
+    /// Change song requests: `skip`, `clear`, `settings` or `{id}/remove`.
+    /// Returns the view after it.
     pub async fn songs_action(&self, key: &str, action: &str, body: Value) -> Result<crate::sr::SongsView> {
         let action: String = action.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '/').collect();
         let resp = self
@@ -228,37 +228,6 @@ impl SylvaClient {
             .send()
             .await?;
         Ok(check(resp).await?.json().await?)
-    }
-
-    /// A Spotify access token for the streamer's own Spotify, from the sign in
-    /// they made on the Song requests page. `fresh` asks Sylva for a new one.
-    /// Returns the token and when it expires (ms since 1970).
-    pub async fn spotify_token(&self, key: &str, fresh: bool) -> Result<(String, i64)> {
-        let q = if fresh { "?fresh=1" } else { "" };
-        let resp = self
-            .http
-            .get(format!("{}/v1/channels/{}/songs/spotify/token{q}", self.base, enc(key)))
-            .bearer_auth(&self.token)
-            .send()
-            .await?;
-        let v: Value = check(resp).await?.json().await?;
-        match v["accessToken"].as_str() {
-            Some(t) => Ok((t.to_string(), v["expiresAt"].as_i64().unwrap_or(0))),
-            None => Err(crate::error::Error::Other("Sylva sent no Spotify token".into())),
-        }
-    }
-
-    /// Tell Sylva what the player is doing.
-    pub async fn report_playback(&self, key: &str, p: &crate::sr::Playback) -> Result<()> {
-        let resp = self
-            .http
-            .post(format!("{}/v1/channels/{}/songs/player", self.base, enc(key)))
-            .bearer_auth(&self.token)
-            .json(p)
-            .send()
-            .await?;
-        check(resp).await?;
-        Ok(())
     }
 
     /// Play an old event's alert next.
@@ -350,10 +319,8 @@ pub enum LiveEvent {
     Activity(Box<Activity>),
     /// How many tips wait for approval changed.
     Tips(u32),
-    /// The song request queue changed.
+    /// The song requests, or what Spotify plays, changed.
     Songs(Box<crate::sr::SongsView>),
-    /// A play, pause, seek or volume press from the dashboard.
-    SongControl(crate::sr::SongControl),
 }
 
 /// Live activity until `cancel` fires. Reconnects on its own and asks for
@@ -458,11 +425,6 @@ async fn session(
                     Some("songs") => {
                         if let Ok(v) = serde_json::from_value(frame) {
                             let _ = tx.send(LiveEvent::Songs(Box::new(v))).await;
-                        }
-                    }
-                    Some("songControl") => {
-                        if let Ok(c) = serde_json::from_value(frame["control"].clone()) {
-                            let _ = tx.send(LiveEvent::SongControl(c)).await;
                         }
                     }
                     Some("event") => {

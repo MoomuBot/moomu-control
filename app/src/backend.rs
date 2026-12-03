@@ -5,7 +5,7 @@
 
 use crate::secrets;
 use pine_core::public::{PublicViewers, SiteViewers};
-use pine_core::sr::{self, Input, PlayerHandle, PlayerState, SongControl};
+use pine_core::sr::{SongSettings, SongsView};
 use pine_core::sylva::{self, AlertState, LiveEvent, LiveStatus, SylvaChannel, SylvaClient};
 use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens};
 use pine_core::{Activity, Error};
@@ -141,7 +141,8 @@ pub enum Ev {
     SylvaSignIn(Result<Option<String>, String>),
     TwitchCode(DeviceCode),
     TwitchSignIn(Result<String, String>),
-    Sr(Option<PlayerState>),
+    /// Song requests: what Spotify plays and the requests waiting. `None` when signed out.
+    Sr(Option<SongsView>),
     SylvaUnauthorized,
     /// A button's work finished: its key, and the error if any.
     Done { key: String, result: Result<(), String>, ok_text: Option<String> },
@@ -162,7 +163,6 @@ struct SylvaSession {
     client: SylvaClient,
     channel: SylvaChannel,
     live: CancellationToken,
-    player: PlayerHandle,
 }
 
 pub struct Backend {
@@ -283,48 +283,40 @@ impl Backend {
         }
     }
 
-    /// Check a Sylva token, find the channel and start the live feed and the song player.
+    /// Check a Sylva token, find the channel and start the live feed.
     async fn open_sylva(self: &Arc<Self>, client: SylvaClient) -> Result<(), Error> {
         let channel = client.channel().await?;
         let (_, head) = client.history(&channel.key, 1).await?;
         let cancel = CancellationToken::new();
-        let (player, run) = sr::player(client.clone(), channel.key.clone(), cancel.clone());
-        tokio::spawn(run);
-        {
-            let notify = self.notify.clone();
-            let mut watch = player.watch();
-            let c = cancel.clone();
-            notify(Ev::Sr(Some(watch.borrow().clone())));
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = c.cancelled() => return,
-                        r = watch.changed() => if r.is_err() { return },
-                    }
-                    let s = watch.borrow_and_update().clone();
-                    notify(Ev::Sr(Some(s)));
-                }
-            });
-        }
         let (tx, mut rx) = mpsc::channel::<LiveEvent>(256);
         tokio::spawn(sylva::run_live(client.clone(), channel.key.clone(), head, tx, cancel.clone()));
         {
             let notify = self.notify.clone();
-            let to_player = player.clone();
+            let (client, key) = (client.clone(), channel.key.clone());
             tokio::spawn(async move {
                 while let Some(ev) = rx.recv().await {
                     match ev {
                         LiveEvent::Activity(a) => notify(Ev::Live(a)),
                         LiveEvent::Status(LiveStatus::Unauthorized) => notify(Ev::SylvaUnauthorized),
+                        // Frames only come on changes, so read song requests
+                        // whenever the feed (re)connects.
+                        LiveEvent::Status(LiveStatus::Live) => {
+                            let (client, key, notify) = (client.clone(), key.clone(), notify.clone());
+                            tokio::spawn(async move {
+                                match client.songs(&key).await {
+                                    Ok(v) => notify(Ev::Sr(Some(v))),
+                                    Err(e) => log::warn!("could not read song requests: {e}"),
+                                }
+                            });
+                        }
                         LiveEvent::Status(_) => {}
                         LiveEvent::Tips(_) => notify(Ev::TipsChanged),
-                        LiveEvent::Songs(v) => to_player.send(Input::Songs(v)),
-                        LiveEvent::SongControl(c) => to_player.send(Input::Control(c)),
+                        LiveEvent::Songs(v) => notify(Ev::Sr(Some(*v))),
                     }
                 }
             });
         }
-        let old = self.sylva.write().await.replace(SylvaSession { client, channel, live: cancel, player });
+        let old = self.sylva.write().await.replace(SylvaSession { client, channel, live: cancel });
         if let Some(old) = old {
             old.live.cancel();
         }
@@ -678,46 +670,32 @@ impl Backend {
         self.send_auth(notice).await;
     }
 
-    async fn player(&self) -> Option<PlayerHandle> {
-        self.sylva.read().await.as_ref().map(|s| s.player.clone())
-    }
-
-    /// Play, pause, seek (ms) or volume (0 to 100) on the song player.
-    pub async fn sr_control(self: Arc<Self>, c: SongControl) {
-        if let Some(p) = self.player().await {
-            p.send(Input::Control(c));
-        }
-    }
-
-    /// Change the queue on Sylva: `next`, `clear`, `remove` or `move` a song, or turn requests on or off.
-    pub async fn sr_queue(self: Arc<Self>, action: &'static str, id: Option<u64>, to: Option<u64>, enabled: Option<bool>) {
+    /// Act on song requests through Sylva: `skip` what Spotify plays (`id` is the request
+    /// shown playing, so a second click skips nothing more), `remove` a request, `clear` them
+    /// all, or save `settings` (turning requests on or off).
+    pub async fn sr_action(self: Arc<Self>, action: &'static str, id: Option<u64>, settings: Option<SongSettings>) {
         let r = async {
-            let (client, key, player) = {
-                let guard = self.sylva.read().await;
-                let s = guard.as_ref().ok_or("Sign in to Sylva first.")?;
-                (s.client.clone(), s.channel.key.clone(), s.player.clone())
-            };
-            let st = player.state();
+            let (client, key) = self.with_sylva().await?;
             let (path, body) = match action {
-                "next" => ("next".to_string(), serde_json::json!({ "from": st.view.current.as_ref().map(|s| s.id) })),
+                "skip" => ("skip".to_string(), serde_json::json!({ "id": id })),
                 "clear" => ("clear".to_string(), Value::Null),
                 "remove" => (format!("{}/remove", id.ok_or("which song?")?), Value::Null),
-                "move" => (format!("{}/move", id.ok_or("which song?")?), serde_json::json!({ "to": to.unwrap_or(0) })),
-                "enabled" => {
-                    let mut settings = serde_json::to_value(&st.view.settings).map_err(|e| e.to_string())?;
-                    settings["enabled"] = Value::Bool(enabled.unwrap_or(false));
-                    ("settings".to_string(), settings)
+                "settings" => {
+                    let s = settings.as_ref().ok_or("no settings")?;
+                    ("settings".to_string(), serde_json::to_value(s).map_err(|e| e.to_string())?)
                 }
                 other => return Err(format!("unknown action: {other}")),
             };
             let v = client.songs_action(&key, &path, body).await.map_err(sylva_err)?;
-            player.send(Input::Songs(Box::new(v)));
+            self.send(Ev::Sr(Some(v)));
             Ok(())
         }
         .await;
-        let ok_text = match (action, enabled) {
-            ("enabled", Some(true)) => Some("Song requests on".to_string()),
-            ("enabled", _) => Some("Song requests off".to_string()),
+        let ok_text = match (action, settings.map(|s| s.enabled)) {
+            ("settings", Some(true)) => Some("Song requests on".to_string()),
+            ("settings", _) => Some("Song requests off".to_string()),
+            ("skip", _) => Some("Skipped".to_string()),
+            ("remove", _) => Some("Removed. It's skipped when it comes up".to_string()),
             _ => None,
         };
         self.send(Ev::Done { key: format!("sr:{action}"), result: r, ok_text });

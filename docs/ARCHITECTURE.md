@@ -30,7 +30,9 @@ SylvaBot/sylva-control (it was haruxee/pine, then haruxee/cortex).
 crates/pine-core/       Pure Rust library, no GUI code, unit tested
   src/activity.rs           The Activity model the window shows
   src/sylva.rs              Sylva: device code sign-in, history, alert controls,
-                            overlay reload, replay, and the live socket
+                            overlay reload, replay, song requests, and the live socket
+  src/sr/mod.rs             Song requests as Sylva sends them, and the position between
+                            frames
   src/twitch.rs             Twitch device code sign-in and Helix lists
   src/public.rs             Viewer count without a Twitch sign-in (DecAPI)
 crates/sylva-look/      Sylva's look for egui: theme, icons, widgets, title bar
@@ -67,6 +69,8 @@ layout. Toasts float over the top of the window, below the title bar, and never 
 | Followers and subs totals | Twitch Helix | `total` of `GET /channels/followers` and `GET /subscriptions` |
 | Viewers, live state | Twitch Helix | `GET /streams` (`viewer_count`), or DecAPI without Twitch |
 | Chatters, subscriber and follower lists | Twitch Helix | as before |
+| Song requests (what Spotify plays, requests waiting) | Sylva | `GET /v1/channels/{key}/songs` when the live socket connects, then its `songs` frames |
+| Skip, remove a request, requests on or off | Sylva | `POST /v1/channels/{key}/songs/{skip,{id}/remove,settings}` |
 
 ## Authentication
 

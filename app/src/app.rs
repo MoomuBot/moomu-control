@@ -16,7 +16,7 @@ use crate::backend::{AuthState, Backend, Ev, TwitchAuth, UpdateInfo, ViewerSourc
 use crate::format::{self, num};
 use crate::updater;
 use eframe::egui::{self, pos2, vec2, Id, Rect, UiBuilder, ViewportCommand};
-use pine_core::sr::PlayerState;
+use pine_core::sr::Songs;
 use pine_core::twitch::{AdSchedule, Category, ChannelInfo, DeviceCode, Health};
 use pine_core::Activity;
 use serde_json::Value;
@@ -215,7 +215,7 @@ pub struct App {
     ads: Option<AdSchedule>,
     ad_lengths: Vec<(i64, u64)>,
 
-    sr: Option<PlayerState>,
+    sr: Option<Songs>,
     sr_open: bool,
 
     settings_open: bool,
@@ -725,7 +725,7 @@ impl App {
                         Err(e) => self.error(ctx, format!("Twitch sign-in failed: {e}")),
                     }
                 }
-                Ev::Sr(s) => self.sr = s,
+                Ev::Sr(s) => self.sr = s.map(Songs::new),
                 Ev::SylvaUnauthorized => {
                     if !self.sylva_lost {
                         self.sylva_lost = true;
