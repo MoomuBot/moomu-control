@@ -80,7 +80,18 @@ jobs:
           cp "target/${{ matrix.target }}/release/pine$ext" "target/release/$name$ext"
       - name: Package
         shell: bash
-        run: cargo packager -p pine --release --formats ${{ matrix.formats }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # cargo-packager saves the AppRun it puts in the AppImage with mode 764, and
+            # appimagetool (since its November 2026 builds) refuses an AppRun that other users
+            # cannot run. The first pass downloads the tools; then AppRun gets 755 and the
+            # second pass, which reuses the downloaded copy, builds the AppImage.
+            cargo packager -p pine --release --formats appimage || true
+            chmod 755 "$HOME"/.cache/.cargo-packager/AppImage/AppRun-*
+            # cp keeps an existing file's mode, so start the AppDir over.
+            rm -rf dist/.cargo-packager/appimage
+          fi
+          cargo packager -p pine --release --formats ${{ matrix.formats }}
       - name: Name, archive and sign the files
         shell: bash
         run: |
