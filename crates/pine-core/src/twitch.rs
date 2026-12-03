@@ -29,6 +29,10 @@ pub struct TwitchTokens {
     pub refresh_token: Option<String>,
     pub user_id: String,
     pub login: String,
+    /// When the access token runs out, as Unix seconds, when Twitch said. Kept with the
+    /// tokens so a restart, or waking from sleep, refreshes on time without waiting for a 401.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +49,20 @@ struct TokenResponse {
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+}
+
+/// Unix seconds now, by the wall clock. The wall clock keeps counting while the computer
+/// sleeps, which timers do not always do.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn expires_at(expires_in: Option<u64>) -> Option<i64> {
+    expires_in.filter(|&s| s > 0).map(|s| unix_now().saturating_add(s.min(i64::MAX as u64) as i64))
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,6 +196,7 @@ pub async fn finish_device_flow(
             refresh_token: tok.refresh_token,
             user_id,
             login,
+            expires_at: expires_at(tok.expires_in),
         });
     }
 }
@@ -220,6 +239,13 @@ fn missing_scope(body: &str) -> Option<Vec<String>> {
     Some(named.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
 }
 
+/// True when a refused refresh says the Client ID is not a Public client: confidential
+/// clients must send a client secret to refresh, and a desktop app cannot keep one.
+fn client_type_problem(body: &str) -> bool {
+    let b = body.to_ascii_lowercase();
+    b.contains("client secret") || b.contains("client_secret") || b.contains("invalid client")
+}
+
 /// True when Twitch refused a request because the sign-in lacks a permission. A new token
 /// from the same sign-in would not help; only connecting again (and approving) does.
 pub fn is_missing_scope(e: &Error) -> bool {
@@ -251,17 +277,29 @@ const REFRESH_BEFORE_S: u64 = 5 * 60;
 /// Twitch asks apps to validate their tokens at start and every hour.
 const CHECK_EVERY_S: u64 = 60 * 60;
 
-type RefreshHook = Box<dyn Fn(&TwitchTokens) + Send + Sync>;
+/// How long to look for tokens another copy of the app is still saving, after Twitch
+/// refused a refresh token that copy had just used.
+const RACE_WAIT: Duration = Duration::from_millis(500);
+const RACE_TRIES: u32 = 4;
 
-/// Helix client. It refreshes the token once on a 401, with one refresh at a time however
-/// many requests failed together, and saves new tokens through `on_save`. It tracks the
-/// sign-in's [`Health`] and calls `on_change` whenever that (or the login) changes.
+type RefreshHook = Box<dyn Fn(&TwitchTokens) + Send + Sync>;
+type LoadHook = Box<dyn Fn() -> Option<TwitchTokens> + Send + Sync>;
+
+/// Helix client. It refreshes the token before it runs out and once on a 401, with one
+/// refresh at a time however many requests failed together, and saves new tokens through
+/// `on_save`. Twitch refresh tokens for public clients work once, so before refreshing, and
+/// again if Twitch refuses, it reads the saved tokens through `on_load`: another copy of the
+/// app may have refreshed first. It tracks the sign-in's [`Health`] and calls `on_change`
+/// whenever that (or the login) changes.
 pub struct TwitchClient {
     http: reqwest::Client,
     tokens: Mutex<TwitchTokens>,
     on_save: Option<RefreshHook>,
+    on_load: std::sync::OnceLock<LoadHook>,
     on_change: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     lost: AtomicBool,
+    /// Twitch refused a refresh because the Client ID is not a Public client.
+    needs_public: AtomicBool,
     /// Scopes Twitch has said this sign-in does not have.
     missing: std::sync::Mutex<BTreeSet<String>>,
     id_base: String,
@@ -283,8 +321,10 @@ impl TwitchClient {
             http: http_client()?,
             tokens: Mutex::new(tokens),
             on_save,
+            on_load: std::sync::OnceLock::new(),
             on_change: std::sync::OnceLock::new(),
             lost: AtomicBool::new(false),
+            needs_public: AtomicBool::new(false),
             missing: std::sync::Mutex::new(BTreeSet::new()),
             id_base: id_base.trim_end_matches('/').to_string(),
             api_base: api_base.trim_end_matches('/').to_string(),
@@ -293,6 +333,18 @@ impl TwitchClient {
 
     pub async fn tokens(&self) -> TwitchTokens {
         self.tokens.lock().await.clone()
+    }
+
+    /// How to read the tokens as saved now, which another copy of the app may have
+    /// replaced. Set once.
+    pub fn on_load(&self, f: impl Fn() -> Option<TwitchTokens> + Send + Sync + 'static) {
+        let _ = self.on_load.set(Box::new(f));
+    }
+
+    /// True when Twitch ended the sign-in because its Client ID is not a Public client:
+    /// reconnecting with the same Client ID would end the same way.
+    pub fn needs_public_client(&self) -> bool {
+        self.needs_public.load(Ordering::SeqCst)
     }
 
     /// Runs `f` each time [`Self::health`] or the login changes. Set once.
@@ -346,7 +398,9 @@ impl TwitchClient {
         let changed = {
             let mut m = self.missing.lock().unwrap_or_else(|e| e.into_inner());
             let mut changed = false;
-            for s in scopes {
+            // Only scopes Sylva Control asks for: words parsed from an unexpected message
+            // must not change the sign-in's health (and bring the reconnect note back).
+            for s in scopes.into_iter().filter(|s| self::scopes().any(|k| k == s)) {
                 changed |= m.insert(s);
             }
             changed
@@ -356,13 +410,38 @@ impl TwitchClient {
         }
     }
 
-    /// Refresh because `failed` was rejected. Marks the sign-in lost if Twitch refuses.
+    /// Refresh because `failed` was rejected or is about to run out. Marks the sign-in lost
+    /// only when Twitch refuses the refresh token and no copy of the app saved a newer one.
     async fn refresh_after(&self, failed: &str) -> Result<()> {
         let r = self.refresh_inner(failed).await;
-        if matches!(r, Err(Error::Unauthorized { .. })) {
+        if let Err(Error::Unauthorized { status, body }) = &r {
+            if client_type_problem(body) {
+                self.needs_public.store(true, Ordering::SeqCst);
+            }
+            log::warn!("Twitch refused the refresh ({status}): {}", body.chars().take(200).collect::<String>());
             self.mark_lost();
         }
         r
+    }
+
+    /// Saved tokens for the same account that differ from `t`: another copy of the app
+    /// refreshed, and Twitch only honours the newest refresh token. With `only_later`, they
+    /// must also run out later than `t`, so tokens left behind by a save that failed are
+    /// never taken over good ones. Without it (once Twitch has refused `t`) anything
+    /// different is worth a try.
+    fn newer_saved(&self, t: &TwitchTokens, only_later: bool) -> Option<TwitchTokens> {
+        let saved = self.on_load.get()?()?;
+        let later = match (saved.expires_at, t.expires_at) {
+            (Some(s), Some(ours)) => s > ours,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        (saved.client_id == t.client_id
+            && saved.user_id == t.user_id
+            && saved.refresh_token.is_some()
+            && saved.refresh_token != t.refresh_token
+            && (later || !only_later))
+            .then_some(saved)
     }
 
     async fn refresh_inner(&self, failed: &str) -> Result<()> {
@@ -373,6 +452,11 @@ impl TwitchClient {
         if t.access_token != failed {
             // Another request refreshed while this one waited for the lock. Twitch refresh
             // tokens for public clients work once, so use the new token instead of refreshing again.
+            return Ok(());
+        }
+        if let Some(saved) = self.newer_saved(&t, true) {
+            log::info!("Twitch: using the tokens another copy of Sylva Control saved");
+            *t = saved;
             return Ok(());
         }
         let Some(rt) = t.refresh_token.clone() else {
@@ -390,7 +474,19 @@ impl TwitchClient {
             .await?;
         let status = resp.status().as_u16();
         if status == 400 || status == 401 {
-            let body = resp.text().await.unwrap_or_default();
+            let body: String = resp.text().await.unwrap_or_default().chars().take(500).collect();
+            // A copy that refreshed with the same token at the same moment saves its new
+            // tokens a moment after Twitch answers it, so look a few times before giving up.
+            if self.on_load.get().is_some() {
+                for _ in 0..RACE_TRIES {
+                    if let Some(saved) = self.newer_saved(&t, false) {
+                        log::info!("Twitch: another copy of Sylva Control refreshed first; using its tokens");
+                        *t = saved;
+                        return Ok(());
+                    }
+                    tokio::time::sleep(RACE_WAIT).await;
+                }
+            }
             return Err(Error::Unauthorized { status, body });
         }
         let tok: TokenResponse = check(resp).await?.json().await?;
@@ -398,10 +494,21 @@ impl TwitchClient {
         if tok.refresh_token.is_some() {
             t.refresh_token = tok.refresh_token;
         }
+        t.expires_at = expires_at(tok.expires_in);
+        log::info!(
+            "Twitch: refreshed the sign-in{}",
+            tok.expires_in.map_or(String::new(), |s| format!(", good for {} minutes", s / 60))
+        );
         if let Some(hook) = &self.on_save {
             hook(&t);
         }
         Ok(())
+    }
+
+    /// The access token runs out within [`REFRESH_BEFORE_S`], by the saved expiry.
+    async fn expiring(&self) -> bool {
+        let t = self.tokens.lock().await;
+        t.refresh_token.is_some() && t.expires_at.is_some_and(|at| at - unix_now() <= REFRESH_BEFORE_S as i64)
     }
 
     /// Asks Twitch whether the sign-in still works, as Twitch asks apps to do at start and
@@ -410,6 +517,12 @@ impl TwitchClient {
     pub async fn check(&self) -> Result<Duration> {
         if self.is_lost() {
             return Err(lost_error());
+        }
+        if self.expiring().await {
+            // Known to be running out (after a restart or a long sleep): refresh first
+            // instead of asking Twitch about a token that is about to stop working.
+            let token = self.tokens().await.access_token;
+            self.refresh_after(&token).await?;
         }
         let token = self.tokens().await.access_token;
         let mut v = match validate_token(&self.http, &self.id_base, &token).await {
@@ -429,21 +542,28 @@ impl TwitchClient {
         if let Some(granted) = &v.scopes {
             self.set_missing(scopes().filter(|s| !granted.iter().any(|g| g == s)).map(str::to_string).collect());
         }
-        if let (Some(id), Some(login)) = (v.user_id, v.login) {
-            let renamed = {
-                let mut t = self.tokens.lock().await;
-                let renamed = t.user_id == id && t.login != login;
-                if renamed {
-                    t.login = login;
-                    if let Some(hook) = &self.on_save {
-                        hook(&t);
-                    }
-                }
-                renamed
-            };
-            if renamed {
-                self.changed();
+        let renamed = {
+            let mut t = self.tokens.lock().await;
+            let learned = t.expires_at.is_none() && v.expires_in.is_some_and(|s| s > 0);
+            if let Some(at) = expires_at(v.expires_in) {
+                t.expires_at = Some(at);
             }
+            let renamed = match (&v.user_id, &v.login) {
+                (Some(id), Some(login)) if t.user_id == *id && t.login != *login => {
+                    t.login = login.clone();
+                    true
+                }
+                _ => false,
+            };
+            if renamed || learned {
+                if let Some(hook) = &self.on_save {
+                    hook(&t);
+                }
+            }
+            renamed
+        };
+        if renamed {
+            self.changed();
         }
         let left = v.expires_in.filter(|&s| s > 0).map_or(CHECK_EVERY_S, |s| s.saturating_sub(REFRESH_BEFORE_S));
         Ok(Duration::from_secs(left.clamp(60, CHECK_EVERY_S)))
@@ -779,6 +899,7 @@ mod tests {
             refresh_token: Some("r1".into()),
             user_id: "42".into(),
             login: "streamer".into(),
+            expires_at: None,
         }
     }
 
@@ -1108,7 +1229,10 @@ mod tests {
             refresh_token: Some("rt".into()),
             user_id: "42".into(),
             login: "streamer".into(),
+            expires_at: t.expires_at,
         });
+        let at = t.expires_at.expect("the token response's expires_in is kept");
+        assert!((at - unix_now() - 14400).abs() <= 5);
     }
 
     #[tokio::test]
@@ -1150,5 +1274,170 @@ mod tests {
         assert_eq!(parse_duration("45s"), 45);
         assert_eq!(parse_duration("1h"), 3600);
         assert_eq!(parse_duration("??"), 0);
+    }
+
+    /// A mock Twitch where only `good` works: Helix answers 401 to any other token, and the
+    /// token endpoint refuses `r1` the way it refuses a refresh token that was already used.
+    async fn used_token_twitch(good: &'static str, refreshes: Arc<AtomicUsize>) -> String {
+        mock(move |head, body| {
+            let first = head.lines().next().unwrap();
+            if first.starts_with("POST /oauth2/token") {
+                refreshes.fetch_add(1, Ordering::SeqCst);
+                assert!(body.contains("refresh_token=r1"), "only the used token is ever sent");
+                return (400, r#"{"status":400,"message":"Invalid refresh token"}"#.into());
+            }
+            if first.starts_with("GET /helix/streams") {
+                if head.contains(&format!("Bearer {good}")) {
+                    return (200, r#"{"data":[{"viewer_count":5}]}"#.into());
+                }
+                return (401, r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#.into());
+            }
+            (404, "{}".into())
+        })
+        .await
+    }
+
+    fn saved_by_another_copy() -> TwitchTokens {
+        TwitchTokens {
+            access_token: "fresh".into(),
+            refresh_token: Some("r2".into()),
+            expires_at: Some(unix_now() + 14400),
+            ..tokens()
+        }
+    }
+
+    #[tokio::test]
+    async fn older_saved_tokens_never_replace_good_ones() {
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let r2 = refreshes.clone();
+        let base = mock(move |head, body| {
+            let first = head.lines().next().unwrap();
+            if first.starts_with("POST /oauth2/token") {
+                r2.fetch_add(1, Ordering::SeqCst);
+                assert!(body.contains("refresh_token=r1"));
+                return (200, r#"{"access_token":"new","refresh_token":"r3","expires_in":14400}"#.into());
+            }
+            if first.starts_with("GET /helix/streams") {
+                if head.contains("Bearer new") {
+                    return (200, r#"{"data":[]}"#.into());
+                }
+                return (401, r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#.into());
+            }
+            (404, "{}".into())
+        })
+        .await;
+        let ours = TwitchTokens { expires_at: Some(unix_now() + 60), ..tokens() };
+        let c = TwitchClient::with_bases(ours, None, &base, &format!("{base}/helix")).unwrap();
+        // What a failed save left behind: an earlier, already used refresh token.
+        c.on_load(|| Some(TwitchTokens { refresh_token: Some("r0".into()), expires_at: Some(unix_now() - 9000), ..tokens() }));
+        assert_eq!(c.viewer_count().await.unwrap(), None);
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        assert_eq!(c.tokens().await.refresh_token.as_deref(), Some("r3"));
+    }
+
+    #[tokio::test]
+    async fn uses_tokens_another_copy_already_refreshed_and_saved() {
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let base = used_token_twitch("fresh", refreshes.clone()).await;
+        let c = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
+        c.on_load(|| Some(saved_by_another_copy()));
+        assert_eq!(c.viewer_count().await.unwrap(), Some(5));
+        assert_eq!(refreshes.load(Ordering::SeqCst), 0, "no refresh with the used token");
+        assert_eq!(c.health(), Health::Ok);
+        assert_eq!(c.tokens().await.refresh_token.as_deref(), Some("r2"));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_while_another_copy_saves_does_not_end_the_sign_in() {
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let base = used_token_twitch("fresh", refreshes.clone()).await;
+        let c = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
+        // The other copy's new tokens only show up after Twitch has refused ours.
+        let seen = refreshes.clone();
+        c.on_load(move || (seen.load(Ordering::SeqCst) > 0).then(saved_by_another_copy));
+        assert_eq!(c.viewer_count().await.unwrap(), Some(5));
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        assert_eq!(c.health(), Health::Ok);
+    }
+
+    #[tokio::test]
+    async fn a_saved_sign_in_for_someone_else_is_not_taken() {
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let base = used_token_twitch("fresh", refreshes.clone()).await;
+        let c = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
+        c.on_load(|| Some(TwitchTokens { user_id: "7".into(), ..saved_by_another_copy() }));
+        assert!(c.viewer_count().await.unwrap_err().is_unauthorized());
+        assert_eq!(c.health(), Health::Lost);
+        assert!(!c.needs_public_client());
+    }
+
+    #[tokio::test]
+    async fn check_refreshes_first_when_the_saved_expiry_has_passed() {
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let r2 = refreshes.clone();
+        let base = mock(move |head, _| {
+            let first = head.lines().next().unwrap();
+            if first.starts_with("POST /oauth2/token") {
+                r2.fetch_add(1, Ordering::SeqCst);
+                return (200, r#"{"access_token":"new","refresh_token":"r2","expires_in":14400}"#.into());
+            }
+            if first.starts_with("GET /oauth2/validate") {
+                assert!(head.contains("OAuth new"), "the expired token is never validated");
+                return (200, r#"{"client_id":"cid","login":"streamer","user_id":"42","expires_in":14390}"#.into());
+            }
+            (404, "{}".into())
+        })
+        .await;
+        let saved = Arc::new(std::sync::Mutex::new(None));
+        let saved2 = saved.clone();
+        let old = TwitchTokens { expires_at: Some(unix_now() - 30), ..tokens() };
+        let c = TwitchClient::with_bases(
+            old,
+            Some(Box::new(move |t: &TwitchTokens| *saved2.lock().unwrap() = Some(t.clone()))),
+            &base,
+            &format!("{base}/helix"),
+        )
+        .unwrap();
+        assert_eq!(c.check().await.unwrap(), Duration::from_secs(CHECK_EVERY_S));
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        let s = saved.lock().unwrap().clone().unwrap();
+        assert_eq!(s.refresh_token.as_deref(), Some("r2"));
+        assert!(s.expires_at.is_some_and(|at| at > unix_now() + 14000));
+        // Next hour: still fresh, so no refresh.
+        c.check().await.unwrap();
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_client_id_that_is_not_public_is_named() {
+        let base = mock(|head, _| {
+            let first = head.lines().next().unwrap();
+            if first.starts_with("POST /oauth2/token") {
+                return (400, r#"{"status":400,"message":"missing client secret"}"#.into());
+            }
+            (401, r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#.into())
+        })
+        .await;
+        let c = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
+        assert!(c.viewer_count().await.is_err());
+        assert_eq!(c.health(), Health::Lost);
+        assert!(c.needs_public_client());
+    }
+
+    #[test]
+    fn tokens_saved_before_expiry_was_kept_still_load() {
+        let old = r#"{"client_id":"cid","access_token":"a","refresh_token":"r","user_id":"42","login":"s"}"#;
+        let t: TwitchTokens = serde_json::from_str(old).unwrap();
+        assert_eq!(t.expires_at, None);
+        assert!(!serde_json::to_string(&t).unwrap().contains("expires_at"));
+    }
+
+    #[test]
+    fn only_scopes_sylva_control_asks_for_count_as_missing() {
+        let c = TwitchClient::with_bases(tokens(), None, "http://127.0.0.1:9", "http://127.0.0.1:9").unwrap();
+        c.note_missing(vec!["or".into(), "user:read:email".into()]);
+        assert_eq!(c.health(), Health::Ok);
+        c.note_missing(vec!["channel:read:ads".into()]);
+        assert_eq!(c.health(), Health::MissingScopes(vec!["channel:read:ads".into()]));
     }
 }

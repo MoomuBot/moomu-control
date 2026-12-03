@@ -367,7 +367,11 @@ impl App {
                 None => ("Not connected".into(), Some("Twitch".into()), false),
                 Some(t) if t.health == Health::Lost => (
                     format!("Sign-in ended for {}", t.login),
-                    Some("Twitch".into()),
+                    Some(if t.needs_public_client {
+                        "Needs a Client ID of type Public".into()
+                    } else {
+                        "Twitch".into()
+                    }),
                     false,
                 ),
                 Some(t) => {
@@ -640,10 +644,14 @@ impl App {
         w: f32,
     ) -> (Arc<egui::Galley>, Vec<Arc<egui::Galley>>, bool) {
         let pl = *pal();
-        // Reconnecting an existing sign-in keeps its Client ID, so the setup steps are left out.
-        let reconnect = self.auth.twitch.is_some() && !self.twitch_client_id.trim().is_empty();
+        // Reconnecting an existing sign-in keeps its Client ID, so the setup steps are left out,
+        // unless Twitch refused that Client ID's type: then a new, Public one is needed.
+        let wrong_type = self.auth.twitch.as_ref().is_some_and(|t| t.needs_public_client);
+        let reconnect = self.auth.twitch.is_some() && !wrong_type && !self.twitch_client_id.trim().is_empty();
         let intro = if reconnect {
             "Approve Sylva Control on Twitch again. Your Client ID is filled in below."
+        } else if wrong_type {
+            "Twitch only keeps Sylva Control signed in with a Public app. Make a new one and use its Client ID."
         } else {
             "Connect once with a free Twitch app Client ID."
         };
