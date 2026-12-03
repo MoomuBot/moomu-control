@@ -3,7 +3,7 @@
 #![windows_subsystem = "windows"]
 
 //! Sylva Control: a native window (drawn on the GPU with egui) over pine-core's Sylva and
-//! Twitch clients and the song request player.
+//! Twitch clients, and the song requests Sylva sends.
 
 mod activity;
 mod app;
