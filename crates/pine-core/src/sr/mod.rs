@@ -60,6 +60,9 @@ pub struct NowPlaying {
     /// The request this is, when it is one.
     #[serde(default)]
     pub request_id: Option<u64>,
+    /// When Sylva read this from Spotify (ms since 1970).
+    #[serde(default)]
+    pub at: i64,
 }
 
 /// Sylva's `SongsView`.
@@ -96,6 +99,20 @@ pub struct Songs {
 impl Songs {
     pub fn new(view: SongsView) -> Self {
         Songs { view, got: Instant::now() }
+    }
+
+    /// Take a newer view. When Sylva read Spotify no later than for the
+    /// view on hand (the same read sent again), the song keeps moving from
+    /// when that read first arrived rather than jumping back.
+    pub fn update(old: Option<&Songs>, view: SongsView) -> Self {
+        let same_read = |o: &Songs| match (&o.view.now, &view.now) {
+            (Some(a), Some(b)) => a.at == b.at,
+            _ => false,
+        };
+        match old.filter(|o| same_read(o)) {
+            Some(o) => Songs { view, got: o.got },
+            None => Songs::new(view),
+        }
     }
 
     /// Where the song playing is now, moved on from the last read while it
@@ -169,5 +186,17 @@ mod tests {
         assert_eq!(s.position_at(s.got + Duration::from_secs(5)), 10_000);
         let paused = Songs::new(SongsView { now: Some(NowPlaying { playing: false, ..now }), ..Default::default() });
         assert_eq!(paused.position_at(paused.got + Duration::from_secs(5)), 9_000);
+    }
+
+    #[test]
+    fn the_same_read_sent_again_keeps_moving() {
+        let now = NowPlaying { duration_ms: 60_000, position_ms: 1_000, playing: true, at: 7, ..Default::default() };
+        let first = Songs::new(SongsView { now: Some(now.clone()), ..Default::default() });
+        let again = Songs::update(Some(&first), SongsView { now: Some(now.clone()), ..Default::default() });
+        assert_eq!(again.got, first.got);
+        let newer = NowPlaying { at: 8, ..now };
+        let next = Songs::update(Some(&first), SongsView { now: Some(newer), ..Default::default() });
+        assert!(next.got >= first.got);
+        assert_eq!(Songs::update(None, SongsView::default()).view, SongsView::default());
     }
 }

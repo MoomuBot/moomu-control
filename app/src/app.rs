@@ -725,7 +725,7 @@ impl App {
                         Err(e) => self.error(ctx, format!("Twitch sign-in failed: {e}")),
                     }
                 }
-                Ev::Sr(s) => self.sr = s.map(Songs::new),
+                Ev::Sr(s) => self.sr = s.map(|v| Songs::update(self.sr.as_ref(), v)),
                 Ev::SylvaUnauthorized => {
                     if !self.sylva_lost {
                         self.sylva_lost = true;
