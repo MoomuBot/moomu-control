@@ -10,7 +10,9 @@ use pine_core::sylva::{self, AlertState, LiveEvent, LiveStatus, SylvaChannel, Sy
 use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens};
 use pine_core::{Activity, Error};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -30,6 +32,8 @@ fn sylva_err(e: Error) -> String {
     }
 }
 
+/// How often song requests are read again while Sylva's feed is up.
+const SONGS_REFRESH: Duration = Duration::from_secs(10);
 pub const TWITCH_LOST: &str = "Twitch ended Sylva Control's sign-in. Reconnect Twitch in Settings.";
 const CONNECT_TWITCH: &str = "Connect Twitch first, in Settings under Accounts.";
 
@@ -290,6 +294,32 @@ impl Backend {
         let cancel = CancellationToken::new();
         let (tx, mut rx) = mpsc::channel::<LiveEvent>(256);
         tokio::spawn(sylva::run_live(client.clone(), channel.key.clone(), head, tx, cancel.clone()));
+        // Whether the feed is connected now, for the song request refresh below.
+        let live = Arc::new(AtomicBool::new(false));
+        {
+            // Read song requests again every little while the feed is up. Sylva sends a
+            // frame on each change it sees, and each read also has it look at Spotify,
+            // so a song that played or was skipped leaves the list even if a frame was lost.
+            let (notify, client, key, live, cancel) =
+                (self.notify.clone(), client.clone(), channel.key.clone(), live.clone(), cancel.clone());
+            tokio::spawn(async move {
+                let mut every = tokio::time::interval(SONGS_REFRESH);
+                every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = every.tick() => {}
+                    }
+                    if !live.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    match client.songs(&key).await {
+                        Ok(v) => notify(Ev::Sr(Some(v))),
+                        Err(e) => log::debug!("could not refresh song requests: {e}"),
+                    }
+                }
+            });
+        }
         {
             let notify = self.notify.clone();
             let (client, key) = (client.clone(), channel.key.clone());
@@ -301,6 +331,7 @@ impl Backend {
                         // Frames only come on changes, so read song requests
                         // whenever the feed (re)connects.
                         LiveEvent::Status(LiveStatus::Live) => {
+                            live.store(true, Ordering::Relaxed);
                             let (client, key, notify) = (client.clone(), key.clone(), notify.clone());
                             tokio::spawn(async move {
                                 match client.songs(&key).await {
@@ -309,7 +340,7 @@ impl Backend {
                                 }
                             });
                         }
-                        LiveEvent::Status(_) => {}
+                        LiveEvent::Status(_) => live.store(false, Ordering::Relaxed),
                         LiveEvent::Tips(_) => notify(Ev::TipsChanged),
                         LiveEvent::Songs(v) => notify(Ev::Sr(Some(*v))),
                     }
