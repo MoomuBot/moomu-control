@@ -231,12 +231,12 @@ impl App {
                 );
                 return 44.0;
             }
-            AdBar::Counting { left, frac } => ("Next ad break", format::clock(left), frac, pl.sun),
+            AdBar::Counting { left, frac } => ("Next ad break", format::clock(left), frac, pl.accent),
             AdBar::Running { left, frac } => (
                 "Ads running",
                 format!("back in {}", format::clock(left)),
                 frac,
-                pl.lilac,
+                pl.grey,
             ),
         };
         ui.ctx()
@@ -425,7 +425,7 @@ impl App {
         match &current {
             Some((now, by, pos)) => {
                 if now.playing {
-                    w::dot_square(&p, sq, pl.moss.bright, pl.moss.deep);
+                    w::dot_square(&p, sq, pl.accent.bright, pl.accent.deep);
                 } else {
                     w::dot_square(&p, sq, pl.bar, pl.muted);
                 }
@@ -463,7 +463,7 @@ impl App {
                     &p,
                     Rect::from_min_size(pos2(tx0, y + 52.0), vec2(text_w, 4.0)),
                     frac,
-                    pl.moss.text,
+                    pl.accent.text,
                 );
                 if now.playing {
                     ui.ctx()
@@ -758,7 +758,7 @@ impl App {
             20.0,
             &count,
             mo(13.0, 400),
-            if n + 20 > limit { pl.sun.text } else { pl.muted },
+            if n + 20 > limit { pl.danger } else { pl.muted },
         );
         if self.title_edit.contains(['\r', '\n']) {
             self.title_edit = self
@@ -849,7 +849,7 @@ impl App {
                 "check",
                 pos2(x + 8.0, row.center().y),
                 16.0,
-                pl.moss.text,
+                pl.accent.text,
             );
             sx += 16.0 + 8.0;
         }
@@ -1097,9 +1097,9 @@ impl App {
             p.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.0, pl.line));
             let top = y + 8.0;
             let sq = Rect::from_min_size(pos2(x, top), vec2(40.0, 40.0));
-            p.rect_filled(sq, R_SM, pl.sun.bright);
+            p.rect_filled(sq, R_SM, pl.accent.bright);
             self.icons
-                .paint(&p, "dollar", sq.center(), 30.0, pl.sun.deep);
+                .paint(&p, "dollar", sq.center(), 30.0, pl.accent.deep);
             let tx0 = sq.right() + 16.0;
             let aw = w::tabular_width(&p, &amount, &mo(14.0, 500));
             w::tabular(&p, x + w - aw, top, 20.0, &amount, mo(14.0, 500), pl.ink);

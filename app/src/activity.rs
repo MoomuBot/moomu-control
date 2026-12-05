@@ -408,10 +408,10 @@ fn other_words(a: &Activity) -> Desc {
 /// Neutral is only for events Moomu Control has no word for yet.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hue {
-    Blue,
-    Lilac,
-    Sun,
-    Moss,
+    /// The colour of the platform the event came from.
+    Platform,
+    /// Moomu's accent, for what came through Moomu itself (tips).
+    Accent,
     Neutral,
 }
 
@@ -484,7 +484,7 @@ pub fn row_of(a: &Activity) -> Row {
     let n = a.amount.filter(|n| n.is_finite() && *n > 0.0);
     let tier = tier_label(a.tier.as_deref());
     let prime = a.tier.as_deref() == Some("prime");
-    let star = ("sstar", Hue::Lilac);
+    let star = ("sstar", Hue::Platform);
     let plural = |n: f64, one: &str, many: &str| {
         format!("{} {}", numf(n), if n == 1.0 { one } else { many })
     };
@@ -497,7 +497,7 @@ pub fn row_of(a: &Activity) -> Row {
             who: name,
             what: if yt { "subscribed" } else { "followed" }.into(),
             amount: None,
-            icon: ("sheart", Hue::Lilac),
+            icon: ("sheart", Hue::Platform),
         },
         Subscriber => {
             let months = n.filter(|n| *n > 1.0).map(|n| plural(n, "month", "months"));
@@ -512,7 +512,7 @@ pub fn row_of(a: &Activity) -> Row {
                 who: name,
                 what: join([Some(what), months, quoted(&a.message)]),
                 amount: if prime { None } else { tier },
-                icon: if prime { ("crown", Hue::Lilac) } else { star },
+                icon: if prime { ("crown", Hue::Platform) } else { star },
             }
         }
         GiftedSub => {
@@ -531,7 +531,7 @@ pub fn row_of(a: &Activity) -> Row {
                 who,
                 what: join([Some(what), msg]),
                 amount: tier,
-                icon: ("sgift", Hue::Lilac),
+                icon: ("sgift", Hue::Platform),
             }
         }
         // One row per gift, under the gifter, however many subs it holds. Twitch sends this
@@ -558,20 +558,20 @@ pub fn row_of(a: &Activity) -> Row {
                     .unwrap_or_else(|| "Anonymous".into()),
                 what: join([Some(what), msg]),
                 amount: tier,
-                icon: ("sgift", Hue::Lilac),
+                icon: ("sgift", Hue::Platform),
             }
         }
         Cheer if plat == Platform::Kick => Row {
             who: name,
             what: join([Some("sent Kicks".into()), quoted(&a.message)]),
             amount: n.map(|n| plural(n, "Kick", "Kicks")),
-            icon: ("gem", Hue::Sun),
+            icon: ("gem", Hue::Platform),
         },
         Cheer => Row {
             who: name,
             what: join([Some("cheered".into()), quoted(&a.message)]),
             amount: n.map(|n| plural(n, "bit", "bits")),
-            icon: ("gem", Hue::Sun),
+            icon: ("gem", Hue::Platform),
         },
         Tip => Row {
             who: name,
@@ -587,7 +587,8 @@ pub fn row_of(a: &Activity) -> Row {
                 quoted(&a.message),
             ]),
             amount: n.map(|n| money(n, a.currency.as_deref())),
-            icon: ("dollar", Hue::Sun),
+            // A Super Chat in YouTube red; a tip through Moomu in the accent.
+            icon: ("dollar", if yt { Hue::Platform } else { Hue::Accent }),
         },
         Raid | Host => Row {
             who: name,
@@ -597,7 +598,7 @@ pub fn row_of(a: &Activity) -> Row {
                 "hosted".into()
             },
             amount: n.map(|n| plural(n, "viewer", "viewers")),
-            icon: ("sraid", Hue::Lilac),
+            icon: ("sraid", Hue::Platform),
         },
         Redemption => Row {
             who: name,
@@ -609,7 +610,7 @@ pub fn row_of(a: &Activity) -> Row {
                 quoted(&a.message),
             ]),
             amount: None,
-            icon: ("ticket", Hue::Moss),
+            icon: ("ticket", Hue::Platform),
         },
         Other => {
             let d = other_words(a);
@@ -629,21 +630,21 @@ pub fn row_of(a: &Activity) -> Row {
 fn other_icon(ty: &str) -> (&'static str, Hue) {
     let is = |family: &str| ty == family || ty.starts_with(&format!("{family}."));
     if is("stream.online") || is("stream.offline") || is("livestream.status.updated") {
-        ("screen", Hue::Blue)
+        ("screen", Hue::Platform)
     } else if is("channel.update") || is("livestream.metadata.updated") {
-        ("spencil", Hue::Blue)
+        ("spencil", Hue::Platform)
     } else if is("channel.raid") {
-        ("sraid", Hue::Lilac)
+        ("sraid", Hue::Platform)
     } else if is("channel.ad_break") {
-        ("smega", Hue::Sun)
+        ("smega", Hue::Platform)
     } else if is("channel.hype_train") {
-        ("sbolt", Hue::Sun)
+        ("sbolt", Hue::Platform)
     } else if is("channel.prediction") {
-        ("orb", Hue::Blue)
+        ("orb", Hue::Platform)
     } else if is("channel.poll") {
-        ("sbars", Hue::Blue)
+        ("sbars", Hue::Platform)
     } else if is("channel.charity_campaign") {
-        ("charity", Hue::Sun)
+        ("charity", Hue::Platform)
     } else {
         ("spark", Hue::Neutral)
     }
@@ -772,7 +773,7 @@ mod tests {
             (r.who.as_str(), r.what.as_str(), r.amount.as_deref()),
             ("Viewer", "cheered · \u{201c}gg\u{201d}", Some("500 bits"))
         );
-        assert_eq!(r.icon, ("gem", Hue::Sun));
+        assert_eq!(r.icon, ("gem", Hue::Platform));
         assert_eq!(filter_of(&a), "bits");
 
         let mut s = act(ActivityKind::Subscriber);
@@ -844,18 +845,18 @@ mod tests {
             }
         }
         let mut f = act(ActivityKind::Follow);
-        assert_eq!(row_of(&f).icon, ("sheart", Hue::Lilac));
+        assert_eq!(row_of(&f).icon, ("sheart", Hue::Platform));
         assert_eq!(
             row_of(&act(ActivityKind::CommunityGift)).icon,
-            ("sgift", Hue::Lilac)
+            ("sgift", Hue::Platform)
         );
         f.kind = ActivityKind::Redemption;
-        assert_eq!(row_of(&f).icon, ("ticket", Hue::Moss));
+        assert_eq!(row_of(&f).icon, ("ticket", Hue::Platform));
         f.kind = ActivityKind::Other;
         f.raw_type = "channel.poll.end".into();
-        assert_eq!(row_of(&f).icon, ("sbars", Hue::Blue));
+        assert_eq!(row_of(&f).icon, ("sbars", Hue::Platform));
         f.raw_type = "channel.update".into();
-        assert_eq!(row_of(&f).icon, ("spencil", Hue::Blue));
+        assert_eq!(row_of(&f).icon, ("spencil", Hue::Platform));
         // A type with no icon of its own still gets the neutral spark, never a blank square.
         f.raw_type = "channel.goal.begin".into();
         assert_eq!(row_of(&f).icon, ("spark", Hue::Neutral));
@@ -907,7 +908,7 @@ mod tests {
         a.raw = Some(serde_json::json!({"metadata": {"title": "New title", "category": {"name": "Chess"}}}));
         let r = row_of(&a);
         assert_eq!((r.who.as_str(), r.what.as_str()), ("Stream info changed", "New title · Chess"));
-        assert_eq!(r.icon, ("spencil", Hue::Blue));
+        assert_eq!(r.icon, ("spencil", Hue::Platform));
         assert_eq!(filter_of(&a), "stream");
         a.raw_type = "livestream.status.updated".into();
         assert!(hidden(&a));

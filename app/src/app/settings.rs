@@ -275,7 +275,7 @@ impl App {
             p.circle_filled(
                 pos2(pill.right() - 12.0, pill.center().y),
                 4.0,
-                pl.moss.text,
+                pl.accent.text,
             );
         }
         w::focus_ring(ui, &resp, pill, R_SM);
@@ -540,9 +540,9 @@ impl App {
                 lx = tile.right() + 16.0;
             }
             Row::Twitch => {
-                p.rect_filled(tile, R_SM, pl.blue.bright);
+                p.rect_filled(tile, R_SM, pl.twitch.bright);
                 self.icons
-                    .paint(&p, "ptwitch", tile.center(), 20.0, pl.blue.deep);
+                    .paint(&p, "ptwitch", tile.center(), 20.0, pl.twitch.deep);
                 lx = tile.right() + 16.0;
             }
             Row::Kick | Row::YouTube => {

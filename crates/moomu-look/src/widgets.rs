@@ -978,7 +978,7 @@ impl Notices {
         if self.list.iter().any(|n| n.weight == Weight::NeedsYou) {
             Some(p.danger)
         } else if self.list.iter().any(|n| n.unread) {
-            Some(p.moss.text)
+            Some(p.accent.text)
         } else {
             None
         }
@@ -1136,7 +1136,7 @@ impl Notices {
                         let top = row.top() + 12.0;
                         let (icon, tint) = match n.weight {
                             Weight::NeedsYou => ("alert", p.danger),
-                            Weight::News if n.action.is_some() => ("dl", p.moss.text),
+                            Weight::News if n.action.is_some() => ("dl", p.accent.text),
                             Weight::News => ("about", p.ink2),
                         };
                         icons.paint(

@@ -58,16 +58,17 @@ pub(super) fn put_line(
     p.galley(pos, g, pal().ink);
 }
 
-/// The event square: bright fill, the icon in the hue's deep colour. Every row has one; an
-/// event Moomu Control has no word for gets a neutral square with ink.
-fn square(p: &egui::Painter, icons: &Icons, r: Rect, icon: (&str, Hue), compact: bool) {
+/// The event square: the platform's colour (the accent for a tip), the icon in its ink. Every
+/// row has one; an event Moomu Control has no word for gets a neutral square with ink.
+fn square(p: &egui::Painter, icons: &Icons, r: Rect, icon: (&str, Hue), from: Platform, compact: bool) {
     let (name, hue) = icon;
     let pl = pal();
     let (fill, ink) = match hue {
-        Hue::Blue => (pl.blue.bright, pl.blue.deep),
-        Hue::Lilac => (pl.lilac.bright, pl.lilac.deep),
-        Hue::Sun => (pl.sun.bright, pl.sun.deep),
-        Hue::Moss => (pl.moss.bright, pl.moss.deep),
+        Hue::Platform => {
+            let h = platforms::hue(from, pl);
+            (h.bright, h.deep)
+        }
+        Hue::Accent => (pl.accent.bright, pl.accent.deep),
         Hue::Neutral => (pl.barh, pl.ink),
     };
     p.rect_filled(r, R_SM, fill);
@@ -99,7 +100,7 @@ pub(super) fn paint_row(
     let row = activity::row_of(a);
     let sq = if compact { 28.0 } else { 40.0 };
     let sr = Rect::from_min_size(pos2(r.left(), r.center().y - sq / 2.0 + 0.5), vec2(sq, sq));
-    square(&p, icons, sr, row.icon, compact);
+    square(&p, icons, sr, row.icon, activity::platform_of(a), compact);
     if let Some(plat) = badge {
         // In the square's corner, cut out of it by a band of the window's background.
         let b = if compact { 12.0 } else { 16.0 };

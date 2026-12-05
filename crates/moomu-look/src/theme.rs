@@ -1,10 +1,10 @@
 //! Moomu's tokens for native apps, from the design guide: paper, bars and ink in a light and a
-//! dark set, the five hues (ember, lilac, sun, moss, blue) as bright fills with deep ink, and
-//! the Stack Sans type with Geist Mono for times and counts.
+//! dark set, one royal blue accent and the platforms' own colours as bright fills with deep ink,
+//! and the Stack Sans type with Geist Mono for times and counts.
 //!
 //! The look follows Moomu's dashboard: white paper or near-black, cool neutral greys, ink text.
-//! What is selected or on gets a soft grey pill and medium-weight ink, never a hue. The hues
-//! mark kinds of things (subs, bits, tips, raids, state). Lines are for fields, switches, focus
+//! What is selected gets a soft grey pill and medium-weight ink. The accent marks what is on,
+//! live or yours; platform colours mark where an event came from. Lines are for fields, switches, focus
 //! and the hairlines between rows; everything else is told apart by layout and fill.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId};
@@ -43,11 +43,14 @@ pub struct Palette {
     pub pane: Color32,
     pub panel: Color32,
     pub shade: Color32,
-    pub ember: Hue,
-    pub lilac: Hue,
-    pub sun: Hue,
-    pub moss: Hue,
-    pub blue: Hue,
+    /// Royal blue, Moomu's one accent: what is on, live, connected or yours.
+    pub accent: Hue,
+    /// A quiet grey for states that need no colour.
+    pub grey: Hue,
+    /// The platforms' own colours, for what came from them.
+    pub twitch: Hue,
+    pub kick: Hue,
+    pub youtube: Hue,
 }
 
 /// A hue: its bright fill, the deep ink drawn on that fill, and the color for text in it.
@@ -62,7 +65,7 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// Ink on ember and the bright hues, in both sets.
+/// Dark ink, for text on light fills in both sets.
 pub const ON: Color32 = rgb(0x191a1c);
 
 impl Palette {
@@ -86,36 +89,36 @@ impl Palette {
             red: rgb(0x8f1f33),
             onred: rgb(0xfaf8f3),
             danger: rgb(0xff8577),
-            focusbar: rgb(0xff5c1a),
+            focusbar: rgb(0x7d9bff),
             side: rgb(0x141516),
             pane: rgb(0x141516),
             panel: rgb(0x1c1d1f),
             // rgba(0,0,0,.48), premultiplied.
             shade: Color32::from_rgba_premultiplied(0, 0, 0, 122),
-            ember: Hue {
-                bright: rgb(0xff5c1a),
-                deep: rgb(0x6b1424),
-                text: rgb(0xff5c1a),
+            accent: Hue {
+                bright: rgb(0x3a5fd9),
+                deep: rgb(0xffffff),
+                text: rgb(0x7d9bff),
             },
-            lilac: Hue {
-                bright: rgb(0xf0a3fc),
-                deep: rgb(0x5b1c66),
-                text: rgb(0xf0a3fc),
+            grey: Hue {
+                bright: rgb(0x373a3e),
+                deep: rgb(0xececed),
+                text: rgb(0xc7cacd),
             },
-            sun: Hue {
-                bright: rgb(0xffcb05),
-                deep: rgb(0x3d2f00),
-                text: rgb(0xffcb05),
+            twitch: Hue {
+                bright: rgb(0x9146ff),
+                deep: rgb(0xffffff),
+                text: rgb(0xa970ff),
             },
-            moss: Hue {
-                bright: rgb(0x86ae26),
-                deep: rgb(0x243402),
-                text: rgb(0x86ae26),
+            kick: Hue {
+                bright: rgb(0x53fc18),
+                deep: rgb(0x0b0e0f),
+                text: rgb(0x53fc18),
             },
-            blue: Hue {
-                bright: rgb(0x9c9cfe),
-                deep: rgb(0x380a8f),
-                text: rgb(0x9c9cfe),
+            youtube: Hue {
+                bright: rgb(0xff0000),
+                deep: rgb(0xffffff),
+                text: rgb(0xff4e45),
             },
         }
     }
@@ -140,36 +143,36 @@ impl Palette {
             red: rgb(0x6b1424),
             onred: rgb(0xfaf8f3),
             danger: rgb(0x6b1424),
-            focusbar: rgb(0xe04100),
+            focusbar: rgb(0x2f56d6),
             side: rgb(0xffffff),
             pane: rgb(0xffffff),
             panel: rgb(0xf6f7f8),
             // rgba(25,26,28,.12), premultiplied.
             shade: Color32::from_rgba_premultiplied(3, 3, 3, 31),
-            ember: Hue {
-                bright: rgb(0xff5c1a),
-                deep: rgb(0x6b1424),
-                text: rgb(0x6b1424),
+            accent: Hue {
+                bright: rgb(0x2f56d6),
+                deep: rgb(0xffffff),
+                text: rgb(0x2f56d6),
             },
-            lilac: Hue {
-                bright: rgb(0xf0a3fc),
-                deep: rgb(0x5b1c66),
-                text: rgb(0x5b1c66),
+            grey: Hue {
+                bright: rgb(0xdcdee1),
+                deep: rgb(0x191a1c),
+                text: rgb(0x3c3f44),
             },
-            sun: Hue {
-                bright: rgb(0xffcb05),
-                deep: rgb(0x3d2f00),
-                text: rgb(0x3d2f00),
+            twitch: Hue {
+                bright: rgb(0x9146ff),
+                deep: rgb(0xffffff),
+                text: rgb(0x772ce8),
             },
-            moss: Hue {
-                bright: rgb(0x86ae26),
-                deep: rgb(0x243402),
-                text: rgb(0x243402),
+            kick: Hue {
+                bright: rgb(0x53fc18),
+                deep: rgb(0x0b0e0f),
+                text: rgb(0x1f7a0a),
             },
-            blue: Hue {
-                bright: rgb(0x9c9cfe),
-                deep: rgb(0x380a8f),
-                text: rgb(0x380a8f),
+            youtube: Hue {
+                bright: rgb(0xff0000),
+                deep: rgb(0xffffff),
+                text: rgb(0xcc0000),
             },
         }
     }

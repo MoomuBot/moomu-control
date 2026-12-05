@@ -155,9 +155,9 @@ impl Stream {
     /// when Moomu is away.
     fn square(self, p: &Palette) -> (egui::Color32, w::Mark) {
         match self {
-            Self::Disconnected => (p.sun.bright, w::Mark::Bang(p.sun.deep)),
-            Self::Connecting | Self::Reconnecting => (p.lilac.bright, w::Mark::Dot(p.lilac.deep)),
-            Self::Live => (p.blue.bright, w::Mark::Dot(p.blue.deep)),
+            Self::Disconnected => (p.red, w::Mark::Bang(p.onred)),
+            Self::Connecting | Self::Reconnecting => (p.grey.bright, w::Mark::Dot(p.grey.deep)),
+            Self::Live => (p.accent.bright, w::Mark::Dot(p.accent.deep)),
             Self::Offline => (p.red, w::Mark::Dot(p.onred)),
         }
     }
@@ -1178,7 +1178,7 @@ impl App {
         self.demo_noticed = true;
         self.notices.post(
             "update",
-            "Moomu Control 0.17.0 is ready",
+            "Moomu Control 0.18.0 is ready",
             Weight::News,
             Some(("Update", "update")),
         );

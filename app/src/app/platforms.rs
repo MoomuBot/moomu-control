@@ -20,12 +20,12 @@ pub(super) struct PlatformView {
     pub next: f64,
 }
 
-/// Each platform's hue: Twitch blue, Kick moss, YouTube sun.
+/// Each platform's own colour.
 pub(super) fn hue(p: Platform, pl: &Palette) -> theme::Hue {
     match p {
-        Platform::Twitch => pl.blue,
-        Platform::Kick => pl.moss,
-        Platform::YouTube => pl.sun,
+        Platform::Twitch => pl.twitch,
+        Platform::Kick => pl.kick,
+        Platform::YouTube => pl.youtube,
     }
 }
 
