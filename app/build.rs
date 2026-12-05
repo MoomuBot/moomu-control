@@ -5,12 +5,12 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("icons/icon.ico");
-        res.set("ProductName", "Sylva Control");
-        res.set("FileDescription", "Sylva Control");
-        res.set("CompanyName", "Sylva");
-        res.set("LegalCopyright", "Copyright 2026 Sylva");
-        res.set("OriginalFilename", "Sylva Control.exe");
-        res.set("InternalName", "sylva-control");
+        res.set("ProductName", "Moomu Control");
+        res.set("FileDescription", "Moomu Control");
+        res.set("CompanyName", "Moomu");
+        res.set("LegalCopyright", "Copyright 2026 Moomu");
+        res.set("OriginalFilename", "Moomu Control.exe");
+        res.set("InternalName", "moomu-control");
         res.set_manifest(MANIFEST);
         res.compile().expect("could not embed the Windows resources");
     }
@@ -19,7 +19,7 @@ fn main() {
 #[cfg(windows)]
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Sylva.SylvaControl" version="1.0.0.0"/>
+  <assemblyIdentity type="win32" name="Moomu.MoomuControl" version="1.0.0.0"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security>
   </trustInfo>

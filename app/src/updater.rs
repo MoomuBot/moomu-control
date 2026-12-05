@@ -1,4 +1,4 @@
-//! In-app updates for Sylva Control.
+//! In-app updates for Moomu Control.
 //!
 //! Installed copies (from the installers on GitHub Releases) use cargo-packager's updater: it
 //! reads `latest.json` from the newest release, checks the download against `UPDATE_PUBKEY`,
@@ -7,13 +7,13 @@
 //! from a git checkout.
 //!
 //! The check runs `git fetch` and counts commits on the upstream branch that are not local yet.
-//! Applying an update happens inside Sylva Control, with no console window: it pulls, rebuilds with
+//! Applying an update happens inside Moomu Control, with no console window: it pulls, rebuilds with
 //! Cargo, then starts the new build and closes itself. Progress is sent to the window as
 //! `Ev::UpdateStatus`.
 //!
 //! Windows does not let a running .exe be overwritten, but it does let it be renamed. So
 //! before building, the running pine.exe is renamed to pine.old.exe; Cargo then writes the
-//! new pine.exe, and the old file is deleted the next time Sylva Control starts.
+//! new pine.exe, and the old file is deleted the next time Moomu Control starts.
 //!
 //! The Cargo package and the built program are still named `pine` (the app used to be called
 //! Pine). Copies built before the rename update themselves with `cargo build -p pine` and then
@@ -112,7 +112,7 @@ fn check_release_update() -> Result<Option<cargo_packager_updater::Update>, Stri
 fn check_release() -> Result<UpdateInfo, String> {
     Ok(match check_release_update()? {
         Some(u) => {
-            let mut changes = vec![format!("Sylva Control {}", u.version)];
+            let mut changes = vec![format!("Moomu Control {}", u.version)];
             if let Some(notes) = u.body.as_deref() {
                 changes.extend(notes.lines().map(str::trim).filter(|l| !l.is_empty()).take(9).map(str::to_string));
             }
@@ -125,7 +125,7 @@ fn check_release() -> Result<UpdateInfo, String> {
 /// Installed copy: download the newest release, install it and restart.
 fn run_release_update(notify: &Notify) -> Result<(), String> {
     emit(notify, "fetch", "Checking for the new version");
-    let update = check_release_update()?.ok_or("Sylva Control is already up to date.")?;
+    let update = check_release_update()?.ok_or("Moomu Control is already up to date.")?;
     let version = update.version.clone();
     let got = std::cell::Cell::new(0u64);
     let shown: std::cell::Cell<Option<Option<u64>>> = std::cell::Cell::new(None);
@@ -137,8 +137,8 @@ fn run_release_update(notify: &Notify) -> Result<(), String> {
                 if shown.get() != Some(pct) {
                     shown.set(Some(pct));
                     let text = match pct {
-                        Some(p) => format!("Downloading Sylva Control {version} ({p}%)"),
-                        None => format!("Downloading Sylva Control {version}"),
+                        Some(p) => format!("Downloading Moomu Control {version} ({p}%)"),
+                        None => format!("Downloading Moomu Control {version}"),
                     };
                     emit(notify, "fetch", text);
                 }
@@ -148,11 +148,33 @@ fn run_release_update(notify: &Notify) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     emit(notify, "restart", "Installing");
     update.install(bytes).map_err(|e| e.to_string())?;
-    // On Windows the installer closes Sylva Control and opens the new one. Elsewhere, start it.
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).spawn();
-    }
+    // On Windows the installer closes Moomu Control and opens the new one. Elsewhere, start it.
+    relaunch();
     std::process::exit(0);
+}
+
+/// Starts the freshly installed copy. On a Mac this opens the app bundle rather than the old
+/// binary path, because the binary inside the bundle can be renamed by an update (Sylva Control
+/// became Moomu Control) while the bundle itself stays where it is.
+fn relaunch() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = exe
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+    {
+        if std::process::Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(bundle)
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let _ = std::process::Command::new(exe).spawn();
 }
 
 /// Progress for the window while an update runs: "download", "build", "restart" or "error"
@@ -173,7 +195,7 @@ pub fn clean_up_old_build() {
 }
 
 fn run_update(notify: &Notify) -> Result<(), String> {
-    let root = repo_root().ok_or("Updates only work when Sylva Control runs from its git folder.")?;
+    let root = repo_root().ok_or("Updates only work when Moomu Control runs from its git folder.")?;
 
     emit(notify, "download", "Downloading the latest changes");
     git(&root, &["pull", "--ff-only"])?;
@@ -249,7 +271,7 @@ fn run_update(notify: &Notify) -> Result<(), String> {
     quiet(new_exe.to_string_lossy().as_ref())
         .current_dir(&root)
         .spawn()
-        .map_err(|e| format!("the update is installed, but Sylva Control could not restart ({e}). Open it again."))?;
+        .map_err(|e| format!("the update is installed, but Moomu Control could not restart ({e}). Open it again."))?;
     Ok(())
 }
 

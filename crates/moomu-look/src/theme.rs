@@ -1,8 +1,8 @@
-//! Sylva's tokens for native apps, from the design guide: paper, bars and ink in a light and a
+//! Moomu's tokens for native apps, from the design guide: paper, bars and ink in a light and a
 //! dark set, the five hues (ember, lilac, sun, moss, blue) as bright fills with deep ink, and
 //! the Stack Sans type with Geist Mono for times and counts.
 //!
-//! The look follows Sylva's dashboard: white paper or near-black, cool neutral greys, ink text.
+//! The look follows Moomu's dashboard: white paper or near-black, cool neutral greys, ink text.
 //! What is selected or on gets a soft grey pill and medium-weight ink, never a hue. The hues
 //! mark kinds of things (subs, bits, tips, raids, state). Lines are for fields, switches, focus
 //! and the hairlines between rows; everything else is told apart by layout and fill.
@@ -68,7 +68,7 @@ const fn rgb(hex: u32) -> Color32 {
 pub const ON: Color32 = rgb(0x191a1c);
 
 impl Palette {
-    /// Dark: the light greys turned down, as on Sylva's dashboard.
+    /// Dark: the light greys turned down, as on Moomu's dashboard.
     pub const fn dark() -> Self {
         Self {
             dark: true,
@@ -123,7 +123,7 @@ impl Palette {
         }
     }
 
-    /// Light: white paper and cool neutral greys, as on Sylva's dashboard.
+    /// Light: white paper and cool neutral greys, as on Moomu's dashboard.
     pub const fn light() -> Self {
         Self {
             dark: false,
@@ -310,13 +310,13 @@ pub fn follow_system(ctx: &egui::Context) {
     };
     if dark != IS_DARK.load(Ordering::Relaxed)
         || !ctx.data(|d| {
-            d.get_temp::<bool>(egui::Id::unique("sylva-look-styled"))
+            d.get_temp::<bool>(egui::Id::unique("moomu-look-styled"))
                 .unwrap_or(false)
         })
     {
         IS_DARK.store(dark, Ordering::Relaxed);
         style(ctx);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("sylva-look-styled"), true));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("moomu-look-styled"), true));
     }
 }
 
@@ -379,7 +379,7 @@ pub fn install(ctx: &egui::Context) {
         "emoji",
         include_bytes!("../assets/fonts/TwemojiMozilla.ttf"),
     );
-    // Then egui's own fonts, for symbols the Sylva fonts lack.
+    // Then egui's own fonts, for symbols the Moomu fonts lack.
     let mut fallbacks = vec!["emoji".to_string()];
     fallbacks.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
     let family = |first: &str| {
@@ -491,7 +491,7 @@ pub fn parse_hex(hex: &str) -> Color32 {
 mod tests {
     use super::*;
 
-    /// Lays `text` out in Text 400 16 with Sylva's fonts installed.
+    /// Lays `text` out in Text 400 16 with Moomu's fonts installed.
     fn shaped(text: &str) -> Arc<egui::Galley> {
         let ctx = egui::Context::default();
         install(&ctx);

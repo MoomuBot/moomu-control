@@ -1,5 +1,5 @@
 //! How an activity reads: its row (who, what, amount, icon), its filter, and the sentence
-//! Sylva's own activity lists use.
+//! Moomu's own activity lists use.
 
 use crate::format::{money, num, numf};
 use pine_core::{Activity, ActivityKind, Platform};
@@ -25,7 +25,7 @@ fn tier_label(t: Option<&str>) -> Option<String> {
     )
 }
 
-/// The platform an activity came from. Sylva's older events name none: those are Twitch.
+/// The platform an activity came from. Moomu's older events name none: those are Twitch.
 pub fn platform_of(a: &Activity) -> Platform {
     a.provider
         .as_deref()
@@ -33,7 +33,7 @@ pub fn platform_of(a: &Activity) -> Platform {
         .unwrap_or(Platform::Twitch)
 }
 
-/// A YouTube Super Sticker, which Sylva passes along as a tip.
+/// A YouTube Super Sticker, which Moomu passes along as a tip.
 fn sticker(a: &Activity) -> bool {
     a.raw_type.to_ascii_lowercase().contains("sticker")
 }
@@ -193,7 +193,7 @@ fn secs(n: u64) -> String {
     }
 }
 
-/// Words for Twitch events that are not follows, subs and the like, from the payload Sylva
+/// Words for Twitch events that are not follows, subs and the like, from the payload Moomu
 /// passes along.
 fn other_words(a: &Activity) -> Desc {
     let null = Value::Null;
@@ -405,7 +405,7 @@ fn other_words(a: &Activity) -> Desc {
 
 /// The hue of an event's square, by category: blue for live and stream changes, lilac for the
 /// community (follows, subs, raids), sun for money and hype, moss for the bot and rewards.
-/// Neutral is only for events Sylva Control has no word for yet.
+/// Neutral is only for events Moomu Control has no word for yet.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hue {
     Blue,
@@ -700,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn resubs_and_gifts_read_like_sylva() {
+    fn resubs_and_gifts_read_like_moomu() {
         let mut a = act(ActivityKind::Subscriber);
         a.amount = Some(5.0);
         a.tier = Some("1000".into());
@@ -801,7 +801,7 @@ mod tests {
 
     #[test]
     fn every_row_has_a_solid_icon() {
-        use sylva_look::icons::Icons;
+        use moomu_look::icons::Icons;
         let kinds = [
             ActivityKind::Follow,
             ActivityKind::Subscriber,

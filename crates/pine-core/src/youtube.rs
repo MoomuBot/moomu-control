@@ -3,8 +3,8 @@
 //! next scheduled stream's title and category.
 //!
 //! Super Chats, Super Stickers and memberships come from a live chat that has to be read
-//! all stream long, which spends most of a channel's daily quota. That belongs on Sylva's
-//! server, so they reach Sylva Control through Sylva's feed, not from here.
+//! all stream long, which spends most of a channel's daily quota. That belongs on Moomu's
+//! server, so they reach Moomu Control through Moomu's feed, not from here.
 //!
 //! References: developers.google.com/identity/protocols/oauth2/native-app,
 //! developers.google.com/youtube/v3/docs (channels.list, liveBroadcasts.list, videos.list,
@@ -27,7 +27,7 @@ pub const SCOPES: &str = "https://www.googleapis.com/auth/youtube";
 
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        .user_agent(concat!("SylvaControl/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("MoomuControl/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .build()?)
 }

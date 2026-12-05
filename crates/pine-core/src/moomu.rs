@@ -1,5 +1,5 @@
-//! Sylva: the streamer's own platform. Sylva Control signs in with a device code and
-//! reads the same activity every Sylva page shows, so the feed is one feed
+//! Moomu: the streamer's own platform. Moomu Control signs in with a device code and
+//! reads the same activity every Moomu page shows, so the feed is one feed
 //! everywhere. API: docs/api.md in SylvaBot/sylva.
 
 use crate::activity::{Activity, ActivityKind};
@@ -23,7 +23,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(10);
 
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        .user_agent(concat!("SylvaDesktop/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("MoomuControl/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .build()?)
 }
@@ -42,7 +42,7 @@ pub struct DeviceCode {
 pub async fn start_device_flow(http: &reqwest::Client, base: &str) -> Result<DeviceCode> {
     let resp = http
         .post(format!("{base}/v1/device/code"))
-        .json(&json!({ "clientName": "Sylva Control" }))
+        .json(&json!({ "clientName": "Moomu Control" }))
         .send()
         .await?;
     Ok(check(resp).await?.json().await?)
@@ -77,7 +77,7 @@ pub async fn finish_device_flow(
                 .get("access_token")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .ok_or_else(|| Error::Other("Sylva sent no token".into()));
+                .ok_or_else(|| Error::Other("Moomu sent no token".into()));
         }
         match body.get("error").and_then(Value::as_str).unwrap_or("") {
             "authorization_pending" => {}
@@ -91,10 +91,10 @@ pub async fn finish_device_flow(
     }
 }
 
-/// The streamer's channel on Sylva.
+/// The streamer's channel on Moomu.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SylvaChannel {
+pub struct MoomuChannel {
     pub key: String,
     #[serde(default)]
     pub name: Option<String>,
@@ -105,18 +105,18 @@ pub struct SylvaChannel {
 }
 
 #[derive(Clone)]
-pub struct SylvaClient {
+pub struct MoomuClient {
     http: reqwest::Client,
     base: String,
     token: String,
 }
 
-impl SylvaClient {
+impl MoomuClient {
     pub fn new(token: impl Into<String>) -> Result<Self> {
         Ok(Self { http: http_client()?, base: BASE.into(), token: token.into() })
     }
 
-    /// A client for another Sylva, such as a local one under test.
+    /// A client for another Moomu, such as a local one under test.
     pub fn with_base(token: impl Into<String>, base: impl Into<String>) -> Result<Self> {
         Ok(Self { http: http_client()?, base: base.into(), token: token.into() })
     }
@@ -125,8 +125,8 @@ impl SylvaClient {
         &self.token
     }
 
-    /// The account's own channel (the first one Sylva lists).
-    pub async fn channel(&self) -> Result<SylvaChannel> {
+    /// The account's own channel (the first one Moomu lists).
+    pub async fn channel(&self) -> Result<MoomuChannel> {
         let resp = self.http.get(format!("{}/v1/me", self.base)).bearer_auth(&self.token).send().await?;
         let me: Value = check(resp).await?.json().await?;
         let first = me
@@ -134,11 +134,11 @@ impl SylvaClient {
             .and_then(Value::as_array)
             .and_then(|c| c.first())
             .cloned()
-            .ok_or_else(|| Error::Other("this Sylva account has no channel yet".into()))?;
+            .ok_or_else(|| Error::Other("this Moomu account has no channel yet".into()))?;
         Ok(serde_json::from_value(first)?)
     }
 
-    /// Activity, newest first: everything but chat, as every Sylva list shows it.
+    /// Activity, newest first: everything but chat, as every Moomu list shows it.
     /// Returns the events and the newest sequence number the server has.
     pub async fn history(&self, key: &str, limit: u32) -> Result<(Vec<Activity>, u64)> {
         let resp = self
@@ -153,7 +153,7 @@ impl SylvaClient {
         let events = body
             .get("events")
             .and_then(Value::as_array)
-            .map(|list| list.iter().filter_map(from_sylva).collect())
+            .map(|list| list.iter().filter_map(from_moomu).collect())
             .unwrap_or_default();
         Ok((events, head))
     }
@@ -248,7 +248,7 @@ fn enc(key: &str) -> String {
     key.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_')).collect()
 }
 
-/// The alert queue, as Sylva reports it.
+/// The alert queue, as Moomu reports it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlertState {
@@ -262,9 +262,9 @@ pub struct AlertState {
     pub overlays_connected: u64,
 }
 
-/// A Sylva event as Sylva Control's activity. Chat is left out. The id is the
+/// A Moomu event as Moomu Control's activity. Chat is left out. The id is the
 /// event's sequence number, which is what a replay takes.
-pub fn from_sylva(e: &Value) -> Option<Activity> {
+pub fn from_moomu(e: &Value) -> Option<Activity> {
     let seq = e.get("seq")?.as_u64()?;
     let text = |k: &str| e.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     let kind = match e.get("kind")?.as_str()? {
@@ -298,7 +298,8 @@ pub fn from_sylva(e: &Value) -> Option<Activity> {
         sender: text("sender"),
         redemption: text("redemption"),
         raw: e.get("raw").filter(|r| r.is_object()).cloned(),
-        test: e.get("platform").and_then(Value::as_str) == Some("sylva"),
+        // The server still names its own events "sylva" on the wire; "moomu" is read too.
+        test: matches!(e.get("platform").and_then(Value::as_str), Some("sylva" | "moomu")),
         received_at: e.get("receivedAt").and_then(Value::as_i64),
     })
 }
@@ -309,7 +310,7 @@ pub enum LiveStatus {
     Connecting,
     Live,
     Reconnecting { reason: String },
-    /// Sylva no longer accepts the token (the app was removed). Sign in again.
+    /// Moomu no longer accepts the token (the app was removed). Sign in again.
     Unauthorized,
 }
 
@@ -326,7 +327,7 @@ pub enum LiveEvent {
 /// Live activity until `cancel` fires. Reconnects on its own and asks for
 /// everything after the last event it saw, so nothing is missed in between.
 pub async fn run_live(
-    client: SylvaClient,
+    client: MoomuClient,
     key: String,
     mut last_seq: u64,
     tx: mpsc::Sender<LiveEvent>,
@@ -365,7 +366,7 @@ pub async fn run_live(
 }
 
 async fn session(
-    client: &SylvaClient,
+    client: &MoomuClient,
     key: &str,
     last_seq: &mut u64,
     tx: &mpsc::Sender<LiveEvent>,
@@ -400,7 +401,7 @@ async fn session(
         tokio::select! {
             _ = ping.tick() => {
                 if heard.elapsed() > QUIET_LIMIT {
-                    return Err(Error::Other("Sylva went quiet".into()));
+                    return Err(Error::Other("Moomu went quiet".into()));
                 }
                 sink.send(Message::Text(PING.into())).await.map_err(|e| Error::Other(e.to_string()))?;
             }
@@ -431,7 +432,7 @@ async fn session(
                         if let Some(seq) = frame.get("seq").and_then(Value::as_u64) {
                             *last_seq = (*last_seq).max(seq);
                         }
-                        if let Some(a) = from_sylva(&frame) {
+                        if let Some(a) = from_moomu(&frame) {
                             let _ = tx.send(LiveEvent::Activity(Box::new(a))).await;
                         }
                     }
@@ -448,7 +449,7 @@ mod tests {
 
     #[test]
     fn maps_events_and_skips_chat() {
-        let a = from_sylva(&json!({
+        let a = from_moomu(&json!({
             "type": "event", "seq": 42, "receivedAt": 1, "id": "x", "channel": "twitch:1", "platform": "twitch",
             "kind": "cheer", "rawType": "channel.cheer", "createdAt": "2026-11-26T00:00:00Z",
             "actor": { "id": "1", "login": "maple", "displayName": "Maple" }, "amount": 100.0, "gifted": false,
@@ -459,8 +460,8 @@ mod tests {
         assert_eq!(a.kind, ActivityKind::Cheer);
         assert_eq!(a.display_name.as_deref(), Some("Maple"));
         assert!(!a.test);
-        assert!(from_sylva(&json!({ "seq": 1, "kind": "chat" })).is_none());
-        let t = from_sylva(&json!({ "seq": 2, "kind": "follow", "platform": "sylva" })).unwrap();
+        assert!(from_moomu(&json!({ "seq": 1, "kind": "chat" })).is_none());
+        let t = from_moomu(&json!({ "seq": 2, "kind": "follow", "platform": "sylva" })).unwrap();
         assert!(t.test);
     }
 }

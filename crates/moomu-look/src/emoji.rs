@@ -28,7 +28,7 @@ pub fn url_of(g: &str) -> Option<String> {
     let keep_fe0f = g.contains('\u{200d}');
     let hex: Vec<String> = g.chars().filter(|c| keep_fe0f || *c != '\u{fe0f}').map(|c| format!("{:x}", c as u32)).collect();
     // A debug build can point at a local folder of pictures, for trying this without a network.
-    let base = if cfg!(debug_assertions) { std::env::var("SYLVA_EMOJI_BASE").ok() } else { None };
+    let base = if cfg!(debug_assertions) { std::env::var("MOOMU_EMOJI_BASE").ok() } else { None };
     Some(format!("{}/{}.png", base.as_deref().unwrap_or(TWEMOJI), hex.join("-")))
 }
 

@@ -4,11 +4,11 @@
 name = "pine"
 version.workspace = true
 edition.workspace = true
-description = "Sylva Control: a desktop control room for Sylva streamers."
+description = "Moomu Control: a desktop control room for Moomu streamers."
 
 [dependencies]
 pine-core = { path = "../crates/pine-core" }
-sylva-look = { path = "../crates/sylva-look" }
+moomu-look = { path = "../crates/moomu-look" }
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "persistence", "wayland", "x11", "clipboard"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -30,16 +30,47 @@ raw-window-handle = "0.6"
 winresource = "0.1"
 
 [package.metadata.packager]
-product-name = "Sylva Control"
+product-name = "Moomu Control"
 identifier = "app.pine.desktop"
-publisher = "Sylva"
+publisher = "Moomu"
 category = "Utility"
-copyright = "Copyright 2026 Sylva"
+copyright = "Copyright 2026 Moomu"
 description = "A desktop control room for streamers."
-long-description = "Sylva Control shows your live viewers, alerts and channel activity, and lets you control alerts, overlays, song requests and your stream title from one window."
+long-description = "Moomu Control shows your live viewers, alerts and channel activity, and lets you control alerts, overlays, song requests and your stream title from one window."
 out-dir = "../dist"
 icons = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
-binaries = [{ path = "Sylva Control", main = true }]
+binaries = [{ path = "Moomu Control", main = true }]
 
 [package.metadata.packager.nsis]
 installer-mode = "currentUser"
+# Moomu Control used to be called Sylva Control, and before that Sylva Desktop and Cortex. Each
+# installer put the app in a folder named after the app, so an old install would stay beside this
+# one with its own shortcuts. This runs before the files are copied and removes any old install
+# with its own uninstaller, silently: its files, its shortcuts and its Apps list entry. Sign-ins
+# and settings stay, since they live under the app identifier (app.pine.desktop), which never
+# changed, and those uninstallers delete no app data. `_?=` makes ExecWait wait for the
+# uninstaller and leaves its own file behind, which is then deleted with the emptied folder.
+preinstall-section = '''
+!macro MOOMU_REMOVE_OLD_INSTALL NAME
+  ReadRegStr $R8 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}" "UninstallString"
+  ReadRegStr $R9 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}" "InstallLocation"
+  ${If} $R8 != ""
+    StrCpy $R7 $R9 1
+    ${If} $R7 == '"'
+      StrCpy $R9 $R9 -1 1
+    ${EndIf}
+    ${If} $R9 != ""
+    ${AndIf} $R9 != $INSTDIR
+      ExecWait '$R8 /S _?=$R9'
+      Delete "$R9\uninstall.exe"
+      RMDir "$R9"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Section MoomuRemoveOldInstalls
+  !insertmacro MOOMU_REMOVE_OLD_INSTALL "Sylva Control"
+  !insertmacro MOOMU_REMOVE_OLD_INSTALL "Sylva Desktop"
+  !insertmacro MOOMU_REMOVE_OLD_INSTALL "Cortex"
+SectionEnd
+'''

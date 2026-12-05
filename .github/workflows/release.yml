@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the Sylva Control installers with cargo-packager and publishes them as a GitHub Release
+# Builds the Moomu Control installers with cargo-packager and publishes them as a GitHub Release
 # named after the version in Cargo.toml. Run it by pushing a tag like v0.2.0, or by hand from
 # the Actions tab (it then tags the commit it built). With the TAURI_SIGNING_PRIVATE_KEY secret
 # set, it signs the update files and writes latest.json so installed copies update themselves.
@@ -47,10 +47,10 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       # Kick's and YouTube's apps, built in so Settings asks for no Client ID. When a secret is
       # not set, Settings asks for that platform's ID and secret instead.
-      SYLVA_KICK_CLIENT_ID: ${{ secrets.SYLVA_KICK_CLIENT_ID }}
-      SYLVA_KICK_CLIENT_SECRET: ${{ secrets.SYLVA_KICK_CLIENT_SECRET }}
-      SYLVA_YOUTUBE_CLIENT_ID: ${{ secrets.SYLVA_YOUTUBE_CLIENT_ID }}
-      SYLVA_YOUTUBE_CLIENT_SECRET: ${{ secrets.SYLVA_YOUTUBE_CLIENT_SECRET }}
+      MOOMU_KICK_CLIENT_ID: ${{ secrets.MOOMU_KICK_CLIENT_ID || secrets.SYLVA_KICK_CLIENT_ID }}
+      MOOMU_KICK_CLIENT_SECRET: ${{ secrets.MOOMU_KICK_CLIENT_SECRET || secrets.SYLVA_KICK_CLIENT_SECRET }}
+      MOOMU_YOUTUBE_CLIENT_ID: ${{ secrets.MOOMU_YOUTUBE_CLIENT_ID || secrets.SYLVA_YOUTUBE_CLIENT_ID }}
+      MOOMU_YOUTUBE_CLIENT_SECRET: ${{ secrets.MOOMU_YOUTUBE_CLIENT_SECRET || secrets.SYLVA_YOUTUBE_CLIENT_SECRET }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     steps:
       - uses: actions/checkout@v4
@@ -76,12 +76,12 @@ jobs:
           # copies run from a git checkout still build; installs get the name Tauri gave them.
           mkdir -p target/release
           ext=""; [ "$RUNNER_OS" = Windows ] && ext=.exe
-          name="Sylva Control"
+          name="Moomu Control"
           if [ "$RUNNER_OS" = Linux ]; then
             # cargo-packager's AppImage step cannot find a binary whose name has a space, and
             # Linux installs never had Tauri's name to keep, so use a plain one there.
-            name=sylva-control
-            sed -i 's/path = "Sylva Control"/path = "sylva-control"/' app/Cargo.toml
+            name=moomu-control
+            sed -i 's/path = "Moomu Control"/path = "moomu-control"/' app/Cargo.toml
           fi
           cp "target/${{ matrix.target }}/release/pine$ext" "target/release/$name$ext"
       - name: Package
@@ -105,17 +105,17 @@ jobs:
           mkdir out
           case "${{ matrix.target }}" in
             x86_64-pc-windows-msvc)
-              cp dist/*-setup.exe "out/Sylva-Control_${v}_x64-setup.exe"
-              update="out/Sylva-Control_${v}_x64-setup.exe" ;;
+              cp dist/*-setup.exe "out/Moomu-Control_${v}_x64-setup.exe"
+              update="out/Moomu-Control_${v}_x64-setup.exe" ;;
             *-apple-darwin)
               arch=$([ "${{ matrix.target }}" = aarch64-apple-darwin ] && echo aarch64 || echo x64)
-              cp dist/*.dmg "out/Sylva-Control_${v}_${arch}.dmg"
-              tar -czf "out/Sylva-Control_${arch}.app.tar.gz" -C dist "Sylva Control.app"
-              update="out/Sylva-Control_${arch}.app.tar.gz" ;;
+              cp dist/*.dmg "out/Moomu-Control_${v}_${arch}.dmg"
+              tar -czf "out/Moomu-Control_${arch}.app.tar.gz" -C dist "Moomu Control.app"
+              update="out/Moomu-Control_${arch}.app.tar.gz" ;;
             *-linux-gnu)
-              cp dist/*.deb "out/Sylva-Control_${v}_amd64.deb"
-              cp dist/*.AppImage "out/Sylva-Control_${v}_amd64.AppImage"
-              update="out/Sylva-Control_${v}_amd64.AppImage" ;;
+              cp dist/*.deb "out/Moomu-Control_${v}_amd64.deb"
+              cp dist/*.AppImage "out/Moomu-Control_${v}_amd64.AppImage"
+              update="out/Moomu-Control_${v}_amd64.AppImage" ;;
           esac
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx --yes @tauri-apps/cli@2 signer sign "$update"
@@ -123,7 +123,7 @@ jobs:
           ls -la out
       - uses: actions/upload-artifact@v4
         with:
-          name: sylva-control-${{ matrix.target }}
+          name: moomu-control-${{ matrix.target }}
           path: out/*
           if-no-files-found: error
 
@@ -152,8 +152,8 @@ jobs:
           base = f"https://github.com/{repo}/releases/download/{tag}/"
           files = {
               "windows-x86_64": ("*_x64-setup.exe", "nsis"),
-              "macos-aarch64": ("Sylva-Control_aarch64.app.tar.gz", "app"),
-              "macos-x86_64": ("Sylva-Control_x64.app.tar.gz", "app"),
+              "macos-aarch64": ("Moomu-Control_aarch64.app.tar.gz", "app"),
+              "macos-x86_64": ("Moomu-Control_x64.app.tar.gz", "app"),
               "linux-x86_64": ("*.AppImage", "appimage"),
           }
           platforms = {}
@@ -169,7 +169,7 @@ jobs:
           platforms["darwin-x86_64"] = platforms["macos-x86_64"]
           latest = {
               "version": tag.lstrip("v"),
-              "notes": f"Sylva Control {tag.lstrip('v')}",
+              "notes": f"Moomu Control {tag.lstrip('v')}",
               "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "platforms": platforms,
           }
@@ -182,11 +182,11 @@ jobs:
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Sylva Control ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
+          name: Moomu Control ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
           body: |
-            Windows: download `Sylva-Control_*_x64-setup.exe` and run it. It is not code signed yet, so if SmartScreen warns, click More info, then Run anyway.
-            macOS: the `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel). Not notarized yet: the first time, right click Sylva Control in Applications and choose Open.
+            Windows: download `Moomu-Control_*_x64-setup.exe` and run it. It is not code signed yet, so if SmartScreen warns, click More info, then Run anyway.
+            macOS: the `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel). Not notarized yet: the first time, right click Moomu Control in Applications and choose Open.
             Linux: the `.AppImage` or `.deb`.
-            Already have Sylva Control, Sylva Desktop or Cortex installed? It updates itself: click Update at the top when it appears.
+            Already have Sylva Control (Moomu Control's old name), Sylva Desktop or Cortex installed? It updates itself: click Update at the top when it appears.
           files: out/*
           fail_on_unmatched_files: true

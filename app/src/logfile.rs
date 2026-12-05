@@ -1,9 +1,9 @@
-//! A small log file next to Sylva Control's saved settings, so a lost sign-in or a failed
+//! A small log file next to Moomu Control's saved settings, so a lost sign-in or a failed
 //! request can be explained afterwards. It never holds tokens: the clients only log what
-//! happened and what Twitch or Sylva answered.
+//! happened and what Twitch or Moomu answered.
 //!
-//! `sylva-control.log` keeps about 512 KB; when it grows past that it moves to
-//! `sylva-control.old.log` and a new file starts.
+//! `moomu-control.log` keeps about 512 KB; when it grows past that it moves to
+//! `moomu-control.old.log` and a new file starts.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -67,19 +67,19 @@ impl log::Log for FileLog {
 
 /// Starts logging to the file. Does nothing when there is nowhere to write.
 pub fn init() {
-    let Some(dir) = eframe::storage_dir("Sylva Control") else {
+    let Some(dir) = eframe::storage_dir("Moomu Control") else {
         return;
     };
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let path = dir.join("sylva-control.log");
+    let path = dir.join("moomu-control.log");
     let Some(file) = FileLog::open(&path) else {
         return;
     };
     let logger = Box::new(FileLog { path, file: Mutex::new(Some(file)) });
     if log::set_boxed_logger(logger).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
-        log::info!("Sylva Control {} started", env!("CARGO_PKG_VERSION"));
+        log::info!("Moomu Control {} started", env!("CARGO_PKG_VERSION"));
     }
 }

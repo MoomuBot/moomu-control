@@ -1,8 +1,8 @@
 //! Kick, through its official public API: sign-in (OAuth 2.1 with PKCE and a browser that
 //! comes back to this computer), where the stream stands, and the title and category.
 //!
-//! Kick sends follows, subs and gifts only to a server by webhook, so those reach Sylva
-//! Control through Sylva's feed, not from here. Kick has no public follower count.
+//! Kick sends follows, subs and gifts only to a server by webhook, so those reach Moomu
+//! Control through Moomu's feed, not from here. Kick has no public follower count.
 //!
 //! References: docs.kick.com (OAuth 2.1, Channels, Categories), github.com/KickEngineering/KickDevDocs.
 
@@ -21,12 +21,12 @@ pub const SCOPES: &str = "user:read channel:read channel:write";
 
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        .user_agent(concat!("SylvaControl/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("MoomuControl/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .build()?)
 }
 
-/// The page that asks the streamer to approve Sylva Control on Kick.
+/// The page that asks the streamer to approve Moomu Control on Kick.
 pub fn authorize_url(id_base: &str, client_id: &str, redirect_uri: &str, challenge: &str, state: &str) -> String {
     let mut u = url::Url::parse(&format!("{id_base}/oauth/authorize")).expect("a valid base");
     u.query_pairs_mut()

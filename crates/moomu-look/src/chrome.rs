@@ -1,4 +1,4 @@
-//! The frameless window: Sylva's title bar (leaf, wordmark, app name, window buttons, drag to
+//! The frameless window: Moomu's title bar (mark, wordmark, app name, window buttons, drag to
 //! move, double click to maximize) and resizing from the edges.
 
 use crate::icons::Icons;
@@ -61,9 +61,9 @@ impl Buttons {
     };
 }
 
-/// Draws the 48 tall title bar: the leaf and "Sylva" 16px from the left, the app name after it
+/// Draws the 48 tall title bar: the mark and "Moomu" 16px from the left, the app name after it
 /// in muted, the window buttons at the right. No fill and no line. `before_drag` runs just
-/// before a drag starts (Sylva Control uses it on Windows so a snapped window keeps its size).
+/// before a drag starts (Moomu Control uses it on Windows so a snapped window keeps its size).
 /// Returns true when close was pressed; the caller decides what closing means.
 pub fn titlebar(
     ui: &mut egui::Ui,
@@ -90,8 +90,8 @@ pub fn titlebar(
     let painter = ui.painter().clone();
     let cy = rect.center().y;
     let x = rect.left() + 16.0;
-    // The logo (leaf and "Sylva" in the text colour), then the app's name, muted.
-    let lw = icons.lockup(&painter, x, cy, 14.0, p.ink);
+    // The logo (mark and "Moomu" in the text colour), then the app's name, muted.
+    let lw = icons.lockup(&painter, x, cy, 16.0, p.ink);
     if !app.is_empty() {
         let g = painter.layout_no_wrap(app.to_string(), hd(14.0, 400), p.muted);
         painter.galley(pos2(x + lw + 8.0, cy - g.size().y / 2.0), g, p.muted);

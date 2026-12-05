@@ -1,4 +1,4 @@
-//! The activity model the window shows, for Sylva's history and its live socket.
+//! The activity model the window shows, for Moomu's history and its live socket.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -38,13 +38,13 @@ pub struct Activity {
     pub gifted: bool,
     pub sender: Option<String>,
     pub redemption: Option<String>,
-    /// The platform's own payload, for events Sylva Control words from its fields
-    /// (ad breaks, polls, predictions). Only Sylva sends it.
+    /// The platform's own payload, for events Moomu Control words from its fields
+    /// (ad breaks, polls, predictions). Only Moomu sends it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<Value>,
     /// A test event from a "Try it" button. It leaves the feed after 30 seconds.
     pub test: bool,
-    /// When the server got it, in Unix milliseconds. Only Sylva sends it.
+    /// When the server got it, in Unix milliseconds. Only Moomu sends it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub received_at: Option<i64>,
 }

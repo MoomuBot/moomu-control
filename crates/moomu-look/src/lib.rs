@@ -1,5 +1,5 @@
-//! Sylva's look for native apps, shared by Sylva Control and Sylva Chat: the colors, type and
-//! radii of Sylva's website, its icons, and the controls (buttons, switches, fields, tiles,
+//! Moomu's look for native apps, shared by Moomu Control and Moomu Chat: the colors, type and
+//! radii of Moomu's website, its icons, and the controls (buttons, switches, fields, tiles,
 //! toasts and the frameless window's title bar) drawn by hand with egui.
 
 pub mod chrome;
