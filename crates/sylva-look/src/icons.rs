@@ -179,7 +179,15 @@ const WINDOW: &[(&str, &str)] = &[
     ("wx", r#"<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>"#),
 ];
 
-const LEAF: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="18.364 12 27.273 40"><path d="M32 12c-9 8-13 17-13 25a13 13 0 0 0 26 0c0-8-4-17-13-25z" fill="#ff5c1a"/><path d="M32 22v30M32 38l-7-6M32 44l7-6" stroke="#1a1617" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>"##;
+/// Sylva's leaf, alone: 501.2 by 732.4 units, drawn in one colour (tinted at paint).
+const LEAF: &str = include_str!("../assets/logo/leaf.svg");
+/// The leaf and the Blade wordmark, small spacing, as one picture. The box is 922.9 units tall:
+/// the leaf and capitals fill the top 732.4, the y's tail the rest.
+const LOCKUP: &str = include_str!("../assets/logo/lockup.svg");
+const LEAF_W: f32 = 501.2;
+const LEAF_H: f32 = 732.4;
+const LOCKUP_W: f32 = 3384.6;
+const LOCKUP_H: f32 = 922.9;
 
 pub struct Icons {
     ctx: egui::Context,
@@ -300,11 +308,39 @@ impl Icons {
         ))
     }
 
-    /// Sylva's leaf in its own colors, fit into `rect` (it is 27 by 40 units).
-    pub fn leaf(&self, p: &egui::Painter, rect: Rect) {
+    /// Sylva's leaf in one colour, as tall as fits in `rect` and centered in it.
+    pub fn leaf(&self, p: &egui::Painter, rect: Rect, tint: Color32) {
+        let h = rect.height().min(rect.width() * LEAF_H / LEAF_W);
+        self.picture(p, "leaf", LEAF, LEAF_W / LEAF_H, h, rect.center(), tint);
+    }
+
+    /// The logo: the leaf with "Sylva" after it, in one colour. `height` is the leaf's height
+    /// (the capitals are a hair shorter); the left edge of the leaf sits at `left` and its middle
+    /// on `cy`. Returns the width it takes, to the end of the "a".
+    pub fn lockup(&self, p: &egui::Painter, left: f32, cy: f32, height: f32, tint: Color32) -> f32 {
+        let s = height / LEAF_H;
+        let (w, h) = (LOCKUP_W * s, LOCKUP_H * s);
+        // The picture runs below the leaf for the y's tail; center the leaf, not the picture.
+        let center = pos2(left + w / 2.0, cy - height / 2.0 + h / 2.0);
+        self.picture(p, "lockup", LOCKUP, LOCKUP_W / LOCKUP_H, h, center, tint);
+        w
+    }
+
+    /// A one-colour picture `height` points tall, centered on `center`, snapped to pixels.
+    #[allow(clippy::too_many_arguments)]
+    fn picture(
+        &self,
+        p: &egui::Painter,
+        name: &str,
+        svg: &str,
+        aspect: f32,
+        height: f32,
+        center: Pos2,
+        tint: Color32,
+    ) {
         let ppp = self.ctx.pixels_per_point();
-        let px = (rect.height() * ppp).round().clamp(4.0, 512.0) as u32;
-        let key = ("leaf".to_string(), px, 0);
+        let px = (height * ppp).round().clamp(4.0, 1024.0) as u32;
+        let key = (name.to_string(), px, 0);
         let tex = {
             let mut cache = match self.cache.lock() {
                 Ok(c) => c,
@@ -315,9 +351,9 @@ impl Icons {
                 .or_insert_with(|| {
                     rasterize(
                         &self.ctx,
-                        "leaf",
-                        LEAF,
-                        (px as f32 * 27.273 / 40.0).round().max(1.0) as u32,
+                        name,
+                        svg,
+                        (px as f32 * aspect).round().max(1.0) as u32,
                         px,
                     )
                 })
@@ -325,7 +361,7 @@ impl Icons {
         };
         let Some(tex) = tex else { return };
         let size = vec2(tex.size()[0] as f32 / ppp, tex.size()[1] as f32 / ppp);
-        let r = Rect::from_center_size(rect.center(), size);
+        let r = Rect::from_center_size(center, size);
         let r = Rect::from_min_size(
             pos2((r.min.x * ppp).round() / ppp, (r.min.y * ppp).round() / ppp),
             size,
@@ -334,7 +370,7 @@ impl Icons {
             tex.id(),
             r,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            Color32::WHITE,
+            tint,
         );
     }
 
@@ -395,6 +431,9 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(resvg::usvg::Tree::from_str(LEAF, &resvg::usvg::Options::default()).is_ok());
+        for svg in [LEAF, LOCKUP] {
+            let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default());
+            assert!(tree.is_ok());
+        }
     }
 }

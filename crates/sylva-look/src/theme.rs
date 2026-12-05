@@ -2,12 +2,13 @@
 //! dark set, the five hues (ember, lilac, sun, moss, blue) as bright fills with deep ink, and
 //! the Stack Sans type with Geist Mono for times and counts.
 //!
-//! Ember fills only what is selected or on. The other hues mark kinds of things (subs, bits,
-//! tips, raids, state). Lines are for fields, switches, focus and the hairlines between rows;
-//! everything else is told apart by layout and fill.
+//! The look follows Sylva's dashboard: white paper or near-black, cool neutral greys, ink text.
+//! What is selected or on gets a soft grey pill and medium-weight ink, never a hue. The hues
+//! mark kinds of things (subs, bits, tips, raids, state). Lines are for fields, switches, focus
+//! and the hairlines between rows; everything else is told apart by layout and fill.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 /// One full set of colors. `Palette::dark()` and `Palette::light()` are the two sets.
@@ -64,33 +65,35 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 /// Ink on ember and the bright hues, in both sets.
-pub const ON: Color32 = rgb(0x1a1617);
+pub const ON: Color32 = rgb(0x191a1c);
 
 impl Palette {
+    /// Dark: the light greys turned down, as on Sylva's dashboard.
     pub const fn dark() -> Self {
         Self {
             dark: true,
-            paper: rgb(0x161213),
-            surface: rgb(0x1e191a),
-            sunk: rgb(0x110e0f),
-            raised: rgb(0x252021),
-            bar: rgb(0x2b2526),
-            barh: rgb(0x383132),
-            barp: rgb(0x453d3e),
-            line: rgb(0x3d3536),
-            edge: rgb(0x8c827b),
-            ink: rgb(0xf3efe6),
-            ink2: rgb(0xd4ccc1),
-            muted: rgb(0xa99f97),
-            steel: rgb(0x283140),
-            strip: rgb(0x6b7588),
+            paper: rgb(0x141516),
+            surface: rgb(0x141516),
+            sunk: rgb(0x0f1011),
+            raised: rgb(0x1c1d1f),
+            bar: rgb(0x222427),
+            barh: rgb(0x2c2f32),
+            barp: rgb(0x373a3e),
+            line: rgb(0x2a2d30),
+            edge: rgb(0x7d838a),
+            ink: rgb(0xececed),
+            ink2: rgb(0xc7cacd),
+            muted: rgb(0x9b9fa5),
+            steel: rgb(0x232a34),
+            strip: rgb(0x5d6878),
             red: rgb(0x8f1f33),
             onred: rgb(0xfaf8f3),
             danger: rgb(0xff8577),
             focusbar: rgb(0xff5c1a),
-            side: rgb(0x1e191a),
-            pane: rgb(0x161213),
-            panel: rgb(0x252021),
+            side: rgb(0x141516),
+            pane: rgb(0x141516),
+            panel: rgb(0x1c1d1f),
+            // rgba(0,0,0,.48), premultiplied.
             shade: Color32::from_rgba_premultiplied(0, 0, 0, 122),
             ember: Hue {
                 bright: rgb(0xff5c1a),
@@ -120,32 +123,33 @@ impl Palette {
         }
     }
 
+    /// Light: white paper and cool neutral greys, as on Sylva's dashboard.
     pub const fn light() -> Self {
         Self {
             dark: false,
-            paper: rgb(0xf3f0e8),
-            surface: rgb(0xfaf8f3),
-            sunk: rgb(0xe9e5db),
-            raised: rgb(0xfaf8f3),
-            bar: rgb(0xe4e0d6),
-            barh: rgb(0xd9d4c8),
-            barp: rgb(0xcec8ba),
-            line: rgb(0xd4cec2),
-            edge: rgb(0x857d72),
-            ink: rgb(0x1a1617),
-            ink2: rgb(0x3d3638),
-            muted: rgb(0x5f585a),
-            steel: rgb(0xc6d0e0),
-            strip: rgb(0xc6d0e0),
+            paper: rgb(0xffffff),
+            surface: rgb(0xffffff),
+            sunk: rgb(0xf6f7f8),
+            raised: rgb(0xffffff),
+            bar: rgb(0xf1f2f3),
+            barh: rgb(0xe7e8ea),
+            barp: rgb(0xdcdee1),
+            line: rgb(0xe3e5e8),
+            edge: rgb(0x8a8f96),
+            ink: rgb(0x191a1c),
+            ink2: rgb(0x3c3f44),
+            muted: rgb(0x5f646a),
+            steel: rgb(0xe7ebf1),
+            strip: rgb(0xc9d1dc),
             red: rgb(0x6b1424),
             onred: rgb(0xfaf8f3),
             danger: rgb(0x6b1424),
             focusbar: rgb(0xe04100),
-            side: rgb(0xe9e5db),
-            pane: rgb(0xf3f0e8),
-            panel: rgb(0xfaf8f3),
-            // rgba(26,22,23,.16), premultiplied.
-            shade: Color32::from_rgba_premultiplied(4, 4, 4, 41),
+            side: rgb(0xffffff),
+            pane: rgb(0xffffff),
+            panel: rgb(0xf6f7f8),
+            // rgba(25,26,28,.12), premultiplied.
+            shade: Color32::from_rgba_premultiplied(3, 3, 3, 31),
             ember: Hue {
                 bright: rgb(0xff5c1a),
                 deep: rgb(0x6b1424),
@@ -235,10 +239,75 @@ fn fam(base: &str, weight: u16) -> String {
     format!("{base}{w}")
 }
 
-/// Follows the system's light or dark setting (dark unless the system says light), and keeps
-/// egui's own widgets in step. Cheap to call every frame.
+/// Which look the app uses: the system's, or one picked in Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Choice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Choice {
+    pub const ALL: [Choice; 3] = [Choice::System, Choice::Light, Choice::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Choice::System => "System",
+            Choice::Light => "Light",
+            Choice::Dark => "Dark",
+        }
+    }
+
+    /// The word saved in settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            Choice::System => "system",
+            Choice::Light => "light",
+            Choice::Dark => "dark",
+        }
+    }
+
+    /// Reads a saved word; anything unknown means System.
+    pub fn from_key(s: &str) -> Choice {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "light" => Choice::Light,
+            "dark" => Choice::Dark,
+            _ => Choice::System,
+        }
+    }
+}
+
+static CHOICE: AtomicU8 = AtomicU8::new(0);
+
+pub fn choice() -> Choice {
+    match CHOICE.load(Ordering::Relaxed) {
+        1 => Choice::Light,
+        2 => Choice::Dark,
+        _ => Choice::System,
+    }
+}
+
+pub fn set_choice(c: Choice) {
+    CHOICE.store(
+        match c {
+            Choice::System => 0,
+            Choice::Light => 1,
+            Choice::Dark => 2,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// Follows the look picked in Settings, or the system's light or dark setting when none is
+/// picked (dark unless the system says light), and keeps egui's own widgets in step. Cheap to
+/// call every frame.
 pub fn follow_system(ctx: &egui::Context) {
-    let dark = ctx.system_theme() != Some(egui::Theme::Light);
+    let dark = match choice() {
+        Choice::Light => false,
+        Choice::Dark => true,
+        Choice::System => ctx.system_theme() != Some(egui::Theme::Light),
+    };
     if dark != IS_DARK.load(Ordering::Relaxed)
         || !ctx.data(|d| {
             d.get_temp::<bool>(egui::Id::unique("sylva-look-styled"))
@@ -350,10 +419,11 @@ fn style(ctx: &egui::Context) {
         v.faint_bg_color = p.surface;
         v.override_text_color = Some(p.ink);
         v.hyperlink_color = p.ink;
+        // Selected text: a soft wash of the text colour, as on the site.
         v.selection.bg_fill = if p.dark {
-            Color32::from_rgba_unmultiplied(0xff, 0x5c, 0x1a, 80)
+            Color32::from_rgba_unmultiplied(0xec, 0xec, 0xed, 51)
         } else {
-            Color32::from_rgba_unmultiplied(0xff, 0x5c, 0x1a, 64)
+            Color32::from_rgba_unmultiplied(0x19, 0x1a, 0x1c, 36)
         };
         v.selection.stroke.color = p.ink;
         v.text_cursor.stroke.color = p.ink;
@@ -463,6 +533,16 @@ mod tests {
         assert_eq!(fam("hd", 400), "hd4");
         assert_eq!(fam("hd", 500), "hd5");
         assert_eq!(fam("tx", 600), "tx6");
+    }
+
+    #[test]
+    fn theme_choice_round_trips() {
+        for c in Choice::ALL {
+            assert_eq!(Choice::from_key(c.key()), c);
+        }
+        assert_eq!(Choice::from_key("Dark "), Choice::Dark);
+        assert_eq!(Choice::from_key("purple"), Choice::System);
+        assert_eq!(Choice::from_key(""), Choice::System);
     }
 
     #[test]

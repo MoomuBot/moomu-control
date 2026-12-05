@@ -15,13 +15,15 @@ enum Row {
     AdBar,
     Actions,
     Compact,
+    Theme,
     Reload,
     Version,
 }
 
-const ROWS: [Row; 7] = [
+const ROWS: [Row; 8] = [
     Row::Sylva,
     Row::Twitch,
+    Row::Theme,
     Row::AdBar,
     Row::Actions,
     Row::Compact,
@@ -33,7 +35,7 @@ impl Row {
     fn pane(self) -> Pane {
         match self {
             Row::Sylva | Row::Twitch => Pane::Accounts,
-            Row::AdBar | Row::Actions | Row::Compact | Row::Reload => Pane::Display,
+            Row::Theme | Row::AdBar | Row::Actions | Row::Compact | Row::Reload => Pane::Display,
             Row::Version => Pane::About,
         }
     }
@@ -43,6 +45,7 @@ impl Row {
         match self {
             Row::Sylva => "Sylva account sign in sign out",
             Row::Twitch => "Twitch account connect disconnect reconnect client id",
+            Row::Theme => "Theme appearance look light dark mode system",
             Row::AdBar => "Ad break countdown time left until the next Twitch ad break on Home",
             Row::Actions => "Quick actions mute pause skip alerts run ads dock",
             Row::Compact => "Compact rows smaller activity rows so more fit",
@@ -63,7 +66,7 @@ const PANES: [(Pane, &str, &str, &str); 3] = [
         Pane::Display,
         "Display",
         "sliders",
-        "What Home shows and how much room it takes.",
+        "How Sylva Control looks, what Home shows and how much room it takes.",
     ),
     (Pane::About, "About", "about", "Version and updates."),
 ];
@@ -167,17 +170,14 @@ impl App {
             }
             Rect::from_min_max(pos2(side.right(), body.top()), body.max)
         };
-        let nw = if narrow { 0 } else { 8 };
-        ui.painter().rect_filled(
-            content,
-            CornerRadius {
-                nw,
-                ne: 0,
-                sw: 0,
-                se: 0,
-            },
-            pl.pane,
-        );
+        ui.painter().rect_filled(content, CornerRadius::ZERO, pl.pane);
+        // A hairline between the sections and the pane, or under them when they sit on top.
+        let edge = if narrow {
+            [content.left_top(), content.right_top()]
+        } else {
+            [content.left_top(), content.left_bottom()]
+        };
+        ui.painter().line_segment(edge, Stroke::new(1.0, pl.line));
         ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
             ui.set_clip_rect(content.intersect(ui.clip_rect()));
             egui::ScrollArea::vertical()
@@ -214,7 +214,7 @@ impl App {
         }
     }
 
-    /// One section in the list: a 32 tall pill in a 44 row, ember while open.
+    /// One section in the list: a 32 tall pill in a 44 row, soft grey with medium ink while open.
     fn nav_item(&mut self, ui: &mut egui::Ui, row: Rect, pane: Pane, label: &str, icon: &str) {
         let pl = *pal();
         let resp = ui.interact(row, Id::unique(("nav", label)), Sense::click());
@@ -225,7 +225,7 @@ impl App {
         );
         let p = ui.painter();
         let (fill, ink) = if open {
-            (pl.ember.bright, ON)
+            (pl.barh, pl.ink)
         } else if resp.is_pointer_button_down_on() {
             (pl.barp, pl.ink)
         } else if resp.hovered() {
@@ -246,13 +246,19 @@ impl App {
             pill.left() + 8.0 + 16.0 + 8.0,
             pill.top(),
             32.0,
-            w::line(p, label, tx(14.0, 400), ink, pill.width() - 48.0),
+            w::line(
+                p,
+                label,
+                tx(14.0, if open { 500 } else { 400 }),
+                ink,
+                pill.width() - 48.0,
+            ),
         );
         if pane == Pane::About && self.update.is_some() {
             p.circle_filled(
                 pos2(pill.right() - 12.0, pill.center().y),
                 4.0,
-                if open { ON } else { pl.moss.text },
+                pl.moss.text,
             );
         }
         w::focus_ring(ui, &resp, pill, R_SM);
@@ -384,6 +390,11 @@ impl App {
                     (format!("Connected as {}", t.login), Some(desc), false)
                 }
             },
+            Row::Theme => (
+                "Theme".into(),
+                Some("System follows your computer".into()),
+                false,
+            ),
             Row::AdBar => (
                 "Ad break countdown".into(),
                 Some("Time left until the next Twitch ad break, on Home".into()),
@@ -483,7 +494,7 @@ impl App {
             Row::Sylva => {
                 p.rect_filled(tile, R_SM, pl.barh);
                 self.icons
-                    .leaf(&p, Rect::from_center_size(tile.center(), vec2(12.0, 18.0)));
+                    .leaf(&p, Rect::from_center_size(tile.center(), vec2(12.0, 18.0)), pl.ink);
                 lx = tile.right() + 16.0;
             }
             Row::Twitch => {
@@ -503,7 +514,21 @@ impl App {
             Row::Compact => switch_on = Some(self.prefs.compact),
             _ => {}
         }
-        if let Some(on) = switch_on {
+        if row == Row::Theme {
+            let sw = (r.width() * 0.5).clamp(168.0, 216.0);
+            let seg = Rect::from_min_size(pos2(right - sw, head.center().y - 16.0), vec2(sw, 32.0));
+            let labels = theme::Choice::ALL.map(theme::Choice::label);
+            let picked = theme::Choice::ALL
+                .iter()
+                .position(|c| *c == self.prefs.theme)
+                .unwrap_or(0);
+            if let Some(i) = w::segmented(ui, seg, Id::unique("pref-theme"), &labels, picked) {
+                if let Some(c) = theme::Choice::ALL.get(i) {
+                    self.prefs.theme = *c;
+                }
+            }
+            right -= sw + 16.0;
+        } else if let Some(on) = switch_on {
             let track =
                 Rect::from_min_size(pos2(right - 48.0, head.center().y - 12.0), vec2(48.0, 24.0));
             if w::switch(
