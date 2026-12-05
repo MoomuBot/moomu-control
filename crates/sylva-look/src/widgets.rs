@@ -6,8 +6,8 @@ use crate::icons::Icons;
 use crate::theme::*;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Key as EKey,
-    Rect, Response, Sense, Stroke, StrokeKind, UiBuilder,
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Galley, Id,
+    Key as EKey, Rect, Response, Sense, Stroke, StrokeKind, UiBuilder,
 };
 use std::sync::Arc;
 
@@ -251,12 +251,12 @@ impl<'a> Key<'a> {
         self.kind = KeyKind::Danger;
         self
     }
-    /// A toggle that is on, or a choice that is picked: ember.
+    /// A choice that is picked (a filter, an open pane): a soft grey pill with medium-weight ink.
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
         self
     }
-    /// A toggle that stays on, like Mute alerts: moss while on.
+    /// A toggle that stays on, like Mute alerts: filled with ink while on, like a switch.
     pub fn toggle(mut self, on: bool) -> Self {
         self.on = on;
         self.tog = true;
@@ -355,18 +355,19 @@ impl<'a> Key<'a> {
                 },
                 p.muted,
             )
+        } else if self.on && self.tog {
+            (if hover || down { p.ink2 } else { p.ink }, p.paper)
         } else if self.on {
             (
-                if self.tog {
-                    p.moss.bright
-                } else {
-                    p.ember.bright
+                match self.kind {
+                    KeyKind::Bar => p.barp,
+                    _ => p.barh,
                 },
-                ON,
+                p.ink,
             )
         } else {
             match self.kind {
-                KeyKind::Primary => (if hover || down { p.ink2 } else { p.ink }, p.surface),
+                KeyKind::Primary => (if hover || down { p.ink2 } else { p.ink }, p.paper),
                 KeyKind::Bar => (
                     if down {
                         p.barp
@@ -401,7 +402,12 @@ impl<'a> Key<'a> {
         };
         let painter = ui.painter().clone();
         painter.rect_filled(rect, R_SM, fill);
-        let g = painter.layout_no_wrap(self.text.to_string(), self.font.clone(), ink);
+        let font = if self.on && self.enabled {
+            medium(&self.font)
+        } else {
+            self.font.clone()
+        };
+        let g = painter.layout_no_wrap(self.text.to_string(), font.clone(), ink);
         let gap = if self.text.is_empty() || self.icon.is_none() {
             0.0
         } else {
@@ -441,7 +447,7 @@ impl<'a> Key<'a> {
                 })
             .max(1.0);
             let g = if g.size().x > max_w {
-                line(&painter, self.text, self.font.clone(), ink, max_w)
+                line(&painter, self.text, font.clone(), ink, max_w)
             } else {
                 g
             };
@@ -524,11 +530,8 @@ pub fn switch(
     let t = anim(ui.ctx(), id.with("anim"), on, 0.12);
     let painter = ui.painter();
     let track = Rect::from_min_size(track.min, vec2(48.0, 24.0));
-    painter.rect_filled(
-        track,
-        CornerRadius::same(12),
-        lerp(p.barh, p.moss.bright, t),
-    );
+    // Off: a grey track with an outline. On: an ink track with a paper knob.
+    painter.rect_filled(track, CornerRadius::same(12), lerp(p.barh, p.ink, t));
     if t < 1.0 {
         painter.rect_stroke(
             track,
@@ -538,10 +541,68 @@ pub fn switch(
         );
     }
     let knob = pos2(track.left() + 4.0 + 8.0 + 24.0 * t, track.center().y);
-    painter.circle_filled(knob, 8.0, lerp(p.ink2, p.moss.deep, t));
+    painter.circle_filled(knob, 8.0, lerp(p.ink2, p.paper, t));
     focus_ring(ui, &resp, track, CornerRadius::same(12));
     hand(ui, &resp);
     resp
+}
+
+/// A row of choices, one picked, as in Settings' Theme row. 32 tall on a grey track; the picked
+/// one is a paper chip with a hairline and medium-weight ink. Returns the newly picked index.
+pub fn segmented(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: Id,
+    options: &[&str],
+    picked: usize,
+) -> Option<usize> {
+    let p = *pal();
+    if options.is_empty() {
+        return None;
+    }
+    let rect = Rect::from_min_size(rect.min, vec2(rect.width(), 32.0));
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, R_SM, p.bar);
+    let w = rect.width() / options.len() as f32;
+    let mut out = None;
+    for (i, label) in options.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, 32.0));
+        let hit = Rect::from_center_size(r.center(), vec2(w, 44.0));
+        let resp = ui.interact(hit, id.with(i), Sense::click());
+        let on = i == picked;
+        if on {
+            painter.rect_filled(r, R_SM, p.paper);
+            painter.rect_stroke(r, R_SM, Stroke::new(1.0, p.line), StrokeKind::Inside);
+        } else if resp.is_pointer_button_down_on() {
+            painter.rect_filled(r, R_SM, p.barp);
+        } else if resp.hovered() {
+            painter.rect_filled(r, R_SM, p.barh);
+        }
+        let (font, ink) = if on {
+            (tx(14.0, 500), p.ink)
+        } else {
+            (tx(14.0, 400), p.ink2)
+        };
+        let g = painter.layout_no_wrap(label.to_string(), font, ink);
+        painter.galley(r.center() - g.size() / 2.0, g, ink);
+        focus_ring(ui, &resp, r, R_SM);
+        hand(ui, &resp);
+        if resp.clicked() && !on {
+            out = Some(i);
+        }
+    }
+    out
+}
+
+/// The same face one step heavier (400 to 500), for what is picked.
+fn medium(f: &FontId) -> FontId {
+    match &f.family {
+        FontFamily::Name(n) if n.ends_with('4') => FontId::new(
+            f.size,
+            FontFamily::Name(format!("{}5", &n[..n.len() - 1]).into()),
+        ),
+        _ => f.clone(),
+    }
 }
 
 // ---------- Text fields ----------

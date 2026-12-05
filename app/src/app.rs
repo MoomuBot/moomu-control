@@ -78,6 +78,8 @@ struct Prefs {
     adbar: bool,
     actions: bool,
     compact: bool,
+    /// Light, dark, or the system's look.
+    theme: theme::Choice,
 }
 
 impl Prefs {
@@ -85,6 +87,7 @@ impl Prefs {
         adbar: true,
         actions: true,
         compact: false,
+        theme: theme::Choice::System,
     };
 }
 
@@ -272,6 +275,12 @@ impl App {
             .filter(|s| activity::FILTERS.iter().any(|f| f.0 == s))
             .unwrap_or_else(|| "all".into());
         let demo = std::env::var_os("SYLVA_CONTROL_DEMO").is_some();
+        // The demo can be shown in either look (SYLVA_CONTROL_THEME=light or dark).
+        let theme_key = demo
+            .then(|| std::env::var("SYLVA_CONTROL_THEME").ok())
+            .flatten()
+            .or_else(|| prefs_raw.get("theme").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
         if !demo {
             let b = backend.clone();
             rt.spawn(b.restore());
@@ -290,6 +299,7 @@ impl App {
                 adbar: pref("adbar", d.adbar),
                 actions: pref("actions", d.actions),
                 compact: pref("compact", d.compact),
+                theme: theme::Choice::from_key(&theme_key),
             },
             show,
             twitch_client_id: get(K_CLIENT).unwrap_or_default(),
@@ -1399,7 +1409,7 @@ impl App {
         let x = body.center().x - cw / 2.0;
         let mut y = (body.center().y - h / 2.0).max(body.top() + 16.0);
         self.icons
-            .leaf(&painter, Rect::from_min_size(pos2(x, y), vec2(27.0, 40.0)));
+            .leaf(&painter, Rect::from_min_size(pos2(x, y), vec2(28.0, 40.0)), pal().ink);
         y += 40.0 + 24.0;
         let put = |g: Arc<egui::Galley>, y: &mut f32, after: f32| {
             let gh = g.size().y;
@@ -1443,6 +1453,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        theme::set_choice(self.prefs.theme);
         theme::follow_system(&ctx);
         if std::mem::take(&mut self.resize_once) {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(420.0, 760.0)));
@@ -1491,7 +1502,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(K_PAGE, self.page.key().into());
-        storage.set_string(K_PREFS, serde_json::json!({ "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.compact }).to_string());
+        storage.set_string(K_PREFS, serde_json::json!({ "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.compact, "theme": self.prefs.theme.key() }).to_string());
         storage.set_string(K_SHOW, self.show.clone());
         storage.set_string(K_CLIENT, self.twitch_client_id.clone());
         storage.set_string(K_LAYOUT, "2".into());

@@ -90,17 +90,11 @@ pub fn titlebar(
     let painter = ui.painter().clone();
     let cy = rect.center().y;
     let x = rect.left() + 16.0;
-    icons.leaf(
-        &painter,
-        Rect::from_center_size(pos2(x + 6.0, cy), vec2(12.0, 18.0)),
-    );
-    let word = painter.layout_no_wrap("Sylva".to_string(), nt(19.0), p.ink);
-    let wx = x + 12.0 + 8.0;
-    let ww = word.size().x;
-    painter.galley(pos2(wx, cy - word.size().y / 2.0), word, p.ink);
+    // The logo (leaf and "Sylva" in the text colour), then the app's name, muted.
+    let lw = icons.lockup(&painter, x, cy, 14.0, p.ink);
     if !app.is_empty() {
         let g = painter.layout_no_wrap(app.to_string(), hd(14.0, 400), p.muted);
-        painter.galley(pos2(wx + ww + 8.0, cy - g.size().y / 2.0), g, p.muted);
+        painter.galley(pos2(x + lw + 8.0, cy - g.size().y / 2.0), g, p.muted);
     }
     let mut r = rect.right();
     let mut next = || {
