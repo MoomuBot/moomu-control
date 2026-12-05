@@ -11,7 +11,7 @@ use pine_core::twitch::Category;
 const GAP: f32 = 32.0;
 
 /// How many rows the recent activity list holds.
-const RECENT: usize = 4;
+const RECENT: usize = 8;
 
 /// The open queue shows this many rows, and keeps their room when it has fewer.
 const QUEUE_ROWS: usize = 5;
@@ -196,12 +196,22 @@ impl App {
         }
     }
 
-    fn adbar(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w: f32) -> f32 {
+    fn adbar(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w0: f32) -> f32 {
         let pl = *pal();
         let p = ui.painter().clone();
+        let state = self.ad_state();
+        // While a break counts down or runs, the snooze key sits at the right of the bar in
+        // a slot of its own, so the bar keeps one width from countdown to break and back.
+        let w = match state {
+            AdBar::Idle(_) => w0,
+            _ => {
+                let kw = self.snooze_key(ui, x + w0, y, &state);
+                w0 - kw - 8.0
+            }
+        };
         let r = Rect::from_min_size(pos2(x, y), vec2(w, 44.0));
         p.rect_filled(r, CornerRadius::ZERO, pl.bar);
-        let (label, time, frac, hue) = match self.ad_state() {
+        let (label, time, frac, hue) = match state {
             AdBar::Idle(text) => {
                 w::galley_in(
                     &p,
@@ -250,6 +260,61 @@ impl App {
             );
         }
         44.0
+    }
+
+    /// The snooze key, right-aligned at `right`. Returns its width, which stays the same
+    /// whatever the key says.
+    fn snooze_key(&mut self, ui: &mut egui::Ui, right: f32, y: f32, state: &AdBar) -> f32 {
+        let left = self.ads.as_ref().map_or(0, |s| s.snooze_count);
+        let label = format!("Snooze · {left}");
+        let kw = Key::new("Snooze · 3")
+            .icon("snooze")
+            .measure(ui)
+            .x
+            .max(Key::new(&label).icon("snooze").measure(ui).x);
+        let busy = self.busy.contains("ads:snooze");
+        let allowed = self.twitch_allows(SCOPE_SNOOZE);
+        let now = wall_s();
+        let tip = match state {
+            AdBar::Running { .. } => "Ads are running now".to_string(),
+            _ if !allowed => "Reconnect Twitch to snooze ads".to_string(),
+            _ if left == 0 => match self
+                .ads
+                .as_ref()
+                .and_then(|s| s.snooze_refresh_at)
+                .filter(|t| (*t as f64) > now)
+            {
+                Some(t) => format!(
+                    "No snoozes left. Twitch gives one back in {}",
+                    format::clock(t as f64 - now)
+                ),
+                None => "No snoozes left right now".to_string(),
+            },
+            _ => format!(
+                "Push the next ad break back 5 minutes. {left} {} left",
+                if left == 1 { "snooze" } else { "snoozes" }
+            ),
+        };
+        let can = matches!(state, AdBar::Counting { left: l, .. } if *l > 0.0)
+            && !busy
+            && (left > 0 || !allowed);
+        let rect = Rect::from_min_size(pos2(right - kw, y), vec2(kw, 44.0));
+        let clicked = Key::new(&label)
+            .icon("snooze")
+            .enabled(can)
+            .tip(&tip)
+            .show_at(ui, &self.icons, rect, Id::unique("ad-snooze"))
+            .clicked();
+        if clicked {
+            if !allowed {
+                // Twitch has to allow it first.
+                self.open_twitch_dialog();
+            } else if self.busy.insert("ads:snooze".into()) {
+                let b = self.backend.clone();
+                self.run(b.snooze_ads());
+            }
+        }
+        kw
     }
 
     // ---------- Recent activity ----------

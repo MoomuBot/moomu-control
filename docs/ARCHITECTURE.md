@@ -52,7 +52,8 @@ app/                    The desktop app (Cargo package `pine`)
 
 Everything on Home that changes by itself keeps its space: the viewer slot is always 56 tall
 (count, "Checking", "Last live" or Reconnect), the ad bar is always there (counting, running or
-idle), Recent activity holds four rows, the song request block holds its now playing line and
+idle, with the snooze key in its own slot at the right while a break counts down or runs),
+Recent activity holds eight rows, the song request block holds its now playing line and
 the queue list holds a fixed height. Only a click (opening the queue, a dropdown) changes the
 layout. Toasts float over the top of the window, below the title bar, and never push anything.
 

@@ -35,12 +35,14 @@ const TEST_TTL: f64 = 30.0;
 const SCOPE_ADS: &str = "channel:read:ads";
 const SCOPE_EDIT: &str = "channel:manage:broadcast";
 const SCOPE_RUN_ADS: &str = "channel:edit:commercial";
-const SCOPE_FEATURES: [(&str, &str); 5] = [
+const SCOPE_SNOOZE: &str = "channel:manage:ads";
+const SCOPE_FEATURES: [(&str, &str); 6] = [
     (SCOPE_ADS, "ad breaks"),
     (SCOPE_EDIT, "title and category changes"),
     ("moderator:read:followers", "follower totals"),
     ("channel:read:subscriptions", "subscriber totals"),
     (SCOPE_RUN_ADS, "running ads"),
+    (SCOPE_SNOOZE, "snoozing ads"),
 ];
 const UPDATE_CHECK_S: f64 = 15.0 * 60.0;
 /// The dock: 8 above, two rows of 44 with 8 between, 16 below.
@@ -378,7 +380,7 @@ impl App {
         // a Client ID that is not Public, =scopes a missing permission, =offline an offline stream.
         let problem = std::env::var("SYLVA_CONTROL_DEMO_PROBLEM").ok();
         let health = match problem.as_deref() {
-            Some("scopes") => Health::MissingScopes(vec![SCOPE_RUN_ADS.into()]),
+            Some("scopes") => Health::MissingScopes(vec![SCOPE_RUN_ADS.into(), SCOPE_SNOOZE.into()]),
             Some("offline") | None => Health::Ok,
             Some(_) => Health::Lost,
         };
@@ -496,6 +498,7 @@ impl App {
                 last_ad_at: Some(wall - 1500),
                 duration: 90,
                 snooze_count: 2,
+                snooze_refresh_at: Some(wall + 1900),
                 ..Default::default()
             });
         }
@@ -1599,9 +1602,13 @@ mod tests {
         let m = vec![
             SCOPE_ADS.to_string(),
             SCOPE_RUN_ADS.to_string(),
+            SCOPE_SNOOZE.to_string(),
             "user:read:email".to_string(),
         ];
-        assert_eq!(join_and(&scope_features(&m)), "ad breaks and running ads");
+        assert_eq!(
+            join_and(&scope_features(&m)),
+            "ad breaks, running ads and snoozing ads"
+        );
         assert_eq!(join_and(&["a", "b", "c"]), "a, b and c");
     }
 }

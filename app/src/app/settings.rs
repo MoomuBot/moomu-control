@@ -46,7 +46,7 @@ impl Row {
             Row::Sylva => "Sylva account sign in sign out",
             Row::Twitch => "Twitch account connect disconnect reconnect client id",
             Row::Theme => "Theme appearance look light dark mode system",
-            Row::AdBar => "Ad break countdown time left until the next Twitch ad break on Home",
+            Row::AdBar => "Ad break countdown time left until the next Twitch ad break on Home snooze",
             Row::Actions => "Quick actions mute pause skip alerts run ads dock",
             Row::Compact => "Compact rows smaller activity rows so more fit",
             Row::Reload => "Reload overlays OBS browser sources",
@@ -626,7 +626,7 @@ impl App {
             *y += gh;
         };
         match self.pane {
-            Pane::Accounts => note(&mut y, "Twitch lets Sylva Control change your title and category, read your viewer count straight from Twitch and count down to ad breaks.", pl.muted),
+            Pane::Accounts => note(&mut y, "Twitch lets Sylva Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted),
             Pane::Display => {
                 y += 16.0;
                 let k = Key::new("Reset to defaults").quiet().small();
