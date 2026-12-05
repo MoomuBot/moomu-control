@@ -385,7 +385,7 @@ impl Backend {
         let _ = secrets::clear_se_jwt();
         if self.moomu.read().await.is_none() {
             match secrets::load_moomu() {
-                Ok(Some(token)) => match MoomuClient::new(token) {
+                Ok(Some(token)) => match MoomuClient::connect(token).await {
                     Ok(client) => match self.open_moomu(client).await {
                         Ok(()) => {}
                         Err(e) if e.is_unauthorized() => {
@@ -419,7 +419,8 @@ impl Backend {
             Ok(h) => h,
             Err(e) => return self.send(Ev::MoomuSignIn(Err(e.to_string()))),
         };
-        let code = match moomu::start_device_flow(&http, moomu::BASE).await {
+        let base = moomu::reachable_base(&http).await;
+        let code = match moomu::start_device_flow(&http, base).await {
             Ok(c) => c,
             Err(e) => return self.send(Ev::MoomuSignIn(Err(format!("Could not start sign-in: {e}")))),
         };
@@ -431,8 +432,8 @@ impl Backend {
             log::warn!("could not open the browser: {e}");
         }
         self.send(Ev::MoomuCode(code.user_code.clone()));
-        let result = match moomu::finish_device_flow(&http, moomu::BASE, &code, &cancel).await {
-            Ok(token) => match (secrets::save_moomu(&token), MoomuClient::new(token)) {
+        let result = match moomu::finish_device_flow(&http, base, &code, &cancel).await {
+            Ok(token) => match (secrets::save_moomu(&token), MoomuClient::with_base(token, base)) {
                 (Ok(()), Ok(client)) => match self.open_moomu(client).await {
                     Ok(()) => Ok(self.moomu.read().await.as_ref().and_then(|s| s.channel.name.clone())),
                     Err(e) => Err(moomu_err(e)),

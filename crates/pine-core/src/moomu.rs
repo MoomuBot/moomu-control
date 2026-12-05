@@ -1,6 +1,6 @@
 //! Moomu: the streamer's own platform. Moomu Control signs in with a device code and
 //! reads the same activity every Moomu page shows, so the feed is one feed
-//! everywhere. API: docs/api.md in SylvaBot/sylva.
+//! everywhere. API: docs/api.md in MoomuBot/moomu-app.
 
 use crate::activity::{Activity, ActivityKind};
 use crate::error::{check, Error, Result};
@@ -13,13 +13,33 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
-pub const BASE: &str = "https://sylva-edge.haruxe.workers.dev";
+/// Moomu's address.
+pub const BASE: &str = "https://moomu.live";
+/// The same server at its first address. Used only when moomu.live can't be reached at all,
+/// such as on a network that hasn't learned the new name yet. Sign-ins work on both.
+pub const OLD_BASE: &str = "https://sylva-edge.haruxe.workers.dev";
 /// The server's keepalive. Its runtime answers this without waking the channel.
 const PING: &str = r#"{"type":"ping"}"#;
 const PING_EVERY: Duration = Duration::from_secs(10);
 /// A socket that says nothing for this long is dead, even if it never closed.
 const QUIET_LIMIT: Duration = Duration::from_secs(25);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
+
+/// The address to talk to: moomu.live, or the old address when moomu.live can't be reached
+/// and the old one can. Any answer from the server, even "signed out", counts as reachable.
+pub async fn reachable_base(http: &reqwest::Client) -> &'static str {
+    let probe = |base: &str| http.get(format!("{base}/v1/me")).timeout(Duration::from_secs(8)).send();
+    match probe(BASE).await {
+        Err(e) if e.is_connect() || e.is_timeout() => match probe(OLD_BASE).await {
+            Ok(_) => {
+                log::warn!("moomu.live unreachable ({e}); using {OLD_BASE}");
+                OLD_BASE
+            }
+            Err(_) => BASE,
+        },
+        _ => BASE,
+    }
+}
 
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
@@ -114,6 +134,13 @@ pub struct MoomuClient {
 impl MoomuClient {
     pub fn new(token: impl Into<String>) -> Result<Self> {
         Ok(Self { http: http_client()?, base: BASE.into(), token: token.into() })
+    }
+
+    /// A client for moomu.live, or for the old address when only that one answers.
+    pub async fn connect(token: impl Into<String>) -> Result<Self> {
+        let http = http_client()?;
+        let base = reachable_base(&http).await;
+        Ok(Self { http, base: base.into(), token: token.into() })
     }
 
     /// A client for another Moomu, such as a local one under test.

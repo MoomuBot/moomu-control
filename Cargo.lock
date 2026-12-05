@@ -2230,6 +2230,7 @@ dependencies = [
 name = "moomu-look"
 version = "0.16.0"
 dependencies = [
+ "chrono",
  "eframe",
  "emojis",
  "epaint",

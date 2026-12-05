@@ -169,14 +169,16 @@ impl App {
             }
             if a.lost && !old.is_some_and(|o| o.lost) {
                 let key = format!("lost-{}", a.platform.key());
-                self.toasts.push(
-                    ctx,
-                    ToastSpec::new(ToastKind::Error, lost_text(a.platform))
-                        .action("Reconnect", key.clone())
-                        .key(key),
+                let text = lost_text(a.platform);
+                self.notices.post(
+                    key.clone(),
+                    text.clone(),
+                    Weight::NeedsYou,
+                    Some(("Reconnect", &key)),
                 );
+                self.notices.say(ctx, text, true);
             } else if !a.lost {
-                self.toasts.dismiss(&format!("lost-{}", a.platform.key()));
+                self.notices.dismiss(&format!("lost-{}", a.platform.key()));
             }
         }
         self.fix_info_platform();

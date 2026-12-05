@@ -1,6 +1,6 @@
 //! The window: title bar, channel row, Home (stats, ad breaks, recent activity, song requests,
 //! stream info), all activity, the quick actions dock, the sign-in page, the Settings window
-//! and toasts. Drawn by hand in Moomu's look (crates/moomu-look).
+//! and the title bar's notices. Drawn by hand in Moomu's look (crates/moomu-look).
 //!
 //! Layout is done with plain rects: each block works out its height, paints, and hands back
 //! how much room it used. Anything that changes on its own keeps its room ready, so nothing
@@ -13,10 +13,14 @@ mod platforms;
 mod settings;
 
 use crate::activity;
-use crate::backend::{AuthState, Backend, Ev, TwitchAuth, UpdateInfo, ViewerSource};
+use crate::backend::{lost_text, AuthState, Backend, Ev, TwitchAuth, UpdateInfo, ViewerSource};
 use crate::format::{self, num};
 use crate::updater;
 use eframe::egui::{self, pos2, vec2, Id, Rect, UiBuilder, ViewportCommand};
+use moomu_look::chrome::{self, Buttons};
+use moomu_look::theme::{self, *};
+use moomu_look::widgets::{self as w, Key, Notices, Weight};
+use moomu_look::{Icons, Images};
 use pine_core::sr::Songs;
 use pine_core::twitch::{AdSchedule, Category, ChannelInfo, DeviceCode, Health};
 use pine_core::{Activity, Platform};
@@ -24,10 +28,6 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use moomu_look::chrome::{self, Buttons};
-use moomu_look::theme::{self, *};
-use moomu_look::widgets::{self as w, Key, ToastKind, ToastSpec, Toasts};
-use moomu_look::{Icons, Images};
 
 const MAX_ITEMS: usize = 500;
 /// Test events leave the feed 30 seconds after they came in, as on Moomu.
@@ -169,7 +169,7 @@ pub struct App {
     rx: Receiver<Ev>,
     icons: Icons,
     images: Images,
-    toasts: Toasts,
+    notices: Notices,
     hwnd: Option<isize>,
     /// Windows from before the redesign were 1180 wide; they get the new size once.
     resize_once: bool,
@@ -246,9 +246,10 @@ pub struct App {
     plat_busy: bool,
     /// Moomu stopped accepting its sign-in. Twitch's state lives in `auth.twitch`.
     moomu_lost: bool,
-    /// The toast about Twitch permissions was closed, until the Twitch sign-in changes.
+    /// The notice about Twitch permissions was cleared, until the Twitch sign-in changes.
     scope_note_dismissed: bool,
-    scope_toasted: bool,
+    /// The demo's notices went up (MOOMU_CONTROL_DEMO_NOTICES).
+    demo_noticed: bool,
     update: Option<UpdateInfo>,
     update_supported: bool,
     announced_behind: u32,
@@ -295,7 +296,12 @@ impl App {
         let theme_key = demo
             .then(|| std::env::var("MOOMU_CONTROL_THEME").ok())
             .flatten()
-            .or_else(|| prefs_raw.get("theme").and_then(Value::as_str).map(str::to_string))
+            .or_else(|| {
+                prefs_raw
+                    .get("theme")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .unwrap_or_default();
         if !demo {
             let b = backend.clone();
@@ -304,7 +310,7 @@ impl App {
         let mut app = Self {
             images: Images::new(cc.egui_ctx.clone(), rt.clone()),
             icons: Icons::new(&cc.egui_ctx),
-            toasts: Toasts::default(),
+            notices: Notices::default(),
             hwnd: crate::drag::hwnd(cc),
             resize_once: get(K_LAYOUT).as_deref() != Some("2"),
             rt,
@@ -369,8 +375,8 @@ impl App {
             plat_wait: None,
             plat_busy: false,
             moomu_lost: false,
+            demo_noticed: false,
             scope_note_dismissed: false,
-            scope_toasted: false,
             update: None,
             update_supported: false,
             announced_behind: 0,
@@ -402,7 +408,9 @@ impl App {
         // a Client ID that is not Public, =scopes a missing permission, =offline an offline stream.
         let problem = std::env::var("MOOMU_CONTROL_DEMO_PROBLEM").ok();
         let health = match problem.as_deref() {
-            Some("scopes") => Health::MissingScopes(vec![SCOPE_RUN_ADS.into(), SCOPE_SNOOZE.into()]),
+            Some("scopes") => {
+                Health::MissingScopes(vec![SCOPE_RUN_ADS.into(), SCOPE_SNOOZE.into()])
+            }
             Some("offline") | None => Health::Ok,
             Some(_) => Health::Lost,
         };
@@ -548,11 +556,30 @@ impl App {
             let mut kicks = ev(1, K::Cheer, "kicks.gifted", "TrailMix", Some(250.0), None);
             kicks.id = "dkick".into();
             kicks.provider = Some("kick".into());
-            let mut chat = ev(2, K::Tip, "superChatEvent", "Rowan", Some(10.0), Some("hi from YouTube"));
+            let mut chat = ev(
+                2,
+                K::Tip,
+                "superChatEvent",
+                "Rowan",
+                Some(10.0),
+                Some("hi from YouTube"),
+            );
             chat.id = "dyt".into();
             chat.provider = Some("youtube".into());
-            self.feed.insert(1, FeedItem { a: kicks, expires: None });
-            self.feed.insert(3, FeedItem { a: chat, expires: None });
+            self.feed.insert(
+                1,
+                FeedItem {
+                    a: kicks,
+                    expires: None,
+                },
+            );
+            self.feed.insert(
+                3,
+                FeedItem {
+                    a: chat,
+                    expires: None,
+                },
+            );
         }
         self.show_channel_info(ChannelInfo {
             title: "SUSSY SATURDAY 🎮 lowkey cracking ranked w/ chat 🔥".into(),
@@ -585,18 +612,18 @@ impl App {
         self.rt.spawn(f);
     }
 
-    /// A short note that leaves on its own.
+    /// A short line in the title bar that leaves on its own.
     fn note(&mut self, ctx: &egui::Context, text: impl Into<String>) {
-        self.toasts.push(ctx, ToastSpec::new(ToastKind::Ok, text));
+        self.notices.say(ctx, text, false);
     }
 
-    /// An error stays until closed. The same words again replace it instead of stacking.
+    /// An error shows in red in the title bar for a moment, and waits under the bell until
+    /// cleared. The same words again update it instead of adding one.
     fn error(&mut self, ctx: &egui::Context, text: impl Into<String>) {
         let text = text.into();
-        self.toasts.push(
-            ctx,
-            ToastSpec::new(ToastKind::Error, text.clone()).key(format!("err:{text}")),
-        );
+        self.notices
+            .post(format!("err:{text}"), text.clone(), Weight::NeedsYou, None);
+        self.notices.say(ctx, text, true);
     }
 
     fn go(&mut self, p: Page) {
@@ -855,12 +882,14 @@ impl App {
                 Ev::MoomuUnauthorized => {
                     if !self.moomu_lost {
                         self.moomu_lost = true;
-                        self.toasts.push(
-                            ctx,
-                            ToastSpec::new(ToastKind::Error, "Moomu signed this app out")
-                                .action("Sign in", "moomu")
-                                .key("moomu"),
+                        let text = "Moomu signed this app out";
+                        self.notices.post(
+                            "moomu",
+                            text,
+                            Weight::NeedsYou,
+                            Some(("Sign in", "moomu")),
                         );
+                        self.notices.say(ctx, text, true);
                     }
                 }
                 Ev::Done {
@@ -878,7 +907,7 @@ impl App {
                                 self.skipped_until = now + 2.0;
                                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(2.05));
                             }
-                            // The dock's keys show their own state, so they need no toast.
+                            // The dock's keys show their own state, so they need no note.
                             let quiet = matches!(key.as_str(), "qa:mute" | "qa:pause" | "qa:skip");
                             if let Some(t) = ok_text.filter(|_| !quiet) {
                                 self.note(ctx, t);
@@ -896,18 +925,21 @@ impl App {
                                     Some(v) => format!("Moomu Control {v} is ready"),
                                     None => "A Moomu Control update is ready".into(),
                                 };
-                                self.toasts.push(
-                                    ctx,
-                                    ToastSpec::new(ToastKind::Update, text)
-                                        .action("Update", "update")
-                                        .key("update"),
+                                if manual {
+                                    self.note(ctx, text.clone());
+                                }
+                                self.notices.post(
+                                    "update",
+                                    text,
+                                    Weight::News,
+                                    Some(("Update", "update")),
                                 );
                             }
                             self.announced_behind = u.behind;
                             self.update = Some(u);
                         } else {
                             self.update = None;
-                            self.toasts.dismiss("update");
+                            self.notices.dismiss("update");
                             if manual && u.supported {
                                 self.note(ctx, "Moomu Control is up to date");
                             }
@@ -926,7 +958,7 @@ impl App {
                     self.settings_open = true;
                     self.pane = Pane::About;
                     self.set_query.clear();
-                    self.toasts.dismiss("update");
+                    self.notices.dismiss("update");
                     self.update_dialog = Some((step, text));
                 }
             }
@@ -950,21 +982,28 @@ impl App {
         let after = a.moomu.as_ref().map(|s| s.key.clone());
         let twitch_changed = self.auth.twitch != a.twitch;
         let features_before = self.missing_features();
-        let account_before = self.auth.twitch.as_ref().map(|t| (t.login.clone(), t.client_id.clone()));
+        let account_before = self
+            .auth
+            .twitch
+            .as_ref()
+            .map(|t| (t.login.clone(), t.client_id.clone()));
         let platforms_before = std::mem::take(&mut self.auth.platforms);
         self.auth = a;
         self.restored = true;
         // The note about permissions comes back only for a new sign-in or a different set of
         // missing features, never because an unrelated check said the same thing again.
-        let account_after = self.auth.twitch.as_ref().map(|t| (t.login.clone(), t.client_id.clone()));
+        let account_after = self
+            .auth
+            .twitch
+            .as_ref()
+            .map(|t| (t.login.clone(), t.client_id.clone()));
         if account_before != account_after || features_before != self.missing_features() {
             self.scope_note_dismissed = false;
-            self.scope_toasted = false;
         }
         // A fresh sign-in, or none at all, ends the note about the lost one.
         if before != after {
             self.moomu_lost = false;
-            self.toasts.dismiss("moomu");
+            self.notices.dismiss("moomu");
         }
         if let Some(n) = notice {
             self.error(ctx, n);
@@ -1111,27 +1150,49 @@ impl App {
         }
     }
 
-    /// The toast about Twitch permissions: up while Twitch is missing one a feature needs,
-    /// until closed. Every way to reconnect leads to Settings, under Accounts.
-    fn problem_toasts(&mut self, ctx: &egui::Context) {
+    /// The notice about Twitch permissions: under the bell while Twitch is missing one a
+    /// feature needs, until cleared. Every way to reconnect leads to Settings, under Accounts.
+    fn problem_notices(&mut self) {
         let missing = !self.missing_features().is_empty();
         if missing && !self.scope_note_dismissed {
-            if !self.scope_toasted {
-                self.scope_toasted = true;
-                self.toasts.push(
-                    ctx,
-                    ToastSpec::new(ToastKind::Warn, "Twitch needs you to reconnect once")
-                        .action("Reconnect", "reconnect")
-                        .stays()
-                        .key("scopes"),
-                );
-            }
-        } else if self.toasts.has("scopes") {
-            self.toasts.dismiss("scopes");
+            self.notices.post(
+                "scopes",
+                "Twitch needs you to reconnect once",
+                Weight::NeedsYou,
+                Some(("Reconnect", "reconnect")),
+            );
+        } else if self.notices.has("scopes") {
+            self.notices.dismiss("scopes");
         }
     }
 
-    fn toast_action(&mut self, id: &str) {
+    /// For screenshots: MOOMU_CONTROL_DEMO_NOTICES puts up an update, a lost Kick sign-in and a
+    /// line in the title bar; `=open` also opens the bell's list.
+    fn demo_notices(&mut self, ctx: &egui::Context) {
+        if self.demo_noticed {
+            return;
+        }
+        let Ok(v) = std::env::var("MOOMU_CONTROL_DEMO_NOTICES") else {
+            return;
+        };
+        self.demo_noticed = true;
+        self.notices.post(
+            "update",
+            "Moomu Control 0.17.0 is ready",
+            Weight::News,
+            Some(("Update", "update")),
+        );
+        self.notices.post(
+            "lost-kick",
+            lost_text(Platform::Kick),
+            Weight::NeedsYou,
+            Some(("Reconnect", "lost-kick")),
+        );
+        self.note(ctx, "Title and category saved");
+        self.notices.open = v == "open";
+    }
+
+    fn notice_action(&mut self, id: &str) {
         match id {
             "update" => self.start_update(),
             "reconnect" => self.open_twitch_dialog(),
@@ -1552,8 +1613,11 @@ impl App {
             + err.as_ref().map_or(0.0, |g| g.size().y + gap);
         let x = body.center().x - cw / 2.0;
         let mut y = (body.center().y - h / 2.0).max(body.top() + 16.0);
-        self.icons
-            .mark(&painter, Rect::from_min_size(pos2(x, y), vec2(46.0, 40.0)), pal().ink);
+        self.icons.mark(
+            &painter,
+            Rect::from_min_size(pos2(x, y), vec2(46.0, 40.0)),
+            pal().ink,
+        );
         y += 40.0 + 24.0;
         let put = |g: Arc<egui::Galley>, y: &mut f32, after: f32| {
             let gh = g.size().y;
@@ -1604,17 +1668,33 @@ impl eframe::App for App {
         }
         self.drain(&ctx);
         self.timers(&ctx);
-        self.problem_toasts(&ctx);
+        self.problem_notices();
+        self.demo_notices(&ctx);
         let p = *pal();
         let full = ctx.content_rect();
         ui.painter().rect_filled(full, 0.0, p.paper);
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
         let hwnd = self.hwnd;
-        if chrome::titlebar(ui, &self.icons, bar, "Control", Buttons::ALL, || {
+        // While the status line speaks, it takes the place of the logo and the app's name.
+        let name = (!self.notices.speaking(&ctx)).then_some("Control");
+        if chrome::titlebar(ui, &self.icons, bar, name, Buttons::ALL, || {
             crate::drag::keep_current_size(hwnd)
         }) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+        // The bell sits 8 before the three window keys.
+        let bell = Rect::from_center_size(
+            pos2(bar.right() - 3.0 * 44.0 - 8.0 - 22.0, bar.center().y),
+            vec2(44.0, 44.0),
+        );
+        self.notices.bell(ui, &self.icons, bell);
+        self.notices.status_line(
+            &ctx,
+            ui.painter(),
+            bar.left() + 16.0,
+            bell.left() - 8.0,
+            bar.center().y,
+        );
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         if self.restored && self.auth.moomu.is_none() {
             self.welcome(ui, body);
@@ -1634,11 +1714,11 @@ impl eframe::App for App {
             }
         }
         self.settings_window(&ctx);
-        let (pressed, closed) = self.toasts.show(&ctx, &self.icons, full, full.top() + 56.0);
+        let (pressed, cleared) = self.notices.panel(&ctx, &self.icons, bell);
         for id in pressed {
-            self.toast_action(&id);
+            self.notice_action(&id);
         }
-        if closed.iter().any(|k| k == "scopes") {
+        if cleared.iter().any(|k| k == "scopes") {
             self.scope_note_dismissed = true;
         }
         chrome::edges(&ctx);

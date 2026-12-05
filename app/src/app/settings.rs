@@ -134,7 +134,7 @@ impl App {
         let pl = *pal();
         ui.painter().rect_filled(full, CornerRadius::ZERO, pl.side);
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
-        let closed = chrome::titlebar(ui, &self.icons, bar, "Settings", Buttons::CLOSE, || {});
+        let closed = chrome::titlebar(ui, &self.icons, bar, Some("Settings"), Buttons::CLOSE, || {});
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let narrow = full.width() < NARROW;
         let content = if narrow {

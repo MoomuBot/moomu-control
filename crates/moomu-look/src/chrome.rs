@@ -62,14 +62,14 @@ impl Buttons {
 }
 
 /// Draws the 48 tall title bar: the mark and "Moomu" 16px from the left, the app name after it
-/// in muted, the window buttons at the right. No fill and no line. `before_drag` runs just
+/// in muted (or nothing there, for `None`, while the status line speaks), the window buttons at the right. No fill and no line. `before_drag` runs just
 /// before a drag starts (Moomu Control uses it on Windows so a snapped window keeps its size).
 /// Returns true when close was pressed; the caller decides what closing means.
 pub fn titlebar(
     ui: &mut egui::Ui,
     icons: &Icons,
     rect: Rect,
-    app: &str,
+    app: Option<&str>,
     buttons: Buttons,
     before_drag: impl FnOnce(),
 ) -> bool {
@@ -90,12 +90,22 @@ pub fn titlebar(
     let painter = ui.painter().clone();
     let cy = rect.center().y;
     let x = rect.left() + 16.0;
-    // The logo (mark and "Moomu" in the text colour), then the app's name, muted.
+    // The logo (mark and "Moomu" in the text colour), then the app's name, muted. A `None`
+    // name leaves the left side empty, for the status line to speak there.
+    let Some(app) = app else {
+        return window_keys(ui, icons, rect, buttons);
+    };
     let lw = icons.lockup(&painter, x, cy, 16.0, p.ink);
     if !app.is_empty() {
         let g = painter.layout_no_wrap(app.to_string(), hd(14.0, 400), p.muted);
         painter.galley(pos2(x + lw + 8.0, cy - g.size().y / 2.0), g, p.muted);
     }
+    window_keys(ui, icons, rect, buttons)
+}
+
+/// The window keys at the right of the title bar. Returns whether Close was pressed.
+fn window_keys(ui: &mut egui::Ui, icons: &Icons, rect: Rect, buttons: Buttons) -> bool {
+    let ctx = ui.ctx().clone();
     let mut r = rect.right();
     let mut next = || {
         r -= 44.0;
