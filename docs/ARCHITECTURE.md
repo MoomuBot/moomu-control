@@ -15,7 +15,7 @@ events from itself say `"platform": "sylva"`, and the API is still served from
 Windows installer puts the app in a folder named after the app, so the NSIS installer's
 pre-install section (`app/Cargo.toml`) silently runs the uninstaller of any old Sylva Control,
 Sylva Desktop or Cortex install first; app data is not touched. The repository is
-SylvaBot/sylva-control (it was haruxee/pine, then haruxee/cortex).
+MoomuBot/sylva-control (it was haruxee/pine, then haruxee/cortex, then SylvaBot/sylva-control).
 
 ## Stack and why
 

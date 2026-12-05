@@ -26,7 +26,12 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgwMjM3OURFNEE0MUM0MEMKUldRTXhFRkszbmtqZ09MZUdHS3V6VlRHd1Ivamhod0FpVUFUdVdya2FjNlFrUjRncFhtbWpLODUK";
-const UPDATE_URL: &str = "https://github.com/SylvaBot/sylva-control/releases/latest/download/latest.json";
+/// Where releases are published, tried in order. The GitHub organization was renamed from
+/// SylvaBot to MoomuBot; GitHub redirects the old name, which stays as a fallback.
+const UPDATE_URLS: [&str; 2] = [
+    "https://github.com/MoomuBot/sylva-control/releases/latest/download/latest.json",
+    "https://github.com/SylvaBot/sylva-control/releases/latest/download/latest.json",
+];
 
 /// Where this binary was built from. For a source checkout this is `<repo>/app`.
 const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
@@ -97,7 +102,10 @@ pub async fn check(notify: Notify, manual: bool) {
 
 fn check_release_update() -> Result<Option<cargo_packager_updater::Update>, String> {
     let config = cargo_packager_updater::Config {
-        endpoints: vec![UPDATE_URL.parse().expect("valid update URL")],
+        endpoints: UPDATE_URLS
+            .iter()
+            .map(|u| u.parse().expect("valid update URL"))
+            .collect(),
         pubkey: UPDATE_PUBKEY.into(),
         windows: Some(cargo_packager_updater::WindowsConfig {
             install_mode: Some(cargo_packager_updater::WindowsUpdateInstallMode::Passive),

@@ -43,7 +43,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built and why.
 ## Install
 
 Download the latest installer from the
-[Releases page](https://github.com/SylvaBot/sylva-control/releases/latest):
+[Releases page](https://github.com/MoomuBot/sylva-control/releases/latest):
 
 * **Windows:** `Moomu-Control_<version>_x64-setup.exe`. Run it; no admin rights needed. Moomu Control then
   appears in the Start menu and can be pinned to the taskbar. The installer is not code signed
@@ -90,7 +90,7 @@ workflow builds the installers for Windows, macOS and Linux with
 GitHub Release. You can also start it by hand from the Actions tab.
 
 The release also publishes `latest.json`, which installed copies read to update themselves.
-Update files are signed: the SylvaBot organization secret `TAURI_SIGNING_PRIVATE_KEY` holds the
+Update files are signed: the MoomuBot organization secret `TAURI_SIGNING_PRIVATE_KEY` holds the
 private key (no password), and its public key is `UPDATE_PUBKEY` in `app/src/updater.rs`. Keep the
 private key safe: losing it means installed copies can no longer update themselves, and anyone
 holding it could sign an update.
