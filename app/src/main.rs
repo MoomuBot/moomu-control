@@ -47,6 +47,9 @@ fn reduced_motion() -> bool {
 
 fn main() -> eframe::Result<()> {
     logfile::init();
+    if updater::rename_app_bundle() {
+        return Ok(());
+    }
     updater::clean_up_old_build();
     moomu_look::theme::set_reduced_motion(reduced_motion());
     let rt = tokio::runtime::Builder::new_multi_thread()

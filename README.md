@@ -61,8 +61,8 @@ a green dot. **Update** downloads, installs and restarts. On Linux this works fo
 **Coming from Sylva Control?** 0.16.0 is the same app under its new name, Moomu Control. It
 updates itself like any other update. On Windows the update installs Moomu Control and removes
 the Sylva Control copy and its shortcuts, so pin Moomu Control to the taskbar again. On a Mac the
-update may close without reopening: open it again once. The app keeps its place in Applications
-under the old name until you rename it. Sign-ins and settings carry over: they live under the app
+update may close without reopening: open it again once, and it renames itself to Moomu Control
+in Applications (pin it in the Dock again). Sign-ins and settings carry over: they live under the app
 identifier, which did not change.
 
 **Coming from Sylva Desktop or Cortex?** It updates itself to Moomu Control like any other update.
