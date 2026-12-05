@@ -26,7 +26,12 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgwMjM3OURFNEE0MUM0MEMKUldRTXhFRkszbmtqZ09MZUdHS3V6VlRHd1Ivamhod0FpVUFUdVdya2FjNlFrUjRncFhtbWpLODUK";
-const UPDATE_URL: &str = "https://github.com/SylvaBot/sylva-control/releases/latest/download/latest.json";
+/// Where releases are published, tried in order. The GitHub organization was renamed from
+/// SylvaBot to MoomuBot; GitHub redirects the old name, which stays as a fallback.
+const UPDATE_URLS: [&str; 2] = [
+    "https://github.com/MoomuBot/sylva-control/releases/latest/download/latest.json",
+    "https://github.com/SylvaBot/sylva-control/releases/latest/download/latest.json",
+];
 
 /// Where this binary was built from. For a source checkout this is `<repo>/app`.
 const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
@@ -97,7 +102,10 @@ pub async fn check(notify: Notify, manual: bool) {
 
 fn check_release_update() -> Result<Option<cargo_packager_updater::Update>, String> {
     let config = cargo_packager_updater::Config {
-        endpoints: vec![UPDATE_URL.parse().expect("valid update URL")],
+        endpoints: UPDATE_URLS
+            .iter()
+            .map(|u| u.parse().expect("valid update URL"))
+            .collect(),
         pubkey: UPDATE_PUBKEY.into(),
         windows: Some(cargo_packager_updater::WindowsConfig {
             install_mode: Some(cargo_packager_updater::WindowsUpdateInstallMode::Passive),
@@ -175,6 +183,50 @@ fn relaunch() {
         }
     }
     let _ = std::process::Command::new(exe).spawn();
+}
+
+/// On a Mac an update replaces what is inside the app but keeps its name in Applications, so a
+/// copy installed as Sylva Control is still called that there after updating. Renames it to
+/// Moomu Control and opens it from the new name. True when the renamed copy is opening and this
+/// one should quit. Any failure keeps the old name and lets this copy open as usual.
+#[cfg(target_os = "macos")]
+pub fn rename_app_bundle() -> bool {
+    use std::path::Path;
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(bundle) = exe.parent().and_then(Path::parent).and_then(Path::parent) else {
+        return false;
+    };
+    if bundle.file_name().and_then(|n| n.to_str()) != Some("Sylva Control.app") {
+        return false;
+    }
+    let target = bundle.with_file_name("Moomu Control.app");
+    if target.exists() {
+        return false;
+    }
+    if let Err(e) = std::fs::rename(bundle, &target) {
+        // A read-only folder, or a copy macOS runs from a quarantine location: keep the name.
+        log::warn!("could not rename {} to Moomu Control: {e}", bundle.display());
+        return false;
+    }
+    match std::process::Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(&target)
+        .spawn()
+    {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("could not open the renamed app: {e}");
+            let _ = std::fs::rename(&target, bundle);
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn rename_app_bundle() -> bool {
+    false
 }
 
 /// Progress for the window while an update runs: "download", "build", "restart" or "error"
