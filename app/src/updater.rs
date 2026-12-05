@@ -29,7 +29,7 @@ const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk
 /// Where releases are published, tried in order. The GitHub organization was renamed from
 /// SylvaBot to MoomuBot; GitHub redirects the old name, which stays as a fallback.
 const UPDATE_URLS: [&str; 2] = [
-    "https://github.com/MoomuBot/sylva-control/releases/latest/download/latest.json",
+    "https://github.com/MoomuBot/moomu-control/releases/latest/download/latest.json",
     "https://github.com/SylvaBot/sylva-control/releases/latest/download/latest.json",
 ];
 

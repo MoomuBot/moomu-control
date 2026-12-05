@@ -1401,28 +1401,17 @@ impl App {
             egui::Sense::hover(),
         )
         .on_hover_text(format!("{name}, {}", state.word()));
-        let tip = if self.update.is_some() {
-            "Settings, update ready"
-        } else {
-            "Settings"
-        };
+        // An update waits under the bell; the gear has no dot of its own.
         if Key::new("")
             .quiet()
             .icon("cog")
             .on(self.settings_open)
             .width(44.0)
-            .tip(tip)
+            .tip("Settings")
             .show_at(ui, &self.icons, gear, Id::unique("gear"))
             .clicked()
         {
             self.settings_open = !self.settings_open;
-        }
-        if self.update.is_some() {
-            painter.circle_filled(
-                pos2(gear.right() - 12.0, gear.top() + 12.0),
-                4.0,
-                p.moss.text,
-            );
         }
     }
 

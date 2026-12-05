@@ -54,8 +54,8 @@ Download the latest installer from the
 * **Linux:** the `.AppImage` or `.deb`.
 
 Installed copies update themselves: Moomu Control checks the latest GitHub Release at start and
-every 15 minutes. When there is a new version a note says so, and the Settings key and About show
-a green dot. **Update** downloads, installs and restarts. On Linux this works for the AppImage;
+every 15 minutes. When there is a new version the bell in the title bar shows a green dot, and
+its list says which version is ready. **Update** downloads, installs and restarts. On Linux this works for the AppImage;
 `.deb` installs update through a new download. Your sign-ins are kept.
 
 **Coming from Sylva Control?** 0.16.0 is the same app under its new name, Moomu Control. It
@@ -90,7 +90,7 @@ workflow builds the installers for Windows, macOS and Linux with
 GitHub Release. You can also start it by hand from the Actions tab.
 
 The release also publishes `latest.json`, which installed copies read to update themselves.
-Update files are signed: the MoomuBot organization secret `TAURI_SIGNING_PRIVATE_KEY` holds the
+Update files are signed: the GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` holds the
 private key (no password), and its public key is `UPDATE_PUBKEY` in `app/src/updater.rs`. Keep the
 private key safe: losing it means installed copies can no longer update themselves, and anyone
 holding it could sign an update.
