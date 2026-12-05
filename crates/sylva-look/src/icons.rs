@@ -109,6 +109,22 @@ const ICONS: &[(&str, &str, bool)] = &[
         true,
     ),
     ("gem", r#"<path d="M7 4h10l5 6-10 11L2 10Z"/>"#, true),
+    // Platform marks, plain shapes in Sylva's own drawing, shown on a platform's own hue.
+    (
+        "ptwitch",
+        r#"<path fill-rule="evenodd" d="M4 2h17v12l-5 5h-4l-3 3H6v-3H2V6ZM11 6.5v6h2v-6ZM16 6.5v6h2v-6Z"/>"#,
+        true,
+    ),
+    (
+        "pkick",
+        r#"<path d="M3 3H9V8H11V6H13V3H21V9H19V11H17V13H19V15H21V21H13V18H11V16H9V21H3Z"/>"#,
+        true,
+    ),
+    (
+        "pyoutube",
+        r#"<path fill-rule="evenodd" d="M2 5h20v14H2ZM10 8.5v7l6-3.5Z"/>"#,
+        true,
+    ),
     (
         "dollar",
         r#"<path d="M5 4.5h14V7H5ZM5 4.5h2.5v8.75H5ZM5 10.75h14v2.5H5ZM16.5 10.75H19v8.75h-2.5ZM5 17h14v2.5H5ZM10.75 2h2.5v20h-2.5Z"/>"#,

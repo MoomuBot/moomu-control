@@ -34,6 +34,11 @@ crates/pine-core/       Pure Rust library, no GUI code, unit tested
   src/sr/mod.rs             Song requests as Sylva sends them, and the position between
                             frames
   src/twitch.rs             Twitch device code sign-in and Helix lists
+  src/platform.rs           The platforms (Twitch, Kick, YouTube) and a stream's state
+  src/oauth.rs              Browser sign-in with PKCE and a loopback redirect, and the
+                            saved tokens with refresh, shared by Kick and YouTube
+  src/kick.rs               Kick's public API: channel, live state, title and category
+  src/youtube.rs            YouTube Data API: channel, broadcast, title and category
   src/public.rs             Viewer count without a Twitch sign-in (DecAPI)
 crates/sylva-look/      Sylva's look for egui: theme, icons, widgets, title bar
 app/                    The desktop app (Cargo package `pine`)
@@ -42,6 +47,9 @@ app/                    The desktop app (Cargo package `pine`)
                             stream info, held tips
   src/app/feed.rs           Activity rows and the Activity page
   src/app/settings.rs       The Settings window (Accounts, Display, About) and search
+  src/app/platforms.rs      Kick and YouTube in the window: the Home strip, the Stream info
+                            switcher, their reads and their connect steps
+  src/backend/streams.rs    Kick and YouTube sessions: sign-in, status, edits, sign-out
   src/backend.rs            Signed-in sessions and every network call, answering with events
   src/activity.rs           How each activity reads in the feed, filters and search
   src/updater.rs            Release updates, and git checkout updates
@@ -54,7 +62,8 @@ Everything on Home that changes by itself keeps its space: the viewer slot is al
 (count, "Checking", "Last live" or Reconnect), the ad bar is always there (counting, running or
 idle, with the snooze key in its own slot at the right while a break counts down or runs),
 Recent activity holds eight rows, the song request block holds its now playing line and
-the queue list holds a fixed height. Only a click (opening the queue, a dropdown) changes the
+the queue list holds a fixed height. With Kick or YouTube connected, the platform strip under
+the stats is always 24 tall and each label keeps the room of its widest state. Only a click (opening the queue, a dropdown) changes the
 layout. Toasts float over the top of the window, below the title bar, and never push anything.
 
 ## Data sources
@@ -70,6 +79,10 @@ layout. Toasts float over the top of the window, below the title bar, and never 
 | Followers and subs totals | Twitch Helix | `total` of `GET /channels/followers` and `GET /subscriptions` |
 | Viewers, live state | Twitch Helix | `GET /streams` (`viewer_count`), or DecAPI without Twitch |
 | Chatters, subscriber and follower lists | Twitch Helix | as before |
+| Kick live state, viewers, subs, title, category | Kick | `GET /public/v1/channels`, `PATCH /public/v1/channels`, `GET /public/v2/categories` (v1 as fallback) |
+| YouTube subscribers | YouTube Data API | `GET /channels?part=statistics&mine=true` |
+| YouTube live state, viewers, title, category | YouTube Data API | `GET /liveBroadcasts?mine=true`, `GET /videos?part=snippet,liveStreamingDetails`, `PUT /videos?part=snippet`, `GET /videoCategories` |
+| Kick and YouTube activity | Sylva | the same history and socket, by each event's `platform` |
 | Song requests (what Spotify plays, requests waiting) | Sylva | `GET /v1/channels/{key}/songs` when the live socket connects, then its `songs` frames |
 | Skip, remove a request, requests on or off | Sylva | `POST /v1/channels/{key}/songs/{skip,{id}/remove,settings}` |
 
@@ -109,6 +122,17 @@ layout. Toasts float over the top of the window, below the title bar, and never 
     password changed, or the sign-in expired), the sign-in is lost: Sylva Control stops calling
     Twitch, pauses stream info, ad breaks and follower and subscriber totals, keeps viewers from
     the public feed, and the same note offers **Reconnect Twitch** with the Client ID filled in.
+
+* **Kick and YouTube:** OAuth 2.1 in the browser with PKCE (S256) and a loopback redirect:
+  Kick's fixed `http://localhost:51735/callback`, YouTube's `http://127.0.0.1:{any port}/callback`
+  for a Google Desktop app client. Both need the app's client secret to swap the code, so the
+  ID and secret are pasted in Settings or built in with `SYLVA_KICK_CLIENT_ID`,
+  `SYLVA_KICK_CLIENT_SECRET`, `SYLVA_YOUTUBE_CLIENT_ID` and `SYLVA_YOUTUBE_CLIENT_SECRET`.
+  The tokens, with the ID and secret they came from, are saved in the credential store as
+  `kick-tokens` and `youtube-tokens`, refreshed on a 401 or before they run out, and a refused
+  refresh marks the sign-in lost: a note offers **Reconnect** and that platform stops being read.
+  Kick is read every 30 seconds and YouTube every 60 (its reads come from a daily quota), twice
+  as long while the window is minimized. TikTok has no public LIVE API, so it has no sign-in.
 
 ## Realtime flow
 

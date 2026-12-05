@@ -12,6 +12,8 @@ use eframe::egui::{
 enum Row {
     Sylva,
     Twitch,
+    Kick,
+    YouTube,
     AdBar,
     Actions,
     Compact,
@@ -20,9 +22,11 @@ enum Row {
     Version,
 }
 
-const ROWS: [Row; 8] = [
+const ROWS: [Row; 10] = [
     Row::Sylva,
     Row::Twitch,
+    Row::Kick,
+    Row::YouTube,
     Row::Theme,
     Row::AdBar,
     Row::Actions,
@@ -34,7 +38,7 @@ const ROWS: [Row; 8] = [
 impl Row {
     fn pane(self) -> Pane {
         match self {
-            Row::Sylva | Row::Twitch => Pane::Accounts,
+            Row::Sylva | Row::Twitch | Row::Kick | Row::YouTube => Pane::Accounts,
             Row::Theme | Row::AdBar | Row::Actions | Row::Compact | Row::Reload => Pane::Display,
             Row::Version => Pane::About,
         }
@@ -45,12 +49,23 @@ impl Row {
         match self {
             Row::Sylva => "Sylva account sign in sign out",
             Row::Twitch => "Twitch account connect disconnect reconnect client id",
+            Row::Kick => "Kick account connect disconnect reconnect client id secret app",
+            Row::YouTube => "YouTube Google account connect disconnect reconnect client id secret app",
             Row::Theme => "Theme appearance look light dark mode system",
             Row::AdBar => "Ad break countdown time left until the next Twitch ad break on Home snooze",
             Row::Actions => "Quick actions mute pause skip alerts run ads dock",
             Row::Compact => "Compact rows smaller activity rows so more fit",
             Row::Reload => "Reload overlays OBS browser sources",
             Row::Version => "Version about update check for updates",
+        }
+    }
+
+    /// Kick's and YouTube's rows, by platform.
+    fn platform(self) -> Option<Platform> {
+        match self {
+            Row::Kick => Some(Platform::Kick),
+            Row::YouTube => Some(Platform::YouTube),
+            _ => None,
         }
     }
 }
@@ -60,7 +75,7 @@ const PANES: [(Pane, &str, &str, &str); 3] = [
         Pane::Accounts,
         "Accounts",
         "user",
-        "The Sylva and Twitch sign-ins this app uses.",
+        "The Sylva, Twitch, Kick and YouTube sign-ins this app uses.",
     ),
     (
         Pane::Display,
@@ -98,6 +113,7 @@ impl App {
                 if self.settings_ui(ui, full) || close {
                     self.settings_open = false;
                     self.close_twitch_dialog();
+                    self.close_platform_dialog();
                     if self
                         .update_dialog
                         .as_ref()
@@ -211,6 +227,7 @@ impl App {
         );
         if before && !self.set_query.is_empty() {
             self.close_twitch_dialog();
+            self.close_platform_dialog();
         }
     }
 
@@ -390,6 +407,15 @@ impl App {
                     (format!("Connected as {}", t.login), Some(desc), false)
                 }
             },
+            Row::Kick | Row::YouTube => {
+                let p = row.platform().unwrap_or(Platform::Kick);
+                let label = match self.auth.platform(p) {
+                    None => "Not connected".into(),
+                    Some(a) if a.lost => format!("Sign-in ended for {}", a.name),
+                    Some(a) => format!("Connected as {}", a.name),
+                };
+                (label, Some(p.name().into()), false)
+            }
             Row::Theme => (
                 "Theme".into(),
                 Some("System follows your computer".into()),
@@ -436,6 +462,8 @@ impl App {
         };
         if row == Row::Twitch && self.twitch_dialog {
             base + self.connect_height(ui, w)
+        } else if let Some(p) = row.platform().filter(|p| self.plat_dialog == Some(*p)) {
+            base + self.platform_connect_height(ui, p, w)
         } else {
             base
         }
@@ -462,6 +490,20 @@ impl App {
                 }
                 Some(_) => (Key::new("Disconnect").small().quiet(), "tw-out"),
             }),
+            Row::Kick | Row::YouTube => {
+                let p = row.platform()?;
+                let open = self.plat_dialog == Some(p);
+                let (connect, out) = match p {
+                    Platform::YouTube => ("yt-connect", "yt-out"),
+                    _ => ("kick-connect", "kick-out"),
+                };
+                match self.auth.platform(p) {
+                    _ if open => None,
+                    None => Some((Key::new("Connect").small(), connect)),
+                    Some(a) if a.lost => Some((Key::new("Reconnect").small().primary(), connect)),
+                    Some(_) => Some((Key::new("Disconnect").small().quiet(), out)),
+                }
+            }
             Row::Reload => Some((Key::new("Reload").small().icon("layers"), "reload")),
             Row::Version if self.update.is_some() => Some((
                 Key::new("Update")
@@ -500,7 +542,15 @@ impl App {
             Row::Twitch => {
                 p.rect_filled(tile, R_SM, pl.blue.bright);
                 self.icons
-                    .paint(&p, "tv", tile.center(), 16.0, pl.blue.deep);
+                    .paint(&p, "ptwitch", tile.center(), 20.0, pl.blue.deep);
+                lx = tile.right() + 16.0;
+            }
+            Row::Kick | Row::YouTube => {
+                let plat = row.platform().unwrap_or(Platform::Kick);
+                let h = platforms::hue(plat, &pl);
+                p.rect_filled(tile, R_SM, h.bright);
+                self.icons
+                    .paint(&p, platforms::mark(plat), tile.center(), 20.0, h.deep);
                 lx = tile.right() + 16.0;
             }
             _ => {}
@@ -591,6 +641,9 @@ impl App {
         if row == Row::Twitch && self.twitch_dialog {
             self.connect_flow(ui, r.left() + 16.0, head.bottom(), r.width() - 32.0);
         }
+        if let Some(plat) = row.platform().filter(|p| self.plat_dialog == Some(*p)) {
+            self.platform_connect_flow(ui, plat, r.left() + 16.0, head.bottom(), r.width() - 32.0);
+        }
     }
 
     fn row_pressed(&mut self, what: &str) {
@@ -602,6 +655,10 @@ impl App {
             }
             "tw-connect" => self.open_twitch_dialog(),
             "tw-out" => self.run(b.twitch_sign_out()),
+            "kick-connect" => self.open_platform_dialog(Platform::Kick),
+            "yt-connect" => self.open_platform_dialog(Platform::YouTube),
+            "kick-out" => self.run(b.platform_sign_out(Platform::Kick)),
+            "yt-out" => self.run(b.platform_sign_out(Platform::YouTube)),
             "reload" => {
                 if self.busy.insert("qa:reload".into()) {
                     self.run(b.alert_action("qa:reload".into(), "reload", "Overlays reloaded"));
@@ -626,7 +683,10 @@ impl App {
             *y += gh;
         };
         match self.pane {
-            Pane::Accounts => note(&mut y, "Twitch lets Sylva Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted),
+            Pane::Accounts => {
+                note(&mut y, "Twitch lets Sylva Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted);
+                note(&mut y, "Kick and YouTube add their live status, viewers and counts to Home, and Stream info can change their title and category too. TikTok has no public LIVE API yet, so it can't be connected.", pl.muted);
+            }
             Pane::Display => {
                 y += 16.0;
                 let k = Key::new("Reset to defaults").quiet().small();

@@ -28,7 +28,14 @@ the desktop app in the Sylva family. It used to be called Sylva Desktop, before 
   with Control closed.
 * **Stream info:** change your Twitch title and category (with category search). The title
   takes emoji, typed or pasted, and shows them in color. The fields follow what is live on
-  Twitch, refreshed every 30 seconds. Needs Twitch connected once.
+  Twitch, refreshed every 30 seconds. Needs Twitch connected once. With Kick or YouTube
+  connected, a switcher picks which platform's title and category you edit.
+* **Kick and YouTube:** connect either under Settings, Accounts. Home adds their viewers to the
+  big number, adds Kick's subscribers and YouTube's subscribers to the totals, and shows a strip
+  with each platform's state (watching, offline, or reconnect). Activity rows from Kick and
+  YouTube carry a small mark of their platform and read in its own words (Kicks, Super Chats,
+  memberships). Their activity arrives through Sylva, so it needs Sylva's server to pass Kick
+  and YouTube events along. TikTok has no public LIVE API, so it can't be connected.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built and why.
 
@@ -98,7 +105,7 @@ texts are in `crates/sylva-look/assets/fonts`.
    ```
 
    `SYLVA_CONTROL_DEMO=1 cargo run -p pine` opens it with sample data and no sign-in, for
-   looking at the layout.
+   looking at the layout. Add `SYLVA_CONTROL_DEMO_PLATFORMS=1` to see Kick and YouTube too.
 
 3. To build an installer: `cargo install cargo-packager --locked`, build with
    `cargo build --release -p pine`, copy `target/release/pine` to `target/release/Sylva Control`
@@ -134,6 +141,32 @@ free public service. Connect it from the Settings menu or the Stream info sectio
 
 To skip step 3 for everyone who uses your build, set `CORTEX_TWITCH_CLIENT_ID` when building (the older
 `PINE_TWITCH_CLIENT_ID` still works).
+
+**Kick (optional).** Needs a Kick app:
+
+1. Create one at https://kick.com/settings/developer.
+2. Add the redirect URL `http://localhost:51735/callback` and allow **Read user information**,
+   **Read channel information** and **Update channel information**.
+3. Click **Connect** on the Kick row in Settings, paste the **Client ID** and **Client Secret**
+   and continue. Approve Sylva Control on the Kick page that opens.
+
+**YouTube (optional).** Needs a Google OAuth client:
+
+1. In https://console.cloud.google.com/apis/credentials, turn on **YouTube Data API v3** and
+   create an **OAuth client ID** of type **Desktop app**.
+2. On the OAuth consent screen, add your Google account as a test user (or publish the app).
+3. Click **Connect** on the YouTube row in Settings, paste the **Client ID** and **Client
+   Secret** and continue. Approve Sylva Control on the Google page that opens.
+
+YouTube's title and category belong to a broadcast, so Stream info edits the live broadcast,
+or the next scheduled one when offline. With neither, there is nothing to edit yet.
+
+To skip pasting for everyone who uses your build, set `SYLVA_KICK_CLIENT_ID`,
+`SYLVA_KICK_CLIENT_SECRET`, `SYLVA_YOUTUBE_CLIENT_ID` and `SYLVA_YOUTUBE_CLIENT_SECRET` when
+building. The release workflow reads them from repository secrets of the same names. A secret
+built in can be read out of the app by anyone who has it; Google treats a Desktop app's secret
+as public, but Kick's lets anyone sign in as your Kick app, so leave Kick's out of the build if
+that matters to you. Sign-ins and pasted secrets are kept in the system's credential store.
 
 ## Develop
 

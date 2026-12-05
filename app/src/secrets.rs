@@ -1,7 +1,9 @@
 //! Tokens live in the operating system's credential store (Windows Credential Manager,
 //! macOS Keychain, Secret Service on Linux), never in plain files.
 
+use pine_core::oauth::OAuthTokens;
 use pine_core::twitch::TwitchTokens;
+use pine_core::Platform;
 
 // Kept from when the app was called Pine, so saved sign-ins survive the rename.
 const SERVICE: &str = "app.pine.desktop";
@@ -62,4 +64,22 @@ pub fn save_sylva(token: &str) -> Result<(), String> {
 
 pub fn clear_sylva() -> Result<(), String> {
     delete(SYLVA)
+}
+
+/// Where a Kick or YouTube sign-in is kept: `kick-tokens` or `youtube-tokens`.
+fn platform_entry(p: Platform) -> String {
+    format!("{}-tokens", p.key())
+}
+
+pub fn load_platform(p: Platform) -> Result<Option<OAuthTokens>, String> {
+    Ok(read(&platform_entry(p))?.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+pub fn save_platform(p: Platform, t: &OAuthTokens) -> Result<(), String> {
+    let s = serde_json::to_string(t).map_err(|e| e.to_string())?;
+    write(&platform_entry(p), &s)
+}
+
+pub fn clear_platform(p: Platform) -> Result<(), String> {
+    delete(&platform_entry(p))
 }

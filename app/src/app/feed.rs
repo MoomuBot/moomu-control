@@ -79,8 +79,9 @@ fn square(p: &egui::Painter, icons: &Icons, r: Rect, icon: (&str, Hue), compact:
     }
 }
 
-/// One activity row in `r` (hairline at the top). Returns true when "Replay alert" was chosen
-/// from its right-click menu.
+/// One activity row in `r` (hairline at the top). `badge` marks the event square with the
+/// platform it came from. Returns true when "Replay alert" was chosen from its right-click menu.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_row(
     ui: &mut egui::Ui,
     icons: &Icons,
@@ -90,6 +91,7 @@ pub(super) fn paint_row(
     compact: bool,
     busy: bool,
     salt: &str,
+    badge: Option<Platform>,
 ) -> bool {
     let pl = *pal();
     let p = ui.painter().clone();
@@ -98,6 +100,13 @@ pub(super) fn paint_row(
     let sq = if compact { 28.0 } else { 40.0 };
     let sr = Rect::from_min_size(pos2(r.left(), r.center().y - sq / 2.0 + 0.5), vec2(sq, sq));
     square(&p, icons, sr, row.icon, compact);
+    if let Some(plat) = badge {
+        // In the square's corner, cut out of it by a band of the window's background.
+        let b = if compact { 12.0 } else { 16.0 };
+        let br = Rect::from_min_size(sr.max - vec2(b - 2.0, b - 2.0), vec2(b, b));
+        p.rect_filled(br.expand(2.0), R_SM, pl.paper);
+        platforms::mark_square(&p, icons, br, plat);
+    }
     let tx = sr.right() + if compact { 8.0 } else { 16.0 };
     // The right side: amount over time, or both on one line when compact.
     let amount = row.amount.as_deref().unwrap_or("");
@@ -226,6 +235,8 @@ impl App {
         salt: &str,
     ) {
         let h = row_h(self.prefs.compact);
+        // Twitch rows carry a mark only once another platform is connected.
+        let others = !self.auth.platforms.is_empty();
         let mut replay = None;
         for (i, &idx) in rows.iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, y + i as f32 * h), vec2(w, h));
@@ -236,6 +247,13 @@ impl App {
                 continue;
             };
             let busy = self.busy.contains(&format!("replay:{}", item.a.id));
+            let plat = item
+                .a
+                .provider
+                .as_deref()
+                .and_then(Platform::from_key)
+                .unwrap_or(Platform::Twitch);
+            let badge = (plat != Platform::Twitch || others).then_some(plat);
             if paint_row(
                 ui,
                 &self.icons,
@@ -245,6 +263,7 @@ impl App {
                 self.prefs.compact,
                 busy,
                 salt,
+                badge,
             ) {
                 replay = Some(item.a.id.clone());
             }

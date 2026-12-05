@@ -2,7 +2,7 @@
 //! Sylva's own activity lists use.
 
 use crate::format::{money, num, numf};
-use pine_core::{Activity, ActivityKind};
+use pine_core::{Activity, ActivityKind, Platform};
 use serde_json::Value;
 
 /// One sentence, as runs of text that are bold (names) or not, plus small pills and a message.
@@ -25,7 +25,21 @@ fn tier_label(t: Option<&str>) -> Option<String> {
     )
 }
 
+/// The platform an activity came from. Sylva's older events name none: those are Twitch.
+pub fn platform_of(a: &Activity) -> Platform {
+    a.provider
+        .as_deref()
+        .and_then(Platform::from_key)
+        .unwrap_or(Platform::Twitch)
+}
+
+/// A YouTube Super Sticker, which Sylva passes along as a tip.
+fn sticker(a: &Activity) -> bool {
+    a.raw_type.to_ascii_lowercase().contains("sticker")
+}
+
 pub fn describe(a: &Activity) -> Desc {
+    let plat = platform_of(a);
     let name = a
         .display_name
         .clone()
@@ -46,7 +60,15 @@ pub fn describe(a: &Activity) -> Desc {
     match a.kind {
         ActivityKind::Follow => {
             b(&name, &mut parts);
-            t(" followed", &mut parts);
+            // A YouTube subscriber is what Twitch calls a follower.
+            t(if plat == Platform::YouTube { " subscribed" } else { " followed" }, &mut parts);
+        }
+        ActivityKind::Subscriber if plat == Platform::YouTube => {
+            b(&name, &mut parts);
+            t(" became a member", &mut parts);
+            if let Some(n) = n.filter(|n| *n > 1.0) {
+                pills.push(format!("{} months", numf(n)));
+            }
         }
         ActivityKind::Subscriber => {
             b(&name, &mut parts);
@@ -83,6 +105,27 @@ pub fn describe(a: &Activity) -> Desc {
             pills.extend(tier);
             if gift_note(&message) {
                 message = None;
+            }
+        }
+        ActivityKind::Cheer if plat == Platform::Kick => {
+            b(&name, &mut parts);
+            match n {
+                Some(n) => t(
+                    &format!(" sent {} {}", numf(n), if one { "Kick" } else { "Kicks" }),
+                    &mut parts,
+                ),
+                None => t(" sent Kicks", &mut parts),
+            }
+        }
+        ActivityKind::Tip if plat == Platform::YouTube => {
+            b(&name, &mut parts);
+            let what = if sticker(a) { "Super Sticker" } else { "Super Chat" };
+            match n {
+                Some(n) => t(
+                    &format!(" sent a {} {what}", money(n, a.currency.as_deref())),
+                    &mut parts,
+                ),
+                None => t(&format!(" sent a {what}"), &mut parts),
             }
         }
         ActivityKind::Cheer => {
@@ -206,6 +249,28 @@ fn other_words(a: &Activity) -> Desc {
                 .flatten()
                 .collect();
             message = (!m.is_empty()).then(|| m.join(" · "));
+        }
+        // Kick's own webhook names.
+        "livestream.metadata.updated" => {
+            b("Stream info", &mut parts);
+            t(" changed", &mut parts);
+            let meta = &raw["metadata"];
+            let m: Vec<String> = [meta["title"].as_str(), meta["category"]["name"].as_str()]
+                .into_iter()
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            message = (!m.is_empty()).then(|| m.join(" · "));
+        }
+        "livestream.status.updated" => {
+            if raw["is_live"].as_bool() == Some(false) {
+                b("Stream", &mut parts);
+                t(" ended", &mut parts);
+            } else {
+                b("You", &mut parts);
+                t(" went live", &mut parts);
+            }
         }
         "channel.raid" => {
             b("You", &mut parts);
@@ -384,6 +449,7 @@ pub fn filter_of(a: &Activity) -> &'static str {
         Redemption => "bot",
         Other => match a.raw_type.as_str() {
             "channel.update" | "channel.raid" | "stream.online" | "stream.offline" => "stream",
+            "livestream.metadata.updated" | "livestream.status.updated" => "stream",
             t if t.starts_with("channel.ad_break") => "stream",
             _ => "bot",
         },
@@ -408,6 +474,8 @@ fn join(parts: impl IntoIterator<Item = Option<String>>) -> String {
 
 pub fn row_of(a: &Activity) -> Row {
     use ActivityKind::*;
+    let plat = platform_of(a);
+    let yt = plat == Platform::YouTube;
     let name = a
         .display_name
         .clone()
@@ -427,13 +495,15 @@ pub fn row_of(a: &Activity) -> Row {
     match a.kind {
         Follow => Row {
             who: name,
-            what: "followed".into(),
+            what: if yt { "subscribed" } else { "followed" }.into(),
             amount: None,
             icon: ("sheart", Hue::Lilac),
         },
         Subscriber => {
             let months = n.filter(|n| *n > 1.0).map(|n| plural(n, "month", "months"));
-            let what = if prime {
+            let what = if yt {
+                "became a member".to_string()
+            } else if prime {
                 "subscribed with Prime".to_string()
             } else {
                 "subscribed".to_string()
@@ -447,7 +517,9 @@ pub fn row_of(a: &Activity) -> Row {
         }
         GiftedSub => {
             let (who, what) = match &a.sender {
+                Some(s) if yt => (s.clone(), format!("gifted a membership to {name}")),
                 Some(s) => (s.clone(), format!("gifted a sub to {name}")),
+                None if yt => (name, "got a gifted membership".to_string()),
                 None => (name, "got a gifted sub".to_string()),
             };
             let msg = if gift_note(&a.message) {
@@ -471,10 +543,11 @@ pub fn row_of(a: &Activity) -> Row {
             } else {
                 quoted(&a.message)
             };
+            let (one_gift, many) = if yt { ("membership", "memberships") } else { ("sub", "subs") };
             let what = match n {
-                Some(1.0) => "gifted a sub".to_string(),
-                Some(n) => format!("gifted {}", plural(n, "sub", "subs")),
-                None => "gifted subs".to_string(),
+                Some(1.0) => format!("gifted a {one_gift}"),
+                Some(n) => format!("gifted {}", plural(n, one_gift, many)),
+                None => format!("gifted {many}"),
             };
             Row {
                 who: a
@@ -488,6 +561,12 @@ pub fn row_of(a: &Activity) -> Row {
                 icon: ("sgift", Hue::Lilac),
             }
         }
+        Cheer if plat == Platform::Kick => Row {
+            who: name,
+            what: join([Some("sent Kicks".into()), quoted(&a.message)]),
+            amount: n.map(|n| plural(n, "Kick", "Kicks")),
+            icon: ("gem", Hue::Sun),
+        },
         Cheer => Row {
             who: name,
             what: join([Some("cheered".into()), quoted(&a.message)]),
@@ -496,7 +575,17 @@ pub fn row_of(a: &Activity) -> Row {
         },
         Tip => Row {
             who: name,
-            what: join([Some("tipped".into()), quoted(&a.message)]),
+            what: join([
+                Some(
+                    match (yt, sticker(a)) {
+                        (true, true) => "sent a Super Sticker",
+                        (true, false) => "sent a Super Chat",
+                        _ => "tipped",
+                    }
+                    .into(),
+                ),
+                quoted(&a.message),
+            ]),
             amount: n.map(|n| money(n, a.currency.as_deref())),
             icon: ("dollar", Hue::Sun),
         },
@@ -539,9 +628,9 @@ pub fn row_of(a: &Activity) -> Row {
 /// The icon for an event that is not a follow, sub or the like, by its Twitch type.
 fn other_icon(ty: &str) -> (&'static str, Hue) {
     let is = |family: &str| ty == family || ty.starts_with(&format!("{family}."));
-    if is("stream.online") || is("stream.offline") {
+    if is("stream.online") || is("stream.offline") || is("livestream.status.updated") {
         ("screen", Hue::Blue)
-    } else if is("channel.update") {
+    } else if is("channel.update") || is("livestream.metadata.updated") {
         ("spencil", Hue::Blue)
     } else if is("channel.raid") {
         ("sraid", Hue::Lilac)
@@ -566,7 +655,11 @@ pub fn hidden(a: &Activity) -> bool {
     a.kind == ActivityKind::GiftedSub
         || matches!(
             a.raw_type.as_str(),
-            "stream.online" | "stream.offline" | "channel.ad_break.begin" | "channel.ad_break.end"
+            "stream.online"
+                | "stream.offline"
+                | "livestream.status.updated"
+                | "channel.ad_break.begin"
+                | "channel.ad_break.end"
         )
 }
 
@@ -769,5 +862,54 @@ mod tests {
         // A look-alike prefix is not the poll family.
         f.raw_type = "channel.pollster".into();
         assert_eq!(row_of(&f).icon.0, "spark");
+    }
+
+    #[test]
+    fn kick_and_youtube_use_their_own_words() {
+        let mut kicks = act(ActivityKind::Cheer);
+        kicks.provider = Some("kick".into());
+        kicks.amount = Some(100.0);
+        let r = row_of(&kicks);
+        assert_eq!((r.what.as_str(), r.amount.as_deref()), ("sent Kicks", Some("100 Kicks")));
+        assert_eq!(sentence(&describe(&kicks)), "Viewer sent 100 Kicks");
+        assert_eq!(filter_of(&kicks), "bits");
+
+        let mut sc = act(ActivityKind::Tip);
+        sc.provider = Some("youtube".into());
+        sc.amount = Some(5.0);
+        sc.currency = Some("USD".into());
+        assert_eq!(row_of(&sc).what, "sent a Super Chat");
+        sc.raw_type = "superStickerEvent".into();
+        assert_eq!(row_of(&sc).what, "sent a Super Sticker");
+
+        let mut sub = act(ActivityKind::Follow);
+        sub.provider = Some("youtube".into());
+        assert_eq!(row_of(&sub).what, "subscribed");
+        sub.kind = ActivityKind::Subscriber;
+        assert_eq!(row_of(&sub).what, "became a member");
+        sub.kind = ActivityKind::CommunityGift;
+        sub.amount = Some(5.0);
+        assert_eq!(row_of(&sub).what, "gifted 5 memberships");
+
+        // Twitch, named or not, reads as before.
+        let mut bits = act(ActivityKind::Cheer);
+        bits.amount = Some(100.0);
+        assert_eq!(row_of(&bits).amount.as_deref(), Some("100 bits"));
+        bits.provider = Some("twitch".into());
+        assert_eq!(row_of(&bits).what, "cheered");
+    }
+
+    #[test]
+    fn kick_stream_events_read_as_stream_events() {
+        let mut a = act(ActivityKind::Other);
+        a.provider = Some("kick".into());
+        a.raw_type = "livestream.metadata.updated".into();
+        a.raw = Some(serde_json::json!({"metadata": {"title": "New title", "category": {"name": "Chess"}}}));
+        let r = row_of(&a);
+        assert_eq!((r.who.as_str(), r.what.as_str()), ("Stream info changed", "New title · Chess"));
+        assert_eq!(r.icon, ("spencil", Hue::Blue));
+        assert_eq!(filter_of(&a), "stream");
+        a.raw_type = "livestream.status.updated".into();
+        assert!(hidden(&a));
     }
 }
