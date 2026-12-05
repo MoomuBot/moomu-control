@@ -2,7 +2,7 @@
 
 Moomu Control is the desktop control room for Moomu: a live activity feed, alert quick actions,
 and live numbers (viewers, followers, subscribers). Everything except Twitch's own data
-comes from Moomu (https://github.com/SylvaBot/sylva, API in its docs/api.md).
+comes from Moomu (https://moomu.live; server in https://github.com/MoomuBot/moomu-app, API in its docs/api.md).
 
 Moomu Control used to be called Sylva Control, before that Sylva Desktop, Cortex and Pine. Some internal names keep an old
 name on purpose: the `pine-core` crate, the `pine` Cargo package and the `pine.exe` it builds
@@ -22,7 +22,7 @@ MoomuBot/sylva-control (it was haruxee/pine, then haruxee/cortex, then SylvaBot/
 | Layer | Choice | Reason |
 | --- | --- | --- |
 | Window | egui (eframe, glow) | Native drawing, no webview: starts fast, small, and the same on every OS. Up to 0.7 it was Tauri with an HTML UI; 0.8.0 redraws the same design natively. |
-| Look | `crates/moomu-look` | The Moomu design guide in egui: Stack Sans and Geist Mono fonts, Twemoji as a color font (COLR, drawn by egui's `color_fonts`) so emoji show in any text and field, the guide's icons drawn from SVG (resvg) at their exact size, light and dark colors, keys, fields, switches, toasts and the frameless title bar. Shared with Moomu Chat. |
+| Look | `crates/moomu-look` | The Moomu design guide in egui: Stack Sans and Geist Mono fonts, Twemoji as a color font (COLR, drawn by egui's `color_fonts`) so emoji show in any text and field, the guide's icons drawn from SVG (resvg) at their exact size, light and dark colors, keys, fields, switches, the title bar's notices and the frameless title bar. Shared with Moomu Chat. |
 | HTTP | reqwest with the OS TLS stack | Uses the Windows and macOS certificate stores, so corporate proxies and antivirus TLS work. |
 | Realtime | tokio-tungstenite | Moomu's live socket is a plain JSON websocket. |
 | Secrets | keyring | Tokens go in Windows Credential Manager, macOS Keychain or Linux Secret Service. Never in files. |
@@ -46,7 +46,7 @@ crates/pine-core/       Pure Rust library, no GUI code, unit tested
   src/public.rs             Viewer count without a Twitch sign-in (DecAPI)
 crates/moomu-look/      Moomu's look for egui: theme, icons, widgets, title bar
 app/                    The desktop app (Cargo package `pine`)
-  src/app.rs                The window: state, events, timers, title bar, dock, toasts
+  src/app.rs                The window: state, events, timers, title bar, dock, notices
   src/app/home.rs           Home: live numbers, ad bar, recent activity, song requests,
                             stream info, held tips
   src/app/feed.rs           Activity rows and the Activity page
@@ -68,7 +68,23 @@ idle, with the snooze key in its own slot at the right while a break counts down
 Recent activity holds eight rows, the song request block holds its now playing line and
 the queue list holds a fixed height. With Kick or YouTube connected, the platform strip under
 the stats is always 24 tall and each label keeps the room of its widest state. Only a click (opening the queue, a dropdown) changes the
-layout. Toasts float over the top of the window, below the title bar, and never push anything.
+layout. Nothing floats over the window either: the app speaks only in the title bar (see
+Notices below).
+
+## Notices
+
+There are no toasts. Moomu Control and Moomu Chat tell you things the same way, in the title bar:
+
+- **The status line** takes the place of the logo for a few seconds to say what just happened
+  ("Title and category saved"). Errors show there in red, a little longer.
+- **The bell**, left of the window keys, keeps what needs you or waits for you: errors, a lost
+  Moomu, Kick or YouTube sign-in, Twitch permissions to reconnect, an update. A red dot means
+  something needs you, a green one means news (an update). Each notice has its one action
+  (Reconnect, Sign in, Update) and an x. Notices about a state (signed out, update ready) leave
+  on their own once it is fixed.
+
+`MOOMU_CONTROL_DEMO_NOTICES=1` (with `MOOMU_CONTROL_DEMO=1`) puts up sample notices for
+screenshots; `=open` also opens the bell.
 
 ## Data sources
 

@@ -86,7 +86,7 @@ impl App {
             )
             .clicked()
             {
-                self.toast_action("moomu");
+                self.notice_action("moomu");
             }
         } else if live {
             let n = count.map_or("—".to_string(), |c| num(Some(c)));

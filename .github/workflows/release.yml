@@ -187,6 +187,6 @@ jobs:
             Windows: download `Moomu-Control_*_x64-setup.exe` and run it. It is not code signed yet, so if SmartScreen warns, click More info, then Run anyway.
             macOS: the `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel). Not notarized yet: the first time, right click Moomu Control in Applications and choose Open.
             Linux: the `.AppImage` or `.deb`.
-            Already have Sylva Control (Moomu Control's old name), Sylva Desktop or Cortex installed? It updates itself: click Update at the top when it appears.
+            Already have Sylva Control (Moomu Control's old name), Sylva Desktop or Cortex installed? It updates itself: when the bell at the top right shows a dot, open it and click Update.
           files: out/*
           fail_on_unmatched_files: true

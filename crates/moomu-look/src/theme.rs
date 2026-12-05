@@ -33,8 +33,6 @@ pub struct Palette {
     pub muted: Color32,
     /// The one featured band per view.
     pub steel: Color32,
-    /// The plain toast strip.
-    pub strip: Color32,
     pub red: Color32,
     pub onred: Color32,
     pub danger: Color32,
@@ -85,7 +83,6 @@ impl Palette {
             ink2: rgb(0xc7cacd),
             muted: rgb(0x9b9fa5),
             steel: rgb(0x232a34),
-            strip: rgb(0x5d6878),
             red: rgb(0x8f1f33),
             onred: rgb(0xfaf8f3),
             danger: rgb(0xff8577),
@@ -140,7 +137,6 @@ impl Palette {
             ink2: rgb(0x3c3f44),
             muted: rgb(0x5f646a),
             steel: rgb(0xe7ebf1),
-            strip: rgb(0xc9d1dc),
             red: rgb(0x6b1424),
             onred: rgb(0xfaf8f3),
             danger: rgb(0x6b1424),
@@ -202,7 +198,7 @@ pub fn set_reduced_motion(on: bool) {
     REDUCED_MOTION.store(on, Ordering::Relaxed);
 }
 
-/// Radii: none for window-edge things, 4 for keys, tags, fields and squares, 8 for toasts,
+/// Radii: none for window-edge things, 4 for keys, tags, fields and squares, 8 for
 /// menus and windows, full for dots, switches and progress.
 pub const R_SM: CornerRadius = CornerRadius::same(4);
 pub const R_MD: CornerRadius = CornerRadius::same(8);

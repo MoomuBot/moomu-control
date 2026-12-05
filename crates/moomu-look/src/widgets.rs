@@ -1,5 +1,5 @@
 //! Controls in Moomu's look, drawn by hand with egui: keys, switches, text fields, tags,
-//! toasts and menus. Each paints into a rect the caller chose and returns egui's `Response`,
+//! notices and menus. Each paints into a rect the caller chose and returns egui's `Response`,
 //! so callers read clicks the usual way.
 
 use crate::icons::Icons;
@@ -15,7 +15,7 @@ pub fn uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
 }
 
-/// The one shadow: toasts, menus and the Settings window.
+/// The one shadow: menus, the notices list and the Settings window.
 pub fn shadow() -> egui::Shadow {
     egui::Shadow {
         offset: [0, 16],
@@ -850,272 +850,363 @@ pub fn menu_item(
     resp
 }
 
-// ---------- Toasts ----------
+// ---------- Notices ----------
 
-/// A toast's kind sets the strip on its right and the icon before its words.
+// How a Moomu app tells you things. Nothing floats over the app and nothing moves it: it all
+// lives in the title bar.
+//
+// * The status line: one quiet line in place of the logo and the app's name for what just happened
+//   ("Title saved"), gone after a few seconds. An error shows there in red for a moment.
+// * The bell: what needs you, or waits for you, stays in its list until you act on it or it
+//   stops being true. A dot on the bell says something there is new: red when it needs you,
+//   moss for news such as an update. Opening the list marks news as seen; what needs you keeps
+//   its dot until it is fixed or cleared.
+
+/// Whether a notice needs you, or is only news.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum ToastKind {
-    Plain,
-    Ok,
-    Warn,
-    Info,
-    Error,
-    Update,
-    Sub,
-    Prime,
-    Bits,
-    Tip,
+pub enum Weight {
+    NeedsYou,
+    News,
 }
 
-impl ToastKind {
-    fn strip(self) -> Color32 {
-        let p = pal();
-        match self {
-            ToastKind::Plain | ToastKind::Update => p.strip,
-            ToastKind::Ok => p.moss.bright,
-            ToastKind::Warn | ToastKind::Bits | ToastKind::Tip => p.sun.bright,
-            ToastKind::Info | ToastKind::Sub | ToastKind::Prime => p.lilac.bright,
-            ToastKind::Error => p.red,
-        }
-    }
-    fn icon(self) -> Option<(&'static str, Color32)> {
-        let p = pal();
-        match self {
-            ToastKind::Sub => Some(("sstar", p.lilac.text)),
-            ToastKind::Prime => Some(("crown", p.lilac.text)),
-            ToastKind::Bits => Some(("gem", p.sun.text)),
-            ToastKind::Tip => Some(("dollar", p.sun.text)),
-            _ => None,
-        }
-    }
-}
-
-struct Toast {
-    key: Option<String>,
-    kind: ToastKind,
+struct Notice {
+    key: String,
     text: String,
-    action: Option<(String, String)>,
-    born: f64,
-    until: Option<f64>,
-    seq: u64,
-}
-
-/// Toasts stack from the top of the window, under the title bar, newest on top, three at
-/// most. They never cover the bottom, where new things arrive.
-#[derive(Default)]
-pub struct Toasts {
-    list: Vec<Toast>,
-    seq: u64,
-}
-
-pub struct ToastSpec {
-    pub kind: ToastKind,
-    pub text: String,
+    weight: Weight,
     /// The words on its key and the id handed back when it is pressed.
-    pub action: Option<(String, String)>,
-    /// Seconds it stays; `None` stays until dismissed.
-    pub secs: Option<f64>,
-    /// A toast with the same key replaces the earlier one instead of stacking.
-    pub key: Option<String>,
+    action: Option<(String, String)>,
+    /// When it came, as the clock showed it.
+    at: String,
+    unread: bool,
 }
 
-impl ToastSpec {
-    /// An ordinary note that leaves after four seconds.
-    pub fn new(kind: ToastKind, text: impl Into<String>) -> Self {
-        let stays = matches!(kind, ToastKind::Error | ToastKind::Update);
-        Self {
-            kind,
-            text: text.into(),
-            action: None,
-            secs: if stays { None } else { Some(4.0) },
-            key: None,
-        }
-    }
-    pub fn action(mut self, label: impl Into<String>, id: impl Into<String>) -> Self {
-        self.action = Some((label.into(), id.into()));
-        self
-    }
-    pub fn stays(mut self) -> Self {
-        self.secs = None;
-        self
-    }
-    pub fn key(mut self, k: impl Into<String>) -> Self {
-        self.key = Some(k.into());
-        self
-    }
+struct Said {
+    text: String,
+    bad: bool,
+    until: f64,
 }
 
-impl Toasts {
-    pub fn push(&mut self, ctx: &egui::Context, s: ToastSpec) {
+#[derive(Default)]
+pub struct Notices {
+    list: Vec<Notice>,
+    said: Option<Said>,
+    pub open: bool,
+}
+
+/// How long the status line keeps a line, and an error.
+const SAY: f64 = 3.0;
+const SAY_BAD: f64 = 6.0;
+/// The most notices kept; the oldest go first.
+const KEEP: usize = 30;
+const PANEL_W: f32 = 360.0;
+
+fn clock() -> String {
+    chrono::Local::now().format("%-I:%M %p").to_string()
+}
+
+impl Notices {
+    /// A passing line in the title bar.
+    pub fn say(&mut self, ctx: &egui::Context, text: impl Into<String>, bad: bool) {
         let now = ctx.input(|i| i.time);
-        let mut born = now;
-        if let Some(k) = &s.key {
-            if let Some(old) = self.list.iter().find(|t| t.key.as_ref() == Some(k)) {
-                // The same note again keeps its place and does not slide in twice.
-                if old.text == s.text {
-                    born = old.born;
-                }
-            }
-            self.list.retain(|t| t.key.as_ref() != Some(k));
-        }
-        self.seq += 1;
-        self.list.push(Toast {
-            key: s.key,
-            kind: s.kind,
-            text: s.text,
-            action: s.action,
-            born,
-            until: s.secs.map(|x| now + x),
-            seq: self.seq,
+        self.said = Some(Said {
+            text: text.into(),
+            bad,
+            until: now + if bad { SAY_BAD } else { SAY },
         });
-        self.list.sort_by_key(|t| t.seq);
-        while self.list.len() > 3 {
-            self.list.remove(0);
-        }
         ctx.request_repaint();
     }
 
-    /// Removes the toast with `key`, if one is up.
+    /// Puts a notice in the bell's list, or updates the one with the same key. `action` is
+    /// the words on its key and the id handed back when it is pressed.
+    pub fn post(
+        &mut self,
+        key: impl Into<String>,
+        text: impl Into<String>,
+        weight: Weight,
+        action: Option<(&str, &str)>,
+    ) {
+        let (key, text) = (key.into(), text.into());
+        let action = action.map(|(l, id)| (l.to_string(), id.to_string()));
+        if let Some(n) = self.list.iter_mut().find(|n| n.key == key) {
+            if n.text != text {
+                n.unread = true;
+                n.at = clock();
+            }
+            n.text = text;
+            n.weight = weight;
+            n.action = action;
+            return;
+        }
+        self.list.push(Notice {
+            key,
+            text,
+            weight,
+            action,
+            at: clock(),
+            unread: true,
+        });
+        while self.list.len() > KEEP {
+            self.list.remove(0);
+        }
+    }
+
+    /// Takes a notice out, once what it said is no longer true.
     pub fn dismiss(&mut self, key: &str) {
-        self.list.retain(|t| t.key.as_deref() != Some(key));
+        self.list.retain(|n| n.key != key);
+        if self.list.is_empty() {
+            self.open = false;
+        }
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.list.iter().any(|t| t.key.as_deref() == Some(key))
+        self.list.iter().any(|n| n.key == key)
     }
 
-    /// Paints the stack with its top at `top`, 16 in from each side of `area`. Returns the
-    /// action ids pressed this frame, and the keys of toasts closed with their x.
-    pub fn show(
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Whether the status line has something up now.
+    pub fn speaking(&self, ctx: &egui::Context) -> bool {
+        let now = ctx.input(|i| i.time);
+        self.said.as_ref().is_some_and(|s| s.until > now)
+    }
+
+    /// Red while anything in the list needs you; moss while only news is new.
+    fn dot(&self) -> Option<Color32> {
+        let p = pal();
+        if self.list.iter().any(|n| n.weight == Weight::NeedsYou) {
+            Some(p.danger)
+        } else if self.list.iter().any(|n| n.unread) {
+            Some(p.moss.text)
+        } else {
+            None
+        }
+    }
+
+    /// The status line, from `left` up to `right` on `cy`, cut short with an ellipsis when it
+    /// doesn't fit.
+    pub fn status_line(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        left: f32,
+        right: f32,
+        cy: f32,
+    ) {
+        let now = ctx.input(|i| i.time);
+        let Some(s) = &self.said else {
+            return;
+        };
+        if s.until <= now {
+            self.said = None;
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+            (s.until - now).min(0.25),
+        ));
+        if right - left < 48.0 {
+            return;
+        }
+        let p = pal();
+        // Fades in its last half second, unless motion is reduced.
+        let k = if reduced_motion() {
+            1.0
+        } else {
+            ((s.until - now) / 0.5).clamp(0.0, 1.0) as f32
+        };
+        let color = if s.bad { p.danger } else { p.muted }.gamma_multiply(k);
+        let g = line(painter, s.text.clone(), hd(14.0, 400), color, right - left);
+        painter.galley(pos2(left, cy - g.size().y / 2.0), g, color);
+    }
+
+    /// The bell key, with its dot. `rect` is 44 square.
+    pub fn bell(&mut self, ui: &mut egui::Ui, icons: &Icons, rect: Rect) {
+        let tip = match self.list.len() {
+            0 => "Notices".to_string(),
+            1 => "1 notice".to_string(),
+            n => format!("{n} notices"),
+        };
+        if Key::new("")
+            .quiet()
+            .icon("bell")
+            .width(44.0)
+            .on(self.open)
+            .tip(&tip)
+            .show_at(ui, icons, rect, Id::unique("notices-bell"))
+            .clicked()
+        {
+            self.open = !self.open;
+        }
+        if let Some(dot) = self.dot() {
+            let c = pos2(rect.right() - 12.0, rect.top() + 12.0);
+            ui.painter().circle_filled(c, 4.0, dot);
+        }
+    }
+
+    /// The bell's list, under the bell. Closes on Escape, a click outside it, or a press of a
+    /// notice's key. Returns the action ids pressed this frame, and the keys of notices
+    /// cleared by hand.
+    pub fn panel(
         &mut self,
         ctx: &egui::Context,
         icons: &Icons,
-        area: Rect,
-        top: f32,
+        bell: Rect,
     ) -> (Vec<String>, Vec<String>) {
-        let p = *pal();
-        let now = ctx.input(|i| i.time);
-        self.list.retain(|t| t.until.is_none_or(|u| u > now));
         let mut pressed = Vec::new();
-        let mut closed = Vec::new();
-        if self.list.is_empty() {
-            return (pressed, closed);
+        let mut cleared = Vec::new();
+        if !self.open {
+            return (pressed, cleared);
         }
-        let w = (area.width() - 32.0).max(120.0);
-        let x = area.left() + 16.0;
-        let mut y = top;
-        let mut soonest = f64::MAX;
-        let mut remove: Vec<u64> = Vec::new();
-        let order: Vec<usize> = (0..self.list.len()).rev().collect();
-        for i in order {
-            let t = &self.list[i];
-            if let Some(u) = t.until {
-                soonest = soonest.min(u - now);
+        for n in &mut self.list {
+            if n.weight == Weight::News {
+                n.unread = false;
             }
-            let age = if reduced_motion() {
-                1.0
-            } else {
-                ((now - t.born) / 0.18).clamp(0.0, 1.0) as f32
-            };
-            if age < 1.0 {
-                ctx.request_repaint();
-            }
-            let ease = 1.0 - (1.0 - age).powi(3);
-            let dy = -16.0 * (1.0 - ease);
-            let rect = Rect::from_min_size(pos2(x, y + dy), vec2(w, 56.0));
-            y += 56.0 + 8.0;
-            let seq = t.seq;
-            let layer = egui::LayerId::new(egui::Order::Tooltip, Id::unique(("toast", seq)));
-            let painter = ctx.layer_painter(layer);
-            let alpha = ease;
-            painter.add(
-                egui::Shadow {
-                    color: p.shade.gamma_multiply(alpha),
-                    ..shadow()
-                }
-                .as_shape(rect, R_MD),
-            );
-            painter.rect_filled(rect, R_MD, p.raised.gamma_multiply(alpha));
-            let strip = Rect::from_min_max(pos2(rect.right() - 8.0, rect.top()), rect.max);
-            painter.rect_filled(
-                strip,
-                CornerRadius {
-                    ne: 8,
-                    se: 8,
-                    nw: 0,
-                    sw: 0,
-                },
-                t.kind.strip().gamma_multiply(alpha),
-            );
-            // Right side: the action key and the close key.
-            let mut rx = strip.left() - 4.0;
-            let close =
-                Rect::from_min_size(pos2(rx - 44.0, rect.center().y - 22.0), vec2(44.0, 44.0));
-            rx = close.left() - 4.0;
-            let mut area_ui = egui::Ui::new(
-                ctx.clone(),
-                Id::unique(("toast-ui", seq)),
-                egui::UiBuilder::new().layer_id(layer).max_rect(rect),
-            );
-            let action_rect = t.action.as_ref().map(|(label, _)| {
-                let k = Key::new(label).quiet().pad(8.0);
-                let s = k.measure(&area_ui);
-                Rect::from_min_size(pos2(rx - s.x, rect.center().y - 22.0), vec2(s.x, 44.0))
+        }
+        let p = *pal();
+        let screen = ctx.content_rect();
+        let w = PANEL_W.min(screen.width() - 16.0);
+        let x = (bell.right() - w).clamp(screen.left() + 8.0, screen.right() - w - 8.0);
+        let at = pos2(x, bell.bottom() + 4.0);
+        let mut clear_all = false;
+        let resp = egui::Area::new(Id::unique("notices-panel"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at)
+            .show(ctx, |ui| {
+                menu_frame().show(ui, |ui| {
+                    let iw = w - 8.0;
+                    ui.set_width(iw);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    // The header: the title, and Clear all when there is something to clear.
+                    let (head, _) = ui.allocate_exact_size(vec2(iw, 44.0), Sense::hover());
+                    ui.painter().text(
+                        pos2(head.left() + 12.0, head.center().y),
+                        Align2::LEFT_CENTER,
+                        "Notices",
+                        hd(16.0, 500),
+                        p.ink,
+                    );
+                    if !self.list.is_empty() {
+                        let k = Key::new("Clear all").quiet().small();
+                        let s = k.measure(ui);
+                        let r = Rect::from_min_size(
+                            pos2(head.right() - 4.0 - s.x, head.center().y - s.y / 2.0),
+                            s,
+                        );
+                        if k.show_at(ui, icons, r, Id::unique("notices-clear")).clicked() {
+                            clear_all = true;
+                        }
+                    }
+                    if self.list.is_empty() {
+                        let (r, _) = ui.allocate_exact_size(vec2(iw, 56.0), Sense::hover());
+                        ui.painter().text(
+                            pos2(r.left() + 12.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            "Nothing needs you",
+                            tx(14.0, 400),
+                            p.muted,
+                        );
+                        return;
+                    }
+                    for n in self.list.iter().rev() {
+                        let (sep, _) = ui.allocate_exact_size(vec2(iw, 1.0), Sense::hover());
+                        ui.painter().hline(
+                            sep.x_range().shrink(8.0),
+                            sep.center().y,
+                            Stroke::new(1.0, p.line),
+                        );
+                        let act = n.action.as_ref().map(|(label, id)| {
+                            let k = Key::new(label).quiet().small();
+                            (k.measure(ui).x, label.clone(), id.clone())
+                        });
+                        let act_w = act.as_ref().map_or(0.0, |a| a.0 + 4.0);
+                        let text_x = 12.0 + 20.0 + 8.0;
+                        let text_w = iw - text_x - act_w - 32.0 - 8.0;
+                        let g = para(
+                            ui.painter(),
+                            n.text.clone(),
+                            tx(14.0, 400),
+                            p.ink,
+                            text_w,
+                            3,
+                        );
+                        let gh = g.size().y;
+                        let h = (gh + 16.0 + 24.0).max(56.0);
+                        let (row, _) = ui.allocate_exact_size(vec2(iw, h), Sense::hover());
+                        let top = row.top() + 12.0;
+                        let (icon, tint) = match n.weight {
+                            Weight::NeedsYou => ("alert", p.danger),
+                            Weight::News if n.action.is_some() => ("dl", p.moss.text),
+                            Weight::News => ("about", p.ink2),
+                        };
+                        icons.paint(
+                            ui.painter(),
+                            icon,
+                            pos2(row.left() + 12.0 + 10.0, top + 10.0),
+                            20.0,
+                            tint,
+                        );
+                        let tx0 = row.left() + text_x;
+                        ui.painter().galley(pos2(tx0, top), g, p.ink);
+                        ui.painter().text(
+                            pos2(tx0, top + gh + 4.0),
+                            Align2::LEFT_TOP,
+                            &n.at,
+                            tx(12.0, 400),
+                            p.muted,
+                        );
+                        let xr = Rect::from_min_size(
+                            pos2(row.right() - 4.0 - 32.0, row.center().y - 16.0),
+                            vec2(32.0, 32.0),
+                        );
+                        if Key::new("")
+                            .quiet()
+                            .small()
+                            .icon("x")
+                            .width(32.0)
+                            .tip("Clear")
+                            .show_at(ui, icons, xr, Id::unique(("notice-x", &n.key)))
+                            .clicked()
+                        {
+                            cleared.push(n.key.clone());
+                        }
+                        if let Some((kw, label, id)) = act {
+                            let r = Rect::from_min_size(
+                                pos2(xr.left() - 4.0 - kw, xr.top()),
+                                vec2(kw, 32.0),
+                            );
+                            if Key::new(&label)
+                                .quiet()
+                                .small()
+                                .show_at(ui, icons, r, Id::unique(("notice-act", &n.key)))
+                                .clicked()
+                            {
+                                pressed.push(id);
+                                // News is done with once acted on; what needs you stays until
+                                // it is fixed.
+                                if n.weight == Weight::News {
+                                    cleared.push(n.key.clone());
+                                }
+                            }
+                        }
+                    }
+                });
             });
-            if let Some(ar) = action_rect {
-                rx = ar.left() - 4.0;
-            }
-            // Words, with an icon first for subs, bits and tips.
-            let mut tx_ = rect.left() + 16.0;
-            if let Some((name, c)) = t.kind.icon() {
-                icons.paint(
-                    &painter,
-                    name,
-                    pos2(tx_ + 10.0, rect.center().y),
-                    20.0,
-                    c.gamma_multiply(alpha),
-                );
-                tx_ += 20.0 + 8.0;
-            }
-            let g = line(
-                &painter,
-                t.text.clone(),
-                hd(16.0, 500),
-                p.ink.gamma_multiply(alpha),
-                (rx - 8.0 - tx_).max(8.0),
-            );
-            galley_in(&painter, tx_, rect.top(), 56.0, g);
-            area_ui.interact(rect, Id::unique(("toast-bg", seq)), Sense::click());
-            if let (Some(ar), Some((label, id))) = (action_rect, t.action.clone()) {
-                if Key::new(&label)
-                    .quiet()
-                    .pad(8.0)
-                    .show_at(&mut area_ui, icons, ar, Id::unique(("toast-act", seq)))
-                    .clicked()
-                {
-                    pressed.push(id);
-                    remove.push(seq);
-                }
-            }
-            if Key::new("")
-                .quiet()
-                .icon("x")
-                .width(44.0)
-                .tip("Dismiss")
-                .show_at(&mut area_ui, icons, close, Id::unique(("toast-x", seq)))
-                .clicked()
-            {
-                remove.push(seq);
-                if let Some(k) = &t.key {
-                    closed.push(k.clone());
-                }
-            }
+        let (esc, away) = ctx.input(|i| {
+            let away = i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|q| !resp.response.rect.contains(q) && !bell.contains(q));
+            (i.key_pressed(EKey::Escape), away)
+        });
+        if clear_all {
+            cleared.extend(self.list.drain(..).map(|n| n.key));
         }
-        self.list.retain(|t| !remove.contains(&t.seq));
-        if soonest < f64::MAX {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(soonest.max(0.016)));
+        self.list.retain(|n| !cleared.contains(&n.key));
+        if esc || away || !pressed.is_empty() {
+            self.open = false;
         }
-        (pressed, closed)
+        (pressed, cleared)
     }
 }
 
