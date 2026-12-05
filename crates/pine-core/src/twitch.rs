@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 pub const ID_BASE: &str = "https://id.twitch.tv";
 pub const API_BASE: &str = "https://api.twitch.tv/helix";
 pub const SCOPES: &str = "channel:read:subscriptions moderator:read:followers moderator:read:chatters \
-     channel:manage:broadcast channel:read:ads channel:edit:commercial";
+     channel:manage:broadcast channel:read:ads channel:edit:commercial channel:manage:ads";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TwitchTokens {
@@ -763,6 +763,42 @@ impl TwitchClient {
             .map(AdSchedule::from_helix)
             .unwrap_or_default())
     }
+
+    /// Pushes the next ad break back 5 minutes (Snooze Next Ad, scope `channel:manage:ads`).
+    /// Returns the new next break, the snoozes left and when the next snooze comes back.
+    pub async fn snooze_next_ad(&self) -> Result<AdSnooze> {
+        let uid = self.tokens().await.user_id;
+        let v: Value = self
+            .send(
+                reqwest::Method::POST,
+                "/channels/ads/schedule/snooze",
+                &[("broadcaster_id", uid)],
+                None,
+            )
+            .await?
+            .json()
+            .await?;
+        let d = v
+            .get("data")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .cloned()
+            .unwrap_or(Value::Null);
+        let s = AdSchedule::from_helix(&d);
+        Ok(AdSnooze {
+            next_ad_at: s.next_ad_at,
+            snooze_count: s.snooze_count,
+            snooze_refresh_at: s.snooze_refresh_at,
+        })
+    }
+}
+
+/// What Twitch says after a snooze.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AdSnooze {
+    pub next_ad_at: Option<i64>,
+    pub snooze_count: u64,
+    pub snooze_refresh_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -793,7 +829,10 @@ pub struct AdSchedule {
     pub duration: u64,
     /// Seconds of pre-roll free time left for new viewers.
     pub preroll_free_time: u64,
+    /// How many times the next ad break can still be pushed back 5 minutes.
     pub snooze_count: u64,
+    /// When Twitch hands back another snooze, as Unix seconds.
+    pub snooze_refresh_at: Option<i64>,
 }
 
 impl AdSchedule {
@@ -812,6 +851,7 @@ impl AdSchedule {
             duration: n("duration"),
             preroll_free_time: n("preroll_free_time"),
             snooze_count: n("snooze_count"),
+            snooze_refresh_at: t("snooze_refresh_at"),
         }
     }
 }
@@ -950,12 +990,34 @@ mod tests {
                 duration: 90,
                 preroll_free_time: 120,
                 snooze_count: 3,
+                snooze_refresh_at: None,
             }
         );
         let empty = AdSchedule::from_helix(&serde_json::json!({"next_ad_at":0,"last_ad_at":"","duration":0}));
         assert_eq!(empty, AdSchedule::default());
         assert_eq!(parse_rfc3339("2023-11-14T23:13:20.5+01:00"), Some(1_700_000_000));
         assert_eq!(parse_rfc3339("not a time at all here"), None);
+    }
+
+    #[tokio::test]
+    async fn snoozes_the_next_ad() {
+        let base = mock(|head, _| {
+            let first = head.lines().next().unwrap();
+            if first.starts_with("POST /helix/channels/ads/schedule/snooze?broadcaster_id=42 ") {
+                return (200, r#"{"data":[{"snooze_count":"1","snooze_refresh_at":"2023-11-14T23:13:20Z","next_ad_at":"1700000900"}]}"#.into());
+            }
+            (404, format!("{{\"unexpected\":\"{first}\"}}"))
+        })
+        .await;
+        let c = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
+        assert_eq!(
+            c.snooze_next_ad().await.unwrap(),
+            AdSnooze {
+                next_ad_at: Some(1_700_000_900),
+                snooze_count: 1,
+                snooze_refresh_at: Some(1_700_003_600),
+            }
+        );
     }
 
     #[tokio::test]
@@ -1092,7 +1154,7 @@ mod tests {
             let first = head.lines().next().unwrap();
             if first.starts_with("GET /oauth2/validate") {
                 assert!(head.contains("OAuth old"));
-                return (200, r#"{"client_id":"cid","login":"renamed","scopes":["channel:read:subscriptions","moderator:read:followers","moderator:read:chatters","channel:manage:broadcast","channel:edit:commercial"],"user_id":"42","expires_in":14000}"#.into());
+                return (200, r#"{"client_id":"cid","login":"renamed","scopes":["channel:read:subscriptions","moderator:read:followers","moderator:read:chatters","channel:manage:broadcast","channel:edit:commercial","channel:manage:ads"],"user_id":"42","expires_in":14000}"#.into());
             }
             (404, "{}".into())
         })

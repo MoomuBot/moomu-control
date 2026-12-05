@@ -89,6 +89,11 @@ const ICONS: &[(&str, &str, bool)] = &[
         false,
     ),
     (
+        "snooze",
+        r#"<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M4 4L2 6M20 4l2 2"/>"#,
+        false,
+    ),
+    (
         "copy",
         r#"<rect x="8" y="8" width="12" height="12"/><path d="M16 8V4H4v12h4"/>"#,
         false,

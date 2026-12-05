@@ -570,6 +570,31 @@ impl Backend {
         }
     }
 
+    /// Pushes the next ad break back 5 minutes, then reads the schedule again.
+    pub async fn snooze_ads(self: Arc<Self>) {
+        let r = match self.twitch_client().await {
+            None => Err(CONNECT_TWITCH.to_string()),
+            Some(c) => match c.snooze_next_ad().await {
+                Ok(s) => Ok(s),
+                Err(Error::Http { status: 429, .. }) => {
+                    Err("No snoozes left right now.".to_string())
+                }
+                Err(e) => Err(twitch_err(&c, e)),
+            },
+        };
+        let ok_text = r.as_ref().ok().map(|s| match s.snooze_count {
+            0 => "Ad break pushed back 5 minutes. No snoozes left".to_string(),
+            1 => "Ad break pushed back 5 minutes. 1 snooze left".to_string(),
+            n => format!("Ad break pushed back 5 minutes. {n} snoozes left"),
+        });
+        self.send(Ev::Done {
+            key: "ads:snooze".into(),
+            result: r.map(|_| ()),
+            ok_text,
+        });
+        self.ads().await;
+    }
+
     pub async fn search_categories(self: Arc<Self>, req: u64, query: String) {
         let result = match self.twitch_client().await {
             None => Err(CONNECT_TWITCH.to_string()),
