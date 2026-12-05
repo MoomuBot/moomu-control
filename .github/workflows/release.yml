@@ -45,6 +45,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      # Kick's and YouTube's apps, built in so Settings asks for no Client ID. When a secret is
+      # not set, Settings asks for that platform's ID and secret instead.
+      SYLVA_KICK_CLIENT_ID: ${{ secrets.SYLVA_KICK_CLIENT_ID }}
+      SYLVA_KICK_CLIENT_SECRET: ${{ secrets.SYLVA_KICK_CLIENT_SECRET }}
+      SYLVA_YOUTUBE_CLIENT_ID: ${{ secrets.SYLVA_YOUTUBE_CLIENT_ID }}
+      SYLVA_YOUTUBE_CLIENT_SECRET: ${{ secrets.SYLVA_YOUTUBE_CLIENT_SECRET }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     steps:
       - uses: actions/checkout@v4

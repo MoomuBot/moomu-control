@@ -9,6 +9,7 @@
 
 mod feed;
 mod home;
+mod platforms;
 mod settings;
 
 use crate::activity;
@@ -18,9 +19,9 @@ use crate::updater;
 use eframe::egui::{self, pos2, vec2, Id, Rect, UiBuilder, ViewportCommand};
 use pine_core::sr::Songs;
 use pine_core::twitch::{AdSchedule, Category, ChannelInfo, DeviceCode, Health};
-use pine_core::Activity;
+use pine_core::{Activity, Platform};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use sylva_look::chrome::{self, Buttons};
@@ -230,6 +231,19 @@ pub struct App {
     twitch_dialog: bool,
     tw_code: Option<DeviceCode>,
     tw_busy: bool,
+    /// Kick and YouTube, as last read.
+    streams: HashMap<Platform, platforms::PlatformView>,
+    /// The platform Stream info shows and edits.
+    info_platform: Platform,
+    /// Twitch's title and category, kept while Stream info shows another platform.
+    twitch_info: Option<ChannelInfo>,
+    /// Kick's or YouTube's connect steps are open in Settings.
+    plat_dialog: Option<Platform>,
+    plat_id: String,
+    plat_secret: String,
+    /// The sign-in page that is waiting in the browser.
+    plat_wait: Option<String>,
+    plat_busy: bool,
     /// Sylva stopped accepting its sign-in. Twitch's state lives in `auth.twitch`.
     sylva_lost: bool,
     /// The toast about Twitch permissions was closed, until the Twitch sign-in changes.
@@ -346,6 +360,14 @@ impl App {
             twitch_dialog: false,
             tw_code: None,
             tw_busy: false,
+            streams: HashMap::new(),
+            info_platform: Platform::Twitch,
+            twitch_info: None,
+            plat_dialog: None,
+            plat_id: String::new(),
+            plat_secret: String::new(),
+            plat_wait: None,
+            plat_busy: false,
             sylva_lost: false,
             scope_note_dismissed: false,
             scope_toasted: false,
@@ -487,11 +509,57 @@ impl App {
             .into_iter()
             .map(|a| FeedItem { a, expires: None })
             .collect();
+        // SYLVA_CONTROL_DEMO_PLATFORMS=1 adds Kick and YouTube, both live.
+        if std::env::var("SYLVA_CONTROL_DEMO_PLATFORMS").is_ok_and(|v| v == "1") {
+            use crate::backend::PlatformAuth;
+            use pine_core::PlatformStatus;
+            for (p, name, viewers, followers, subs) in [
+                (Platform::Kick, "haruxee", 212, None, Some(41)),
+                (Platform::YouTube, "Haruxee", 96, Some(3_120), None),
+            ] {
+                self.auth.platforms.push(PlatformAuth {
+                    platform: p,
+                    name: name.into(),
+                    lost: false,
+                    has_app: true,
+                });
+                self.streams.insert(
+                    p,
+                    platforms::PlatformView {
+                        status: Some(PlatformStatus {
+                            name: name.into(),
+                            live,
+                            viewers: live.then_some(viewers),
+                            started_at: live.then_some(wall - 2 * 3600 - 10 * 60),
+                            followers,
+                            subscribers: subs,
+                            info: Some(ChannelInfo {
+                                title: "SUSSY SATURDAY 🎮 ranked w/ chat".into(),
+                                game_id: "1".into(),
+                                game_name: "Minecraft".into(),
+                            }),
+                            target: Some("demo".into()),
+                        }),
+                        failed: None,
+                        next: f64::MAX,
+                    },
+                );
+            }
+            let mut kicks = ev(1, K::Cheer, "kicks.gifted", "TrailMix", Some(250.0), None);
+            kicks.id = "dkick".into();
+            kicks.provider = Some("kick".into());
+            let mut chat = ev(2, K::Tip, "superChatEvent", "Rowan", Some(10.0), Some("hi from YouTube"));
+            chat.id = "dyt".into();
+            chat.provider = Some("youtube".into());
+            self.feed.insert(1, FeedItem { a: kicks, expires: None });
+            self.feed.insert(3, FeedItem { a: chat, expires: None });
+        }
         self.show_channel_info(ChannelInfo {
             title: "SUSSY SATURDAY 🎮 lowkey cracking ranked w/ chat 🔥".into(),
             game_id: "1".into(),
             game_name: "Minecraft".into(),
         });
+        self.twitch_info = self.channel.clone();
         if live {
             self.ads = Some(AdSchedule {
                 next_ad_at: Some(wall + 200),
@@ -578,8 +646,18 @@ impl App {
                         continue;
                     }
                     // Going live or offline is news for the stats too.
-                    if matches!(a.raw_type.as_str(), "stream.online" | "stream.offline") {
-                        self.next_viewers = now;
+                    if matches!(
+                        a.raw_type.as_str(),
+                        "stream.online" | "stream.offline" | "livestream.status.updated"
+                    ) {
+                        match activity::platform_of(&a) {
+                            Platform::Twitch => self.next_viewers = now,
+                            p => {
+                                if let Some(v) = self.streams.get_mut(&p) {
+                                    v.next = v.next.min(now);
+                                }
+                            }
+                        }
                     }
                     let expires = a.test.then_some(now + TEST_TTL);
                     self.feed.insert(0, FeedItem { a: *a, expires });
@@ -638,31 +716,66 @@ impl App {
                     self.started_at = started_at.or(self.started_at);
                     self.last_end = last_end.or(self.last_end);
                 }
-                Ev::ChannelInfo { info, quiet } => match info {
-                    Ok(Some(info)) => {
-                        let searching = self.cat_had_focus && self.picked.is_none();
-                        if searching || self.info_changed() {
-                            self.channel = Some(info);
-                        } else {
-                            self.show_channel_info(info);
+                Ev::ChannelInfo { info, quiet } => {
+                    // Twitch's info is kept while Stream info shows Kick or YouTube.
+                    let shown = self.info_platform == Platform::Twitch;
+                    match info {
+                        Ok(Some(info)) => {
+                            self.twitch_info = Some(info.clone());
+                            if !shown {
+                                continue;
+                            }
+                            let searching = self.cat_had_focus && self.picked.is_none();
+                            if searching || self.info_changed() {
+                                self.channel = Some(info);
+                            } else {
+                                self.show_channel_info(info);
+                            }
+                        }
+                        Ok(None) => {
+                            self.twitch_info = None;
+                            if shown {
+                                self.channel = None;
+                            }
+                        }
+                        Err(e) => {
+                            if !quiet && shown {
+                                self.error(ctx, format!("Could not read your stream info: {e}"));
+                            }
                         }
                     }
-                    Ok(None) => self.channel = None,
-                    Err(e) => {
-                        if !quiet {
-                            self.error(ctx, format!("Could not read your stream info: {e}"));
-                        }
-                    }
-                },
+                }
                 Ev::ChannelSaved(r) => {
                     self.saving = false;
                     match r {
                         Ok(info) => {
-                            self.show_channel_info(info);
-                            self.note(ctx, "Stream info updated");
+                            self.twitch_info = Some(info.clone());
+                            if self.info_platform == Platform::Twitch {
+                                self.show_channel_info(info);
+                            }
+                            let note = if self.auth.platforms.is_empty() {
+                                "Stream info updated"
+                            } else {
+                                "Stream info updated on Twitch"
+                            };
+                            self.note(ctx, note);
                         }
                         Err(e) => self.error(ctx, e),
                     }
+                }
+                Ev::PlatformStatus { platform, result } => {
+                    self.on_platform_status(ctx, platform, result)
+                }
+                Ev::PlatformWaiting { platform, url } => {
+                    if self.plat_dialog == Some(platform) {
+                        self.plat_wait = Some(url);
+                    }
+                }
+                Ev::PlatformSignIn { platform, result } => {
+                    self.on_platform_sign_in(ctx, platform, result)
+                }
+                Ev::PlatformSaved { platform, result } => {
+                    self.on_platform_saved(ctx, platform, result)
                 }
                 Ev::Ads(r) => {
                     // A sign-in without the ads permission stops these polls in `timers`.
@@ -838,6 +951,7 @@ impl App {
         let twitch_changed = self.auth.twitch != a.twitch;
         let features_before = self.missing_features();
         let account_before = self.auth.twitch.as_ref().map(|t| (t.login.clone(), t.client_id.clone()));
+        let platforms_before = std::mem::take(&mut self.auth.platforms);
         self.auth = a;
         self.restored = true;
         // The note about permissions comes back only for a new sign-in or a different set of
@@ -877,7 +991,10 @@ impl App {
             self.next_tips = now;
             self.times_for = None;
             if self.auth.twitch.is_none() {
-                self.channel = None;
+                self.twitch_info = None;
+                if self.info_platform == Platform::Twitch {
+                    self.channel = None;
+                }
             }
             if !self.twitch_allows(SCOPE_ADS) {
                 self.ads = None;
@@ -885,6 +1002,7 @@ impl App {
             let b = self.backend.clone();
             self.run(b.alert_state());
         }
+        self.platforms_changed(ctx, &platforms_before);
     }
 
     /// Twitch is connected and still accepts the sign-in.
@@ -969,9 +1087,10 @@ impl App {
                 self.cat_due = None;
                 self.cat_req += 1;
                 let (req, q) = (self.cat_req, self.cat_edit.trim().to_string());
-                self.run(b().search_categories(req, q));
+                self.run(b().search_categories(req, self.info_platform, q));
             }
         }
+        let platforms = self.platform_timers(now);
         let soonest = [
             self.next_viewers,
             self.next_stats,
@@ -981,6 +1100,7 @@ impl App {
             self.next_update,
             self.cat_due.unwrap_or(f64::MAX),
             self.stats_soon.unwrap_or(f64::MAX),
+            platforms,
         ]
         .into_iter()
         .fold(f64::MAX, f64::min);
@@ -1015,6 +1135,8 @@ impl App {
         match id {
             "update" => self.start_update(),
             "reconnect" => self.open_twitch_dialog(),
+            "lost-kick" => self.open_platform_dialog(Platform::Kick),
+            "lost-youtube" => self.open_platform_dialog(Platform::YouTube),
             "sylva" => {
                 self.sylva_lost = false;
                 let b = self.backend.clone();
@@ -1060,7 +1182,11 @@ impl App {
     }
 
     fn save_info(&mut self) {
-        if !self.info_changed() || self.saving || !self.twitch_allows(SCOPE_EDIT) {
+        let allowed = match self.info_platform {
+            Platform::Twitch => self.twitch_allows(SCOPE_EDIT),
+            p => self.platform_usable(p),
+        };
+        if !self.info_changed() || self.saving || !allowed {
             return;
         }
         let Some(c) = self.channel.clone() else {
@@ -1073,6 +1199,10 @@ impl App {
             .as_ref()
             .filter(|p| p.id != c.game_id)
             .map(|p| p.id.clone());
+        if self.info_platform != Platform::Twitch {
+            self.save_platform_info(title, cat);
+            return;
+        }
         self.saving = true;
         let b = self.backend.clone();
         self.run(b.update_channel(title, cat));
@@ -1099,6 +1229,7 @@ impl App {
 
     /// Opens Settings at Accounts with the Twitch connect steps showing.
     fn open_twitch_dialog(&mut self) {
+        self.close_platform_dialog();
         if self.twitch_client_id.trim().is_empty() {
             // Reconnecting uses the Client ID the sign-in was made with.
             let current = self
@@ -1148,14 +1279,24 @@ impl App {
         let painter = ui.painter().clone();
         let gear = Rect::from_min_size(pos2(row.right() - 8.0 - 44.0, row.top()), vec2(44.0, 44.0));
         let top = row.center().y - 12.0;
-        let state = Stream::of(self.sylva_lost, &self.viewers);
+        let (others, _, others_start) = self.others_live();
+        let mut state = Stream::of(self.sylva_lost, &self.viewers);
+        if others && !self.sylva_lost {
+            state = Stream::Live;
+        }
         // Uptime, right before the gear. The tag's room is worked out against the widest
-        // timer, so a stream that runs past nine hours never squeezes the name.
-        let live = self.viewers.live && self.viewers.failed.is_none();
-        let started = if live {
+        // timer, so a stream that runs past nine hours never squeezes the name. Live on more
+        // than one platform, it counts from the earliest start.
+        let twitch_live = self.viewers.live && self.viewers.failed.is_none();
+        let live = twitch_live || others;
+        let twitch_start = if twitch_live {
             self.started_at.or_else(|| self.feed_time("stream.online"))
         } else {
             None
+        };
+        let started = match (twitch_start, others_start) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         };
         let up_text = format::uptime(started.map_or(0, |s| wall_s() as i64 - s));
         let timer = mo(14.0, 500);

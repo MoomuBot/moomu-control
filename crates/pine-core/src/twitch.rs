@@ -890,7 +890,7 @@ fn parse_duration(s: &str) -> i64 {
 }
 
 /// `2023-08-01T23:08:18Z` or with a `+hh:mm` offset (fractions ignored) to Unix seconds.
-fn parse_rfc3339(s: &str) -> Option<i64> {
+pub(crate) fn parse_rfc3339(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
         return None;

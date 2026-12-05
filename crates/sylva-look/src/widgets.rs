@@ -621,6 +621,8 @@ pub struct FieldOpts<'a> {
     pub fill: Option<Color32>,
     /// Extra room kept free at the left, for a picture the caller paints.
     pub lead: f32,
+    /// Shows dots in place of the text, for a secret.
+    pub secret: bool,
 }
 
 impl Default for FieldOpts<'_> {
@@ -634,6 +636,7 @@ impl Default for FieldOpts<'_> {
             size: 16.0,
             fill: None,
             lead: 0.0,
+            secret: false,
         }
     }
 }
@@ -709,6 +712,7 @@ pub fn field(
                         .font(font)
                         .text_color(color)
                         .desired_width(inner.width())
+                        .password(o.secret)
                         .align(Align2::LEFT_CENTER),
                 )
             })

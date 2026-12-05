@@ -61,7 +61,15 @@ impl App {
         let p = ui.painter().clone();
         let now = wall_s() as i64;
         let v = &self.viewers;
-        let live = v.live && v.failed.is_none();
+        let twitch_live = v.live && v.failed.is_none();
+        // Kick and YouTube add their viewers to Twitch's.
+        let (others, others_count, _) = self.others_live();
+        let live = twitch_live || others;
+        let count = match (twitch_live.then_some(v.count).flatten(), others_count) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+        };
+        let others_on = !self.auth.platforms.is_empty();
         // The 56 tall row: the slot on the left, followers and subs on the right. Where the
         // stream stands and its uptime are on the channel row above.
         let y = y0;
@@ -81,16 +89,16 @@ impl App {
                 self.toast_action("sylva");
             }
         } else if live {
-            let n = v.count.map_or("—".to_string(), |c| num(Some(c)));
+            let n = count.map_or("—".to_string(), |c| num(Some(c)));
             let nw = w::tabular(&p, x, y, 56.0, &n, nt(56.0), pl.ink);
             let g = p.layout_no_wrap("viewers".into(), tx(16.0, 400), pl.muted);
             // Sits on the number's baseline.
             let gh = g.size().y;
             p.galley(pos2(x + nw + 8.0, y + 56.0 - gh - 8.0), g, pl.muted);
         } else {
-            let text = if !v.loaded || v.failed.is_some() {
+            let text = if (!v.loaded || v.failed.is_some()) && !others_on {
                 "Checking…".to_string()
-            } else if v.no_channel {
+            } else if v.no_channel && !others_on {
                 "No Twitch channel on this account".to_string()
             } else {
                 match self.last_end.or_else(|| self.feed_time("stream.offline")) {
@@ -106,7 +114,7 @@ impl App {
                 w::line(&p, text, hd(22.0, 500), pl.muted, slot_w),
             );
         }
-        56.0
+        56.0 + self.platform_strip(ui, x, y + 56.0, w)
     }
 
     /// Followers and subs, stacked at the right of the stats row. Returns their width.
@@ -114,7 +122,8 @@ impl App {
         let pl = *pal();
         let p = ui.painter();
         let mut widest: f32 = 0.0;
-        for (i, (label, n)) in [("Followers", self.followers), ("Subs", self.subs)]
+        let (followers, subs) = self.all_totals();
+        for (i, (label, n)) in [("Followers", followers), ("Subs", subs)]
             .into_iter()
             .enumerate()
         {
@@ -689,8 +698,31 @@ impl App {
         let pl = *pal();
         let p = ui.painter().clone();
         let mut y = y0 + self.title(ui, x, y0, w, "Stream info");
-        let connected = self.auth.twitch.is_some();
-        let usable = self.twitch_usable();
+        // With Kick or YouTube connected, a switcher at the title's right picks which
+        // platform's title and category show here.
+        let opts = self.info_platforms();
+        if opts.len() > 1 {
+            let names: Vec<&str> = opts.iter().map(|p| p.name()).collect();
+            let sw = 88.0 * opts.len() as f32;
+            let picked = opts.iter().position(|p| *p == self.info_platform).unwrap_or(0);
+            let sr = Rect::from_min_size(pos2(x + w - sw, y0 + 6.0), vec2(sw, 32.0));
+            if let Some(i) = w::segmented(ui, sr, Id::unique("info-platform"), &names, picked) {
+                if !self.saving {
+                    self.pick_info_platform(opts[i]);
+                }
+            }
+        }
+        let plat = self.info_platform;
+        let pname = plat.name();
+        let limit = plat.title_limit();
+        let connected = match plat {
+            Platform::Twitch => self.auth.twitch.is_some(),
+            p => self.auth.platform(p).is_some(),
+        };
+        let usable = match plat {
+            Platform::Twitch => self.twitch_usable(),
+            p => self.platform_usable(p),
+        };
         let can_edit = usable && self.channel.is_some();
         // Title.
         w::galley_in(
@@ -702,7 +734,7 @@ impl App {
         );
         y += 20.0 + 8.0;
         let n = self.title_edit.chars().count();
-        let count = format!("{n}/140");
+        let count = format!("{n}/{limit}");
         let cw = w::tabular_width(&p, &count, &mo(13.0, 400));
         let tr = Rect::from_min_size(pos2(x, y), vec2(w, 44.0));
         let tid = Id::unique("info-title");
@@ -726,7 +758,7 @@ impl App {
             20.0,
             &count,
             mo(13.0, 400),
-            if n > 120 { pl.sun.text } else { pl.muted },
+            if n + 20 > limit { pl.sun.text } else { pl.muted },
         );
         if self.title_edit.contains(['\r', '\n']) {
             self.title_edit = self
@@ -734,9 +766,10 @@ impl App {
                 .replace("\r\n", " ")
                 .replace(['\r', '\n'], " ");
         }
-        // Twitch takes 140 characters. A paste past that is cut, never through an emoji.
-        if n > 140 {
-            self.title_edit = sylva_look::emoji::clip(&self.title_edit, 140).to_string();
+        // Twitch takes 140 characters, Kick and YouTube 100. A paste past that is cut, never
+        // through an emoji.
+        if n > limit {
+            self.title_edit = sylva_look::emoji::clip(&self.title_edit, limit).to_string();
         }
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             self.save_info();
@@ -757,35 +790,41 @@ impl App {
         // The save row: 44, always.
         let row = Rect::from_min_size(pos2(x, y), vec2(w, 44.0));
         let changed = self.info_changed();
-        let mut key: Option<(&str, &str)> = None;
+        let mut key: Option<(String, &str)> = None;
+        let read = self.streams.get(&plat).is_some_and(|v| v.status.is_some());
         let (status, check) = if !connected {
-            key = Some(("Connect Twitch", "connect"));
-            ("Connect Twitch to change your title and category", false)
+            key = Some((format!("Connect {pname}"), "connect"));
+            (format!("Connect {pname} to change your title and category"), false)
+        } else if !usable && plat != Platform::Twitch {
+            key = Some(("Reconnect".into(), "reconnect"));
+            (format!("Reconnect {pname} to save changes"), false)
         } else if !usable {
-            ("Edits wait here until Twitch is back.", false)
+            (format!("Edits wait here until {pname} is back."), false)
         } else if self.saving {
-            ("Saving…", false)
+            ("Saving…".into(), false)
+        } else if self.channel.is_none() && plat == Platform::YouTube && read {
+            ("Schedule a stream on YouTube to change its title here".into(), false)
         } else if self.channel.is_none() {
-            ("Reading from Twitch…", false)
-        } else if changed && !self.twitch_allows(SCOPE_EDIT) {
-            key = Some(("Reconnect", "reconnect"));
-            ("Reconnect Twitch to save changes", false)
+            (format!("Reading from {pname}…"), false)
+        } else if changed && plat == Platform::Twitch && !self.twitch_allows(SCOPE_EDIT) {
+            key = Some(("Reconnect".into(), "reconnect"));
+            ("Reconnect Twitch to save changes".into(), false)
         } else if changed {
-            key = Some(("Save", "save"));
+            key = Some(("Save".into(), "save"));
             let title_same = self.channel.as_ref().is_some_and(|c| {
                 self.title_edit.trim() == c.title || self.title_edit.trim().is_empty()
             });
             if title_same && self.category_changed() {
-                ("Category picked. Save to send it", false)
+                ("Category picked. Save to send it".into(), false)
             } else {
-                ("Unsaved changes", false)
+                ("Unsaved changes".into(), false)
             }
         } else {
-            ("Saved on Twitch", true)
+            (format!("Saved on {pname}"), true)
         };
         let mut kw = 0.0;
         if let Some((label, what)) = key {
-            let k = Key::new(label).primary();
+            let k = Key::new(&label).primary();
             kw = k.measure(ui).x.max(88.0);
             if k.width(kw)
                 .show_at(
@@ -796,9 +835,10 @@ impl App {
                 )
                 .clicked()
             {
-                match what {
-                    "save" => self.save_info(),
-                    _ => self.open_twitch_dialog(),
+                match (what, plat) {
+                    ("save", _) => self.save_info(),
+                    (_, Platform::Twitch) => self.open_twitch_dialog(),
+                    (_, p) => self.open_platform_dialog(p),
                 }
             }
         }
@@ -833,7 +873,12 @@ impl App {
     /// A 24 by 32 cover, or a bar-filled box while it loads or has none.
     fn box_art(&self, p: &egui::Painter, r: Rect, c: Option<&Category>) {
         p.rect_filled(r, R_SM, pal().bar);
-        let Some(url) = c.and_then(box_art_url) else {
+        // Kick's covers come as they are; YouTube's categories have none.
+        let url = match self.info_platform {
+            Platform::Twitch => c.and_then(box_art_url),
+            _ => c.map(|c| c.box_art_url.clone()).filter(|u| u.starts_with("https://")),
+        };
+        let Some(url) = url else {
             return;
         };
         if let Some(a) = self.images.get(&url) {

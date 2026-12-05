@@ -3,12 +3,16 @@
 //!
 //! This is the same work the Tauri commands did before Sylva Control became a native app.
 
+mod streams;
+
 use crate::secrets;
+pub use streams::{built_in_app, lost_text, PlatformAuth};
 use pine_core::public::{PublicViewers, SiteViewers};
 use pine_core::sr::{SongSettings, SongsView};
 use pine_core::sylva::{self, AlertState, LiveEvent, LiveStatus, SylvaChannel, SylvaClient};
 use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens};
-use pine_core::{Activity, Error};
+use pine_core::{Activity, Error, Platform, PlatformStatus};
+use std::collections::HashMap;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -71,6 +75,14 @@ pub struct AuthState {
     /// The Twitch sign-in, when there is one. This is the one place the window reads it from.
     pub twitch: Option<TwitchAuth>,
     pub default_twitch_client_id: Option<String>,
+    /// Kick and YouTube sign-ins, in that order, only those connected.
+    pub platforms: Vec<PlatformAuth>,
+}
+
+impl AuthState {
+    pub fn platform(&self, p: Platform) -> Option<&PlatformAuth> {
+        self.platforms.iter().find(|a| a.platform == p)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -152,6 +164,14 @@ pub enum Ev {
     Done { key: String, result: Result<(), String>, ok_text: Option<String> },
     Update(Result<UpdateInfo, String>, bool),
     UpdateStatus { step: &'static str, text: String },
+    /// Where the stream stands on Kick or YouTube.
+    PlatformStatus { platform: Platform, result: Result<PlatformStatus, String> },
+    /// A Kick or YouTube sign-in is waiting on the browser, at this page.
+    PlatformWaiting { platform: Platform, url: String },
+    /// A Kick or YouTube sign-in finished: the channel's name.
+    PlatformSignIn { platform: Platform, result: Result<String, String> },
+    /// Title and category saved on Kick or YouTube, and the stream as it now stands.
+    PlatformSaved { platform: Platform, result: Result<PlatformStatus, String> },
 }
 
 pub type Notify = Arc<dyn Fn(Ev) + Send + Sync>;
@@ -177,6 +197,8 @@ pub struct Backend {
     twitch_login: Mutex<Option<CancellationToken>>,
     public_viewers: std::sync::OnceLock<PublicViewers>,
     site_viewers: std::sync::OnceLock<SiteViewers>,
+    streams: RwLock<HashMap<Platform, streams::StreamSession>>,
+    stream_login: Mutex<HashMap<Platform, CancellationToken>>,
 }
 
 impl Backend {
@@ -189,6 +211,8 @@ impl Backend {
             twitch_login: Mutex::new(None),
             public_viewers: std::sync::OnceLock::new(),
             site_viewers: std::sync::OnceLock::new(),
+            streams: RwLock::new(HashMap::new()),
+            stream_login: Mutex::new(HashMap::new()),
         })
     }
 
@@ -210,7 +234,8 @@ impl Backend {
             }
             None => None,
         };
-        AuthState { sylva, twitch, default_twitch_client_id: DEFAULT_TWITCH_CLIENT_ID.map(str::to_string) }
+        let platforms = self.platform_auths().await;
+        AuthState { sylva, twitch, default_twitch_client_id: DEFAULT_TWITCH_CLIENT_ID.map(str::to_string), platforms }
     }
 
     async fn send_auth(&self, notice: Option<String>) {
@@ -385,7 +410,8 @@ impl Backend {
                 Err(e) => notice = notice.or(Some(e)),
             }
         }
-        self.send_auth(notice).await;
+        let streams = self.restore_streams().await;
+        self.send_auth(notice.or(streams)).await;
     }
 
     pub async fn sylva_sign_in(self: Arc<Self>) {
@@ -595,7 +621,11 @@ impl Backend {
         self.ads().await;
     }
 
-    pub async fn search_categories(self: Arc<Self>, req: u64, query: String) {
+    pub async fn search_categories(self: Arc<Self>, req: u64, platform: Platform, query: String) {
+        if platform != Platform::Twitch {
+            let result = self.platform_categories(platform, query.trim()).await;
+            return self.send(Ev::Categories { req, result });
+        }
         let result = match self.twitch_client().await {
             None => Err(CONNECT_TWITCH.to_string()),
             Some(c) => c.search_categories(query.trim()).await.map_err(|e| twitch_err(&c, e)),
