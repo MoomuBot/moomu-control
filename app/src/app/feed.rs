@@ -6,7 +6,7 @@ use crate::format;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{Align2, Color32, FontId, Galley, Popup, Sense, Stroke};
 use pine_core::ActivityKind;
-use sylva_look::emoji;
+use moomu_look::emoji;
 
 /// A row's height: 56, or 44 when compact. The hairline above is inside it.
 pub(super) fn row_h(compact: bool) -> f32 {
@@ -59,7 +59,7 @@ pub(super) fn put_line(
 }
 
 /// The event square: bright fill, the icon in the hue's deep colour. Every row has one; an
-/// event Sylva Control has no word for gets a neutral square with ink.
+/// event Moomu Control has no word for gets a neutral square with ink.
 fn square(p: &egui::Painter, icons: &Icons, r: Rect, icon: (&str, Hue), compact: bool) {
     let (name, hue) = icon;
     let pl = pal();
@@ -214,7 +214,7 @@ fn tx_font(size: f32, weight: u16) -> FontId {
 }
 
 impl App {
-    /// Asks Sylva to play an activity's alert again.
+    /// Asks Moomu to play an activity's alert again.
     pub(super) fn replay(&mut self, id: String) {
         let key = format!("replay:{id}");
         if self.busy.insert(key) {

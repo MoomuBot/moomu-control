@@ -2,8 +2,8 @@
 // Never open a console window on Windows, in debug or release builds.
 #![windows_subsystem = "windows"]
 
-//! Sylva Control: a native window (drawn on the GPU with egui) over pine-core's Sylva and
-//! Twitch clients, and the song requests Sylva sends.
+//! Moomu Control: a native window (drawn on the GPU with egui) over pine-core's Moomu and
+//! Twitch clients, and the song requests Moomu sends.
 
 mod activity;
 mod app;
@@ -15,9 +15,12 @@ mod secrets;
 mod updater;
 
 /// Whether the system asks for less motion. Windows has a setting for it; elsewhere
-/// SYLVA_REDUCED_MOTION=1 turns it on.
+/// MOOMU_REDUCED_MOTION=1 (or SYLVA_REDUCED_MOTION=1, its name before the rename) turns it on.
 fn reduced_motion() -> bool {
-    if std::env::var("SYLVA_REDUCED_MOTION").is_ok_and(|v| v != "0") {
+    if ["MOOMU_REDUCED_MOTION", "SYLVA_REDUCED_MOTION"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| v != "0"))
+    {
         return true;
     }
     #[cfg(windows)]
@@ -45,7 +48,7 @@ fn reduced_motion() -> bool {
 fn main() -> eframe::Result<()> {
     logfile::init();
     updater::clean_up_old_build();
-    sylva_look::theme::set_reduced_motion(reduced_motion());
+    moomu_look::theme::set_reduced_motion(reduced_motion());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -63,7 +66,7 @@ fn main() -> eframe::Result<()> {
             }
         });
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Sylva Control")
+        .with_title("Moomu Control")
         .with_app_id("app.pine.desktop")
         .with_inner_size([420.0, 760.0])
         .with_min_inner_size([380.0, 600.0])
@@ -78,7 +81,7 @@ fn main() -> eframe::Result<()> {
     };
     let handle = rt.handle().clone();
     eframe::run_native(
-        "Sylva Control",
+        "Moomu Control",
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, handle)))),
     )

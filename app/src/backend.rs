@@ -1,7 +1,7 @@
 //! Everything the window asks for, run on the tokio runtime. Results come back to the window
 //! as `Ev` values (each one also asks for a redraw), so the window never waits on the network.
 //!
-//! This is the same work the Tauri commands did before Sylva Control became a native app.
+//! This is the same work the Tauri commands did before Moomu Control became a native app.
 
 mod streams;
 
@@ -9,7 +9,7 @@ use crate::secrets;
 pub use streams::{built_in_app, lost_text, PlatformAuth};
 use pine_core::public::{PublicViewers, SiteViewers};
 use pine_core::sr::{SongSettings, SongsView};
-use pine_core::sylva::{self, AlertState, LiveEvent, LiveStatus, SylvaChannel, SylvaClient};
+use pine_core::moomu::{self, AlertState, LiveEvent, LiveStatus, MoomuChannel, MoomuClient};
 use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens};
 use pine_core::{Activity, Error, Platform, PlatformStatus};
 use std::collections::HashMap;
@@ -26,19 +26,19 @@ const DEFAULT_TWITCH_CLIENT_ID: Option<&str> = match option_env!("CORTEX_TWITCH_
     None => option_env!("PINE_TWITCH_CLIENT_ID"),
 };
 
-pub const SYLVA_GONE: &str = "Sylva no longer accepts Sylva Control. Sign in again.";
+pub const MOOMU_GONE: &str = "Moomu no longer accepts Moomu Control. Sign in again.";
 
-fn sylva_err(e: Error) -> String {
+fn moomu_err(e: Error) -> String {
     if e.is_unauthorized() {
-        SYLVA_GONE.into()
+        MOOMU_GONE.into()
     } else {
         e.to_string()
     }
 }
 
-/// How often song requests are read again while Sylva's feed is up.
+/// How often song requests are read again while Moomu's feed is up.
 const SONGS_REFRESH: Duration = Duration::from_secs(10);
-pub const TWITCH_LOST: &str = "Twitch ended Sylva Control's sign-in. Reconnect Twitch in Settings.";
+pub const TWITCH_LOST: &str = "Twitch ended Moomu Control's sign-in. Reconnect Twitch in Settings.";
 const CONNECT_TWITCH: &str = "Connect Twitch first, in Settings under Accounts.";
 
 /// A plain message for a failed Twitch request.
@@ -71,7 +71,7 @@ fn helix_message(body: &str) -> Option<String> {
 
 #[derive(Clone, Default)]
 pub struct AuthState {
-    pub sylva: Option<SylvaChannel>,
+    pub moomu: Option<MoomuChannel>,
     /// The Twitch sign-in, when there is one. This is the one place the window reads it from.
     pub twitch: Option<TwitchAuth>,
     pub default_twitch_client_id: Option<String>,
@@ -153,13 +153,13 @@ pub enum Ev {
         last_end: Option<i64>,
     },
     AlertState(AlertState),
-    SylvaCode(String),
-    SylvaSignIn(Result<Option<String>, String>),
+    MoomuCode(String),
+    MoomuSignIn(Result<Option<String>, String>),
     TwitchCode(DeviceCode),
     TwitchSignIn(Result<String, String>),
     /// Song requests: what Spotify plays and the requests waiting. `None` when signed out.
     Sr(Option<SongsView>),
-    SylvaUnauthorized,
+    MoomuUnauthorized,
     /// A button's work finished: its key, and the error if any.
     Done { key: String, result: Result<(), String>, ok_text: Option<String> },
     Update(Result<UpdateInfo, String>, bool),
@@ -183,16 +183,16 @@ struct TwitchSession {
     watch: CancellationToken,
 }
 
-struct SylvaSession {
-    client: SylvaClient,
-    channel: SylvaChannel,
+struct MoomuSession {
+    client: MoomuClient,
+    channel: MoomuChannel,
     live: CancellationToken,
 }
 
 pub struct Backend {
     pub notify: Notify,
-    sylva: RwLock<Option<SylvaSession>>,
-    sylva_login: Mutex<Option<CancellationToken>>,
+    moomu: RwLock<Option<MoomuSession>>,
+    moomu_login: Mutex<Option<CancellationToken>>,
     twitch: RwLock<Option<TwitchSession>>,
     twitch_login: Mutex<Option<CancellationToken>>,
     public_viewers: std::sync::OnceLock<PublicViewers>,
@@ -205,8 +205,8 @@ impl Backend {
     pub fn new(notify: Notify) -> Arc<Self> {
         Arc::new(Self {
             notify,
-            sylva: RwLock::new(None),
-            sylva_login: Mutex::new(None),
+            moomu: RwLock::new(None),
+            moomu_login: Mutex::new(None),
             twitch: RwLock::new(None),
             twitch_login: Mutex::new(None),
             public_viewers: std::sync::OnceLock::new(),
@@ -221,7 +221,7 @@ impl Backend {
     }
 
     async fn auth(&self) -> AuthState {
-        let sylva = self.sylva.read().await.as_ref().map(|s| s.channel.clone());
+        let moomu = self.moomu.read().await.as_ref().map(|s| s.channel.clone());
         let twitch = match self.twitch_client().await {
             Some(c) => {
                 let t = c.tokens().await;
@@ -235,7 +235,7 @@ impl Backend {
             None => None,
         };
         let platforms = self.platform_auths().await;
-        AuthState { sylva, twitch, default_twitch_client_id: DEFAULT_TWITCH_CLIENT_ID.map(str::to_string), platforms }
+        AuthState { moomu, twitch, default_twitch_client_id: DEFAULT_TWITCH_CLIENT_ID.map(str::to_string), platforms }
     }
 
     async fn send_auth(&self, notice: Option<String>) {
@@ -272,7 +272,7 @@ impl Backend {
         )
         .map_err(|e| e.to_string())?;
         // Refresh tokens work once: read what is saved now before refreshing, in case another
-        // copy of Sylva Control used the saved one first.
+        // copy of Moomu Control used the saved one first.
         let current = watch.clone();
         client.on_load(move || {
             if current.is_cancelled() {
@@ -312,17 +312,17 @@ impl Backend {
         }
     }
 
-    /// Check a Sylva token, find the channel and start the live feed.
-    async fn open_sylva(self: &Arc<Self>, client: SylvaClient) -> Result<(), Error> {
+    /// Check a Moomu token, find the channel and start the live feed.
+    async fn open_moomu(self: &Arc<Self>, client: MoomuClient) -> Result<(), Error> {
         let channel = client.channel().await?;
         let (_, head) = client.history(&channel.key, 1).await?;
         let cancel = CancellationToken::new();
         let (tx, mut rx) = mpsc::channel::<LiveEvent>(256);
-        tokio::spawn(sylva::run_live(client.clone(), channel.key.clone(), head, tx, cancel.clone()));
+        tokio::spawn(moomu::run_live(client.clone(), channel.key.clone(), head, tx, cancel.clone()));
         // Whether the feed is connected now, for the song request refresh below.
         let live = Arc::new(AtomicBool::new(false));
         {
-            // Read song requests again every little while the feed is up. Sylva sends a
+            // Read song requests again every little while the feed is up. Moomu sends a
             // frame on each change it sees, and each read also has it look at Spotify,
             // so a song that played or was skipped leaves the list even if a frame was lost.
             let (notify, client, key, live, cancel) =
@@ -352,7 +352,7 @@ impl Backend {
                 while let Some(ev) = rx.recv().await {
                     match ev {
                         LiveEvent::Activity(a) => notify(Ev::Live(a)),
-                        LiveEvent::Status(LiveStatus::Unauthorized) => notify(Ev::SylvaUnauthorized),
+                        LiveEvent::Status(LiveStatus::Unauthorized) => notify(Ev::MoomuUnauthorized),
                         // Frames only come on changes, so read song requests
                         // whenever the feed (re)connects.
                         LiveEvent::Status(LiveStatus::Live) => {
@@ -372,7 +372,7 @@ impl Backend {
                 }
             });
         }
-        let old = self.sylva.write().await.replace(SylvaSession { client, channel, live: cancel });
+        let old = self.moomu.write().await.replace(MoomuSession { client, channel, live: cancel });
         if let Some(old) = old {
             old.live.cancel();
         }
@@ -383,16 +383,16 @@ impl Backend {
     pub async fn restore(self: Arc<Self>) {
         let mut notice = None;
         let _ = secrets::clear_se_jwt();
-        if self.sylva.read().await.is_none() {
-            match secrets::load_sylva() {
-                Ok(Some(token)) => match SylvaClient::new(token) {
-                    Ok(client) => match self.open_sylva(client).await {
+        if self.moomu.read().await.is_none() {
+            match secrets::load_moomu() {
+                Ok(Some(token)) => match MoomuClient::new(token) {
+                    Ok(client) => match self.open_moomu(client).await {
                         Ok(()) => {}
                         Err(e) if e.is_unauthorized() => {
-                            let _ = secrets::clear_sylva();
-                            notice = Some(SYLVA_GONE.to_string());
+                            let _ = secrets::clear_moomu();
+                            notice = Some(MOOMU_GONE.to_string());
                         }
-                        Err(e) => notice = Some(format!("Could not reach Sylva: {e}")),
+                        Err(e) => notice = Some(format!("Could not reach Moomu: {e}")),
                     },
                     Err(e) => notice = Some(e.to_string()),
                 },
@@ -414,28 +414,28 @@ impl Backend {
         self.send_auth(notice.or(streams)).await;
     }
 
-    pub async fn sylva_sign_in(self: Arc<Self>) {
-        let http = match sylva::http_client() {
+    pub async fn moomu_sign_in(self: Arc<Self>) {
+        let http = match moomu::http_client() {
             Ok(h) => h,
-            Err(e) => return self.send(Ev::SylvaSignIn(Err(e.to_string()))),
+            Err(e) => return self.send(Ev::MoomuSignIn(Err(e.to_string()))),
         };
-        let code = match sylva::start_device_flow(&http, sylva::BASE).await {
+        let code = match moomu::start_device_flow(&http, moomu::BASE).await {
             Ok(c) => c,
-            Err(e) => return self.send(Ev::SylvaSignIn(Err(format!("Could not start sign-in: {e}")))),
+            Err(e) => return self.send(Ev::MoomuSignIn(Err(format!("Could not start sign-in: {e}")))),
         };
         let cancel = CancellationToken::new();
-        if let Some(old) = self.sylva_login.lock().await.replace(cancel.clone()) {
+        if let Some(old) = self.moomu_login.lock().await.replace(cancel.clone()) {
             old.cancel();
         }
         if let Err(e) = open::that_detached(&code.verification_uri_complete) {
             log::warn!("could not open the browser: {e}");
         }
-        self.send(Ev::SylvaCode(code.user_code.clone()));
-        let result = match sylva::finish_device_flow(&http, sylva::BASE, &code, &cancel).await {
-            Ok(token) => match (secrets::save_sylva(&token), SylvaClient::new(token)) {
-                (Ok(()), Ok(client)) => match self.open_sylva(client).await {
-                    Ok(()) => Ok(self.sylva.read().await.as_ref().and_then(|s| s.channel.name.clone())),
-                    Err(e) => Err(sylva_err(e)),
+        self.send(Ev::MoomuCode(code.user_code.clone()));
+        let result = match moomu::finish_device_flow(&http, moomu::BASE, &code, &cancel).await {
+            Ok(token) => match (secrets::save_moomu(&token), MoomuClient::new(token)) {
+                (Ok(()), Ok(client)) => match self.open_moomu(client).await {
+                    Ok(()) => Ok(self.moomu.read().await.as_ref().and_then(|s| s.channel.name.clone())),
+                    Err(e) => Err(moomu_err(e)),
                 },
                 (Err(e), _) => Err(e),
                 (_, Err(e)) => Err(e.to_string()),
@@ -443,30 +443,30 @@ impl Backend {
             Err(e) => Err(e.to_string()),
         };
         let ok = result.is_ok();
-        self.send(Ev::SylvaSignIn(result));
+        self.send(Ev::MoomuSignIn(result));
         if ok {
             self.send_auth(None).await;
         }
     }
 
-    pub async fn sylva_sign_out(self: Arc<Self>) {
-        if let Some(s) = self.sylva.write().await.take() {
+    pub async fn moomu_sign_out(self: Arc<Self>) {
+        if let Some(s) = self.moomu.write().await.take() {
             s.live.cancel();
         }
         self.send(Ev::Sr(None));
-        let notice = secrets::clear_sylva().err();
+        let notice = secrets::clear_moomu().err();
         self.send_auth(notice).await;
     }
 
-    async fn with_sylva(&self) -> Result<(SylvaClient, String), String> {
-        let guard = self.sylva.read().await;
-        let s = guard.as_ref().ok_or("Sign in to Sylva first.")?;
+    async fn with_moomu(&self) -> Result<(MoomuClient, String), String> {
+        let guard = self.moomu.read().await;
+        let s = guard.as_ref().ok_or("Sign in to Moomu first.")?;
         Ok((s.client.clone(), s.channel.key.clone()))
     }
 
     pub async fn feed(self: Arc<Self>) {
-        let r = match self.with_sylva().await {
-            Ok((c, key)) => c.history(&key, 100).await.map(|(a, _)| a).map_err(sylva_err),
+        let r = match self.with_moomu().await {
+            Ok((c, key)) => c.history(&key, 100).await.map(|(a, _)| a).map_err(moomu_err),
             Err(e) => Err(e),
         };
         self.send(Ev::Feed(r));
@@ -493,11 +493,11 @@ impl Backend {
             Some(c) => Some(c.tokens().await.login),
             None => None,
         };
-        let sylva_login = match self.sylva.read().await.as_ref() {
+        let moomu_login = match self.moomu.read().await.as_ref() {
             Some(s) if s.channel.key.starts_with("twitch:") => s.channel.login.clone(),
             _ => None,
         };
-        let channel = twitch_login.clone().or(sylva_login.clone());
+        let channel = twitch_login.clone().or(moomu_login.clone());
         if let Some(login) = channel {
             let site = match self.site_viewers.get() {
                 Some(p) => Some(p.clone()),
@@ -518,7 +518,7 @@ impl Backend {
             }
         }
         // DecAPI needs no sign-in, so it also covers a Twitch sign-in that has ended.
-        let Some(login) = sylva_login.or(twitch_login) else {
+        let Some(login) = moomu_login.or(twitch_login) else {
             return Ok(Viewers { source: ViewerSource::None, live: false, viewers: None });
         };
         let public = match self.public_viewers.get() {
@@ -651,10 +651,10 @@ impl Backend {
         self.send(Ev::ChannelSaved(r));
     }
 
-    /// Pause, resume, mute, unmute or skip Sylva's alert queue, or reload overlays.
+    /// Pause, resume, mute, unmute or skip Moomu's alert queue, or reload overlays.
     pub async fn alert_action(self: Arc<Self>, key: String, action: &'static str, ok_text: &'static str) {
-        let r = match self.with_sylva().await {
-            Ok((c, k)) => c.alerts(&k, action).await.map_err(sylva_err),
+        let r = match self.with_moomu().await {
+            Ok((c, k)) => c.alerts(&k, action).await.map_err(moomu_err),
             Err(e) => Err(e),
         };
         if let Ok(s) = &r {
@@ -666,7 +666,7 @@ impl Backend {
     }
 
     pub async fn alert_state(self: Arc<Self>) {
-        if let Ok((c, k)) = self.with_sylva().await {
+        if let Ok((c, k)) = self.with_moomu().await {
             if let Ok(s) = c.alert_state(&k).await {
                 self.send(Ev::AlertState(s));
             }
@@ -674,7 +674,7 @@ impl Backend {
     }
 
     pub async fn held_tips(self: Arc<Self>) {
-        if let Ok((c, k)) = self.with_sylva().await {
+        if let Ok((c, k)) = self.with_moomu().await {
             if let Ok(t) = c.held_tips(&k).await {
                 self.send(Ev::HeldTips(t));
             }
@@ -682,8 +682,8 @@ impl Backend {
     }
 
     pub async fn decide_tip(self: Arc<Self>, id: String, approve: bool) {
-        let r = match self.with_sylva().await {
-            Ok((c, k)) => c.tip_action(&k, &id, if approve { "approve" } else { "reject" }).await.map_err(sylva_err),
+        let r = match self.with_moomu().await {
+            Ok((c, k)) => c.tip_action(&k, &id, if approve { "approve" } else { "reject" }).await.map_err(moomu_err),
             Err(e) => Err(e),
         };
         let ok_text = if approve { "Tip sent to the stream" } else { "Tip refunded" };
@@ -693,8 +693,8 @@ impl Backend {
     pub async fn replay(self: Arc<Self>, id: String) {
         let r = async {
             let seq: u64 = id.parse().map_err(|_| "This event cannot be replayed.".to_string())?;
-            let (c, k) = self.with_sylva().await?;
-            c.replay(&k, seq).await.map_err(sylva_err)
+            let (c, k) = self.with_moomu().await?;
+            c.replay(&k, seq).await.map_err(moomu_err)
         }
         .await;
         self.send(Ev::Done { key: format!("replay:{id}"), result: r, ok_text: Some("Alert replayed".into()) });
@@ -756,12 +756,12 @@ impl Backend {
         self.send_auth(notice).await;
     }
 
-    /// Act on song requests through Sylva: `skip` what Spotify plays (`id` is the request
+    /// Act on song requests through Moomu: `skip` what Spotify plays (`id` is the request
     /// shown playing, so a second click skips nothing more), `remove` a request, `clear` them
     /// all, or save `settings` (turning requests on or off).
     pub async fn sr_action(self: Arc<Self>, action: &'static str, id: Option<u64>, settings: Option<SongSettings>) {
         let r = async {
-            let (client, key) = self.with_sylva().await?;
+            let (client, key) = self.with_moomu().await?;
             let (path, body) = match action {
                 "skip" => ("skip".to_string(), serde_json::json!({ "id": id })),
                 "clear" => ("clear".to_string(), Value::Null),
@@ -772,7 +772,7 @@ impl Backend {
                 }
                 other => return Err(format!("unknown action: {other}")),
             };
-            let v = client.songs_action(&key, &path, body).await.map_err(sylva_err)?;
+            let v = client.songs_action(&key, &path, body).await.map_err(moomu_err)?;
             self.send(Ev::Sr(Some(v)));
             Ok(())
         }

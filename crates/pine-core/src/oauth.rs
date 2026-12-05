@@ -221,12 +221,12 @@ async fn answer(mut sock: TcpStream, path: &str, state: &str) -> Option<Result<S
     result
 }
 
-/// A small page in Sylva's dark look, so the tab the browser shows reads as Sylva Control's.
+/// A small page in Moomu's dark look, so the tab the browser shows reads as Moomu Control's.
 macro_rules! page {
     ($title:literal, $text:literal) => {
         concat!(
             "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">",
-            "<title>Sylva Control</title><style>body{font:16px/1.5 system-ui,sans-serif;",
+            "<title>Moomu Control</title><style>body{font:16px/1.5 system-ui,sans-serif;",
             "background:#141516;color:#ececed;display:grid;place-items:center;min-height:100vh;",
             "margin:0;padding:0 16px}main{max-width:420px}h1{font-size:20px;font-weight:500;",
             "margin:0 0 8px}p{margin:0;color:#9b9fa5}</style><main><h1>",
@@ -238,10 +238,10 @@ macro_rules! page {
     };
 }
 
-const PAGE_OK: &str = page!("Connected", "You can close this tab and go back to Sylva Control.");
+const PAGE_OK: &str = page!("Connected", "You can close this tab and go back to Moomu Control.");
 const PAGE_REFUSED: &str = page!(
     "Not connected",
-    "The sign-in was not approved. Go back to Sylva Control to try again."
+    "The sign-in was not approved. Go back to Moomu Control to try again."
 );
 const PAGE_OTHER: &str = "Not found";
 

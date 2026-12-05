@@ -1,14 +1,14 @@
-//! The streaming platforms Sylva Control talks to, and what each one says about the stream.
+//! The streaming platforms Moomu Control talks to, and what each one says about the stream.
 //!
 //! Twitch has its own client with ad breaks and the rest. Kick and YouTube answer one shared
 //! question, [`PlatformStatus`], read from each platform's official API. Activity (follows,
-//! subs, Super Chats, gifts) does not come from here: it comes from Sylva's feed, which
+//! subs, Super Chats, gifts) does not come from here: it comes from Moomu's feed, which
 //! marks every event with the platform it came from, so the feed stays one feed everywhere.
 
 use crate::twitch::ChannelInfo;
 use serde::{Deserialize, Serialize};
 
-/// A streaming platform. The keys match the `platform` Sylva puts on its events.
+/// A streaming platform. The keys match the `platform` Moomu puts on its events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
@@ -21,7 +21,7 @@ pub enum Platform {
 impl Platform {
     pub const ALL: [Platform; 3] = [Platform::Twitch, Platform::Kick, Platform::YouTube];
 
-    /// The key Sylva and storage use: `twitch`, `kick` or `youtube`.
+    /// The key Moomu and storage use: `twitch`, `kick` or `youtube`.
     pub fn key(self) -> &'static str {
         match self {
             Platform::Twitch => "twitch",
@@ -39,8 +39,8 @@ impl Platform {
         }
     }
 
-    /// Reads a key, as Sylva writes it, ignoring case. `None` for anything that is not a
-    /// streaming platform (Sylva's own test events, Stripe tips).
+    /// Reads a key, as Moomu writes it, ignoring case. `None` for anything that is not a
+    /// streaming platform (Moomu's own test events, Stripe tips).
     pub fn from_key(k: &str) -> Option<Platform> {
         match k.trim().to_ascii_lowercase().as_str() {
             "twitch" => Some(Platform::Twitch),
@@ -111,6 +111,7 @@ mod tests {
         }
         assert_eq!(Platform::from_key("YouTube"), Some(Platform::YouTube));
         assert_eq!(Platform::from_key("sylva"), None);
+        assert_eq!(Platform::from_key("moomu"), None);
         assert_eq!(Platform::from_key("stripe"), None);
         assert_eq!(serde_json::to_string(&Platform::YouTube).unwrap(), "\"youtube\"");
     }

@@ -1,6 +1,6 @@
-//! Sylva's icons, the same paths as the design guide, drawn from SVG at the exact pixel size
+//! Moomu's icons, the same paths as the design guide, drawn from SVG at the exact pixel size
 //! they show at (so they stay sharp at any scale) and tinted when painted. Line icons are 24
-//! units square with round caps; the solid ones are filled. The leaf keeps its own colors.
+//! units square with round caps; the solid ones are filled. The logo pictures are one colour, tinted at paint.
 
 use eframe::egui::{
     self, pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions,
@@ -109,7 +109,7 @@ const ICONS: &[(&str, &str, bool)] = &[
         true,
     ),
     ("gem", r#"<path d="M7 4h10l5 6-10 11L2 10Z"/>"#, true),
-    // Platform marks, plain shapes in Sylva's own drawing, shown on a platform's own hue.
+    // Platform marks, plain shapes in Moomu's own drawing, shown on a platform's own hue.
     (
         "ptwitch",
         r#"<path fill-rule="evenodd" d="M4 2h17v12l-5 5h-4l-3 3H6v-3H2V6ZM11 6.5v6h2v-6ZM16 6.5v6h2v-6Z"/>"#,
@@ -200,15 +200,16 @@ const WINDOW: &[(&str, &str)] = &[
     ("wx", r#"<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>"#),
 ];
 
-/// Sylva's leaf, alone: 501.2 by 732.4 units, drawn in one colour (tinted at paint).
-const LEAF: &str = include_str!("../assets/logo/leaf.svg");
-/// The leaf and the Blade wordmark, small spacing, as one picture. The box is 922.9 units tall:
-/// the leaf and capitals fill the top 732.4, the y's tail the rest.
+/// Moomu's mark (the snout), alone: 934.17 by 802.04 units, drawn in one colour (tinted at
+/// paint).
+const MARK: &str = include_str!("../assets/logo/mark.svg");
+/// The mark and the "Moomu" wordmark, small spacing, as one picture. The mark fills the box's
+/// height; the wordmark's lowercase sits on the mark's baseline.
 const LOCKUP: &str = include_str!("../assets/logo/lockup.svg");
-const LEAF_W: f32 = 501.2;
-const LEAF_H: f32 = 732.4;
-const LOCKUP_W: f32 = 3384.6;
-const LOCKUP_H: f32 = 922.9;
+const MARK_W: f32 = 934.17;
+const MARK_H: f32 = 802.04;
+const LOCKUP_W: f32 = 4433.65;
+const LOCKUP_H: f32 = 804.02;
 
 pub struct Icons {
     ctx: egui::Context,
@@ -225,7 +226,7 @@ impl Icons {
 
     /// Whether `name` is one of the icons.
     pub fn has(name: &str) -> bool {
-        name == "leaf" || ICONS.iter().any(|i| i.0 == name) || WINDOW.iter().any(|i| i.0 == name)
+        name == "mark" || ICONS.iter().any(|i| i.0 == name) || WINDOW.iter().any(|i| i.0 == name)
     }
 
     /// Whether `name` is a solid glyph (the event icons). Solid glyphs draw larger in event
@@ -329,19 +330,19 @@ impl Icons {
         ))
     }
 
-    /// Sylva's leaf in one colour, as tall as fits in `rect` and centered in it.
-    pub fn leaf(&self, p: &egui::Painter, rect: Rect, tint: Color32) {
-        let h = rect.height().min(rect.width() * LEAF_H / LEAF_W);
-        self.picture(p, "leaf", LEAF, LEAF_W / LEAF_H, h, rect.center(), tint);
+    /// Moomu's mark in one colour, as large as fits in `rect` and centered in it.
+    pub fn mark(&self, p: &egui::Painter, rect: Rect, tint: Color32) {
+        let h = rect.height().min(rect.width() * MARK_H / MARK_W);
+        self.picture(p, "mark", MARK, MARK_W / MARK_H, h, rect.center(), tint);
     }
 
-    /// The logo: the leaf with "Sylva" after it, in one colour. `height` is the leaf's height
-    /// (the capitals are a hair shorter); the left edge of the leaf sits at `left` and its middle
-    /// on `cy`. Returns the width it takes, to the end of the "a".
+    /// The logo: the mark with "Moomu" after it, in one colour. `height` is the mark's height;
+    /// the left edge of the mark sits at `left` and its middle on `cy`. Returns the width it
+    /// takes, to the end of the last "u".
     pub fn lockup(&self, p: &egui::Painter, left: f32, cy: f32, height: f32, tint: Color32) -> f32 {
-        let s = height / LEAF_H;
+        let s = height / MARK_H;
         let (w, h) = (LOCKUP_W * s, LOCKUP_H * s);
-        // The picture runs below the leaf for the y's tail; center the leaf, not the picture.
+        // The box is a hair taller than the mark (the wordmark's round bottoms); center the mark.
         let center = pos2(left + w / 2.0, cy - height / 2.0 + h / 2.0);
         self.picture(p, "lockup", LOCKUP, LOCKUP_W / LOCKUP_H, h, center, tint);
         w
@@ -452,7 +453,7 @@ mod tests {
                 "{name}"
             );
         }
-        for svg in [LEAF, LOCKUP] {
+        for svg in [MARK, LOCKUP] {
             let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default());
             assert!(tree.is_ok());
         }

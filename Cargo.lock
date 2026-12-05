@@ -2227,6 +2227,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "moomu-look"
+version = "0.16.0"
+dependencies = [
+ "eframe",
+ "emojis",
+ "epaint",
+ "image",
+ "reqwest",
+ "resvg",
+ "tokio",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2940,7 +2954,7 @@ checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "pine"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "cargo-packager-updater",
  "chrono",
@@ -2948,13 +2962,13 @@ dependencies = [
  "image",
  "keyring",
  "log",
+ "moomu-look",
  "open",
  "pine-core",
  "raw-window-handle",
  "semver",
  "serde",
  "serde_json",
- "sylva-look",
  "tokio",
  "tokio-util",
  "windows",
@@ -2963,7 +2977,7 @@ dependencies = [
 
 [[package]]
 name = "pine-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3936,20 +3950,6 @@ checksum = "68c7541fff44b35860c1a7a47a7cadf3e4a304c457b58f9870d9706ece028afc"
 dependencies = [
  "kurbo 0.11.3",
  "siphasher",
-]
-
-[[package]]
-name = "sylva-look"
-version = "0.15.0"
-dependencies = [
- "eframe",
- "emojis",
- "epaint",
- "image",
- "reqwest",
- "resvg",
- "tokio",
- "unicode-segmentation",
 ]
 
 [[package]]

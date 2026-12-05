@@ -50,7 +50,7 @@ pub struct Images {
 
 impl Images {
     pub fn new(ctx: egui::Context, rt: tokio::runtime::Handle) -> Self {
-        let http = reqwest::Client::builder().user_agent("Sylva").timeout(std::time::Duration::from_secs(20)).build().expect("HTTP client");
+        let http = reqwest::Client::builder().user_agent("Moomu").timeout(std::time::Duration::from_secs(20)).build().expect("HTTP client");
         Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())) }
     }
 

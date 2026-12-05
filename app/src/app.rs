@@ -1,6 +1,6 @@
 //! The window: title bar, channel row, Home (stats, ad breaks, recent activity, song requests,
 //! stream info), all activity, the quick actions dock, the sign-in page, the Settings window
-//! and toasts. Drawn by hand in Sylva's look (crates/sylva-look).
+//! and toasts. Drawn by hand in Moomu's look (crates/moomu-look).
 //!
 //! Layout is done with plain rects: each block works out its height, paints, and hands back
 //! how much room it used. Anything that changes on its own keeps its room ready, so nothing
@@ -24,13 +24,13 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use sylva_look::chrome::{self, Buttons};
-use sylva_look::theme::{self, *};
-use sylva_look::widgets::{self as w, Key, ToastKind, ToastSpec, Toasts};
-use sylva_look::{Icons, Images};
+use moomu_look::chrome::{self, Buttons};
+use moomu_look::theme::{self, *};
+use moomu_look::widgets::{self as w, Key, ToastKind, ToastSpec, Toasts};
+use moomu_look::{Icons, Images};
 
 const MAX_ITEMS: usize = 500;
-/// Test events leave the feed 30 seconds after they came in, as on Sylva.
+/// Test events leave the feed 30 seconds after they came in, as on Moomu.
 const TEST_TTL: f64 = 30.0;
 /// Twitch scopes the window's features need, with how Settings names each one.
 const SCOPE_ADS: &str = "channel:read:ads";
@@ -107,7 +107,7 @@ struct ViewerView {
     count: Option<u64>,
     /// Why the count could not be read, when it could not.
     failed: Option<String>,
-    /// Sylva knows no Twitch channel for this account.
+    /// Moomu knows no Twitch channel for this account.
     no_channel: bool,
 }
 
@@ -115,7 +115,7 @@ struct ViewerView {
 /// words, so Control has one status and not two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stream {
-    /// Sylva itself can't be reached.
+    /// Moomu itself can't be reached.
     Disconnected,
     /// The first viewer read hasn't come back yet.
     Connecting,
@@ -126,8 +126,8 @@ enum Stream {
 }
 
 impl Stream {
-    fn of(sylva_lost: bool, v: &ViewerView) -> Self {
-        if sylva_lost {
+    fn of(moomu_lost: bool, v: &ViewerView) -> Self {
+        if moomu_lost {
             Self::Disconnected
         } else if !v.loaded {
             Self::Connecting
@@ -152,7 +152,7 @@ impl Stream {
     }
 
     /// The tag's square: blue live, red offline, lilac while connecting, sun with a bang
-    /// when Sylva is away.
+    /// when Moomu is away.
     fn square(self, p: &Palette) -> (egui::Color32, w::Mark) {
         match self {
             Self::Disconnected => (p.sun.bright, w::Mark::Bang(p.sun.deep)),
@@ -244,8 +244,8 @@ pub struct App {
     /// The sign-in page that is waiting in the browser.
     plat_wait: Option<String>,
     plat_busy: bool,
-    /// Sylva stopped accepting its sign-in. Twitch's state lives in `auth.twitch`.
-    sylva_lost: bool,
+    /// Moomu stopped accepting its sign-in. Twitch's state lives in `auth.twitch`.
+    moomu_lost: bool,
     /// The toast about Twitch permissions was closed, until the Twitch sign-in changes.
     scope_note_dismissed: bool,
     scope_toasted: bool,
@@ -290,10 +290,10 @@ impl App {
         let show = get(K_SHOW)
             .filter(|s| activity::FILTERS.iter().any(|f| f.0 == s))
             .unwrap_or_else(|| "all".into());
-        let demo = std::env::var_os("SYLVA_CONTROL_DEMO").is_some();
-        // The demo can be shown in either look (SYLVA_CONTROL_THEME=light or dark).
+        let demo = std::env::var_os("MOOMU_CONTROL_DEMO").is_some();
+        // The demo can be shown in either look (MOOMU_CONTROL_THEME=light or dark).
         let theme_key = demo
-            .then(|| std::env::var("SYLVA_CONTROL_THEME").ok())
+            .then(|| std::env::var("MOOMU_CONTROL_THEME").ok())
             .flatten()
             .or_else(|| prefs_raw.get("theme").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_default();
@@ -368,7 +368,7 @@ impl App {
             plat_secret: String::new(),
             plat_wait: None,
             plat_busy: false,
-            sylva_lost: false,
+            moomu_lost: false,
             scope_note_dismissed: false,
             scope_toasted: false,
             update: None,
@@ -390,17 +390,17 @@ impl App {
         app
     }
 
-    /// Sample data for looking at the layout without signing in (SYLVA_CONTROL_DEMO=1).
+    /// Sample data for looking at the layout without signing in (MOOMU_CONTROL_DEMO=1).
     fn demo(&mut self) {
-        self.auth.sylva = Some(pine_core::sylva::SylvaChannel {
+        self.auth.moomu = Some(pine_core::moomu::MoomuChannel {
             key: "demo".into(),
             name: Some("Josh".into()),
             login: Some("haruxee".into()),
             avatar: None,
         });
-        // SYLVA_CONTROL_DEMO_PROBLEM=1 shows an ended Twitch sign-in, =client one ended for
+        // MOOMU_CONTROL_DEMO_PROBLEM=1 shows an ended Twitch sign-in, =client one ended for
         // a Client ID that is not Public, =scopes a missing permission, =offline an offline stream.
-        let problem = std::env::var("SYLVA_CONTROL_DEMO_PROBLEM").ok();
+        let problem = std::env::var("MOOMU_CONTROL_DEMO_PROBLEM").ok();
         let health = match problem.as_deref() {
             Some("scopes") => Health::MissingScopes(vec![SCOPE_RUN_ADS.into(), SCOPE_SNOOZE.into()]),
             Some("offline") | None => Health::Ok,
@@ -509,8 +509,8 @@ impl App {
             .into_iter()
             .map(|a| FeedItem { a, expires: None })
             .collect();
-        // SYLVA_CONTROL_DEMO_PLATFORMS=1 adds Kick and YouTube, both live.
-        if std::env::var("SYLVA_CONTROL_DEMO_PLATFORMS").is_ok_and(|v| v == "1") {
+        // MOOMU_CONTROL_DEMO_PLATFORMS=1 adds Kick and YouTube, both live.
+        if std::env::var("MOOMU_CONTROL_DEMO_PLATFORMS").is_ok_and(|v| v == "1") {
             use crate::backend::PlatformAuth;
             use pine_core::PlatformStatus;
             for (p, name, viewers, followers, subs) in [
@@ -818,12 +818,12 @@ impl App {
                     self.muted = s.muted;
                     self.paused = s.paused;
                 }
-                Ev::SylvaCode(code) => {
+                Ev::MoomuCode(code) => {
                     self.signin_code = Some(format!(
-                        "Approve Sylva Control in your browser. Your code is {code}."
+                        "Approve Moomu Control in your browser. Your code is {code}."
                     ))
                 }
-                Ev::SylvaSignIn(r) => {
+                Ev::MoomuSignIn(r) => {
                     self.signin_busy = false;
                     self.signin_code = None;
                     match r {
@@ -852,14 +852,14 @@ impl App {
                     }
                 }
                 Ev::Sr(s) => self.sr = s.map(|v| Songs::update(self.sr.as_ref(), v)),
-                Ev::SylvaUnauthorized => {
-                    if !self.sylva_lost {
-                        self.sylva_lost = true;
+                Ev::MoomuUnauthorized => {
+                    if !self.moomu_lost {
+                        self.moomu_lost = true;
                         self.toasts.push(
                             ctx,
-                            ToastSpec::new(ToastKind::Error, "Sylva signed this app out")
-                                .action("Sign in", "sylva")
-                                .key("sylva"),
+                            ToastSpec::new(ToastKind::Error, "Moomu signed this app out")
+                                .action("Sign in", "moomu")
+                                .key("moomu"),
                         );
                     }
                 }
@@ -893,8 +893,8 @@ impl App {
                         if u.supported && u.behind > 0 {
                             if manual || u.behind != self.announced_behind {
                                 let text = match update_version(&u) {
-                                    Some(v) => format!("Sylva Control {v} is ready"),
-                                    None => "A Sylva Control update is ready".into(),
+                                    Some(v) => format!("Moomu Control {v} is ready"),
+                                    None => "A Moomu Control update is ready".into(),
                                 };
                                 self.toasts.push(
                                     ctx,
@@ -909,7 +909,7 @@ impl App {
                             self.update = None;
                             self.toasts.dismiss("update");
                             if manual && u.supported {
-                                self.note(ctx, "Sylva Control is up to date");
+                                self.note(ctx, "Moomu Control is up to date");
                             }
                         }
                     }
@@ -946,8 +946,8 @@ impl App {
 
     fn apply_auth(&mut self, ctx: &egui::Context, a: AuthState, notice: Option<String>) {
         let now = ctx.input(|i| i.time);
-        let before = self.auth.sylva.as_ref().map(|s| s.key.clone());
-        let after = a.sylva.as_ref().map(|s| s.key.clone());
+        let before = self.auth.moomu.as_ref().map(|s| s.key.clone());
+        let after = a.moomu.as_ref().map(|s| s.key.clone());
         let twitch_changed = self.auth.twitch != a.twitch;
         let features_before = self.missing_features();
         let account_before = self.auth.twitch.as_ref().map(|t| (t.login.clone(), t.client_id.clone()));
@@ -963,8 +963,8 @@ impl App {
         }
         // A fresh sign-in, or none at all, ends the note about the lost one.
         if before != after {
-            self.sylva_lost = false;
-            self.toasts.dismiss("sylva");
+            self.moomu_lost = false;
+            self.toasts.dismiss("moomu");
         }
         if let Some(n) = notice {
             self.error(ctx, n);
@@ -1024,7 +1024,7 @@ impl App {
     }
 
     fn load_feed(&mut self) {
-        if self.auth.sylva.is_none() || self.feed_loading {
+        if self.auth.moomu.is_none() || self.feed_loading {
             return;
         }
         self.feed_loading = true;
@@ -1033,7 +1033,7 @@ impl App {
     }
 
     fn load_tips(&self) {
-        if self.auth.sylva.is_some() {
+        if self.auth.moomu.is_some() {
             let b = self.backend.clone();
             self.run(b.held_tips());
         }
@@ -1051,7 +1051,7 @@ impl App {
         if now >= self.next_stats || self.stats_soon.is_some_and(|t| now >= t) {
             self.stats_soon = None;
             self.next_stats = now + 60.0;
-            if self.auth.sylva.is_some() {
+            if self.auth.moomu.is_some() {
                 self.run(b().stats());
             }
         }
@@ -1137,10 +1137,10 @@ impl App {
             "reconnect" => self.open_twitch_dialog(),
             "lost-kick" => self.open_platform_dialog(Platform::Kick),
             "lost-youtube" => self.open_platform_dialog(Platform::YouTube),
-            "sylva" => {
-                self.sylva_lost = false;
+            "moomu" => {
+                self.moomu_lost = false;
                 let b = self.backend.clone();
-                self.run(b.sylva_sign_out());
+                self.run(b.moomu_sign_out());
             }
             _ => {}
         }
@@ -1259,13 +1259,13 @@ impl App {
 
     /// The name on the channel tag.
     fn channel_name(&self) -> String {
-        let sylva = self.auth.sylva.as_ref();
+        let moomu = self.auth.moomu.as_ref();
         self.auth
             .twitch
             .as_ref()
             .map(|t| t.login.clone())
-            .or_else(|| sylva.and_then(|s| s.login.clone()))
-            .or_else(|| sylva.and_then(|s| s.name.clone()))
+            .or_else(|| moomu.and_then(|s| s.login.clone()))
+            .or_else(|| moomu.and_then(|s| s.name.clone()))
             .unwrap_or_else(|| "Your channel".into())
     }
 
@@ -1280,8 +1280,8 @@ impl App {
         let gear = Rect::from_min_size(pos2(row.right() - 8.0 - 44.0, row.top()), vec2(44.0, 44.0));
         let top = row.center().y - 12.0;
         let (others, _, others_start) = self.others_live();
-        let mut state = Stream::of(self.sylva_lost, &self.viewers);
-        if others && !self.sylva_lost {
+        let mut state = Stream::of(self.moomu_lost, &self.viewers);
+        if others && !self.moomu_lost {
             state = Stream::Live;
         }
         // Uptime, right before the gear. The tag's room is worked out against the widest
@@ -1503,7 +1503,7 @@ impl App {
             "pause" => ("pause", "Alerts paused"),
             _ => ("skip", "Skipped the current alert"),
         };
-        // The key turns at once; the next alert state from Sylva confirms it.
+        // The key turns at once; the next alert state from Moomu confirms it.
         match key {
             "mute" => self.muted = !self.muted,
             "pause" => self.paused = !self.paused,
@@ -1522,13 +1522,13 @@ impl App {
         let cw = (body.width() - 32.0).min(360.0);
         let title = w::para(
             &painter,
-            "Sign in to Sylva Control",
+            "Sign in to Moomu Control",
             hd(24.0, 500),
             p.ink,
             cw,
             0,
         );
-        let text = w::para(&painter, "Your activity, alerts and stream info in one small window next to OBS. Sign in and approve Sylva Control in the browser that opens.", tx(14.0, 400), p.muted, cw, 0);
+        let text = w::para(&painter, "Your activity, alerts and stream info in one small window next to OBS. Sign in and approve Moomu Control in the browser that opens.", tx(14.0, 400), p.muted, cw, 0);
         let code = self
             .signin_code
             .as_ref()
@@ -1553,7 +1553,7 @@ impl App {
         let x = body.center().x - cw / 2.0;
         let mut y = (body.center().y - h / 2.0).max(body.top() + 16.0);
         self.icons
-            .leaf(&painter, Rect::from_min_size(pos2(x, y), vec2(28.0, 40.0)), pal().ink);
+            .mark(&painter, Rect::from_min_size(pos2(x, y), vec2(46.0, 40.0)), pal().ink);
         y += 40.0 + 24.0;
         let put = |g: Arc<egui::Galley>, y: &mut f32, after: f32| {
             let gh = g.size().y;
@@ -1571,7 +1571,7 @@ impl App {
         let label = if self.signin_busy {
             "Waiting for the browser…"
         } else {
-            "Sign in with Sylva"
+            "Sign in with Moomu"
         };
         if Key::new(label)
             .primary()
@@ -1587,7 +1587,7 @@ impl App {
             self.signin_busy = true;
             self.signin_error = None;
             let b = self.backend.clone();
-            self.run(b.sylva_sign_in());
+            self.run(b.moomu_sign_in());
         }
         y += 44.0 + gap;
         put(foot, &mut y, 0.0);
@@ -1616,7 +1616,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
-        if self.restored && self.auth.sylva.is_none() {
+        if self.restored && self.auth.moomu.is_none() {
             self.welcome(ui, body);
         } else if self.restored {
             let row = Rect::from_min_size(body.min, vec2(body.width(), 44.0));
@@ -1690,7 +1690,7 @@ fn join_and(items: &[&str]) -> String {
 fn update_version(u: &UpdateInfo) -> Option<&str> {
     u.changes
         .first()?
-        .strip_prefix("Sylva Control ")
+        .strip_prefix("Moomu Control ")
         .map(str::trim)
         .filter(|v| !v.is_empty())
 }
@@ -1730,7 +1730,7 @@ mod tests {
             Stream::of(false, &view(true, true, true)),
             Stream::Reconnecting
         );
-        // Sylva being away wins over everything.
+        // Moomu being away wins over everything.
         assert_eq!(
             Stream::of(true, &view(true, true, false)),
             Stream::Disconnected

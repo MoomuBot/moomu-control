@@ -10,7 +10,7 @@ use eframe::egui::{
 /// One row in Settings. Search runs over every row's label and description.
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
-    Sylva,
+    Moomu,
     Twitch,
     Kick,
     YouTube,
@@ -23,7 +23,7 @@ enum Row {
 }
 
 const ROWS: [Row; 10] = [
-    Row::Sylva,
+    Row::Moomu,
     Row::Twitch,
     Row::Kick,
     Row::YouTube,
@@ -38,7 +38,7 @@ const ROWS: [Row; 10] = [
 impl Row {
     fn pane(self) -> Pane {
         match self {
-            Row::Sylva | Row::Twitch | Row::Kick | Row::YouTube => Pane::Accounts,
+            Row::Moomu | Row::Twitch | Row::Kick | Row::YouTube => Pane::Accounts,
             Row::Theme | Row::AdBar | Row::Actions | Row::Compact | Row::Reload => Pane::Display,
             Row::Version => Pane::About,
         }
@@ -47,7 +47,7 @@ impl Row {
     /// The words search looks at, whatever state the row is in.
     fn words(self) -> &'static str {
         match self {
-            Row::Sylva => "Sylva account sign in sign out",
+            Row::Moomu => "Moomu account sign in sign out",
             Row::Twitch => "Twitch account connect disconnect reconnect client id",
             Row::Kick => "Kick account connect disconnect reconnect client id secret app",
             Row::YouTube => "YouTube Google account connect disconnect reconnect client id secret app",
@@ -75,13 +75,13 @@ const PANES: [(Pane, &str, &str, &str); 3] = [
         Pane::Accounts,
         "Accounts",
         "user",
-        "The Sylva, Twitch, Kick and YouTube sign-ins this app uses.",
+        "The Moomu, Twitch, Kick and YouTube sign-ins this app uses.",
     ),
     (
         Pane::Display,
         "Display",
         "sliders",
-        "How Sylva Control looks, what Home shows and how much room it takes.",
+        "How Moomu Control looks, what Home shows and how much room it takes.",
     ),
     (Pane::About, "About", "about", "Version and updates."),
 ];
@@ -95,7 +95,7 @@ impl App {
             return;
         }
         let builder = ViewportBuilder::default()
-            .with_title("Sylva Settings")
+            .with_title("Moomu Settings")
             .with_inner_size([760.0, 520.0])
             .with_min_inner_size([480.0, 400.0])
             .with_decorations(false)
@@ -371,18 +371,18 @@ impl App {
     fn row_text(&self, row: Row) -> (String, Option<String>, bool) {
         let ver = env!("CARGO_PKG_VERSION");
         match row {
-            Row::Sylva => {
-                let name = self.auth.sylva.as_ref().map(|s| {
+            Row::Moomu => {
+                let name = self.auth.moomu.as_ref().map(|s| {
                     s.name
                         .clone()
                         .or(s.login.clone())
                         .unwrap_or_else(|| "Streamer".into())
                 });
                 (
-                    name.map_or("Not signed in to Sylva".into(), |n| {
+                    name.map_or("Not signed in to Moomu".into(), |n| {
                         format!("Signed in as {n}")
                     }),
-                    Some("Sylva".into()),
+                    Some("Moomu".into()),
                     false,
                 )
             }
@@ -438,7 +438,7 @@ impl App {
             ),
             Row::Reload => (
                 "Reload overlays".into(),
-                Some("Reloads every Sylva overlay open in OBS".into()),
+                Some("Reloads every Moomu overlay open in OBS".into()),
                 false,
             ),
             Row::Version => {
@@ -472,11 +472,11 @@ impl App {
     /// The key at a row's right end, if it has one.
     fn row_key(&self, row: Row) -> Option<(Key<'static>, &'static str)> {
         match row {
-            Row::Sylva => self
+            Row::Moomu => self
                 .auth
-                .sylva
+                .moomu
                 .as_ref()
-                .map(|_| (Key::new("Sign out").small().danger(), "sylva-out")),
+                .map(|_| (Key::new("Sign out").small().danger(), "moomu-out")),
             Row::Twitch => Some(match &self.auth.twitch {
                 None if self.twitch_dialog => return None,
                 None => (Key::new("Connect").small(), "tw-connect"),
@@ -533,10 +533,10 @@ impl App {
         // Account rows open with their 32 tile.
         let tile = Rect::from_min_size(pos2(lx, head.center().y - 16.0), vec2(32.0, 32.0));
         match row {
-            Row::Sylva => {
+            Row::Moomu => {
                 p.rect_filled(tile, R_SM, pl.barh);
                 self.icons
-                    .leaf(&p, Rect::from_center_size(tile.center(), vec2(12.0, 18.0)), pl.ink);
+                    .mark(&p, Rect::from_center_size(tile.center(), vec2(18.0, 16.0)), pl.ink);
                 lx = tile.right() + 16.0;
             }
             Row::Twitch => {
@@ -649,9 +649,9 @@ impl App {
     fn row_pressed(&mut self, what: &str) {
         let b = self.backend.clone();
         match what {
-            "sylva-out" => {
+            "moomu-out" => {
                 self.settings_open = false;
-                self.run(b.sylva_sign_out());
+                self.run(b.moomu_sign_out());
             }
             "tw-connect" => self.open_twitch_dialog(),
             "tw-out" => self.run(b.twitch_sign_out()),
@@ -684,7 +684,7 @@ impl App {
         };
         match self.pane {
             Pane::Accounts => {
-                note(&mut y, "Twitch lets Sylva Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted);
+                note(&mut y, "Twitch lets Moomu Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted);
                 note(&mut y, "Kick and YouTube add their live status, viewers and counts to Home, and Stream info can change their title and category too. TikTok has no public LIVE API yet, so it can't be connected.", pl.muted);
             }
             Pane::Display => {
@@ -699,7 +699,7 @@ impl App {
             Pane::About => {
                 if let Some((step, text)) = self.update_dialog.clone() {
                     if step == "error" {
-                        note(&mut y, "The update did not finish. Sylva Control is still on the version you had.", pl.danger);
+                        note(&mut y, "The update did not finish. Moomu Control is still on the version you had.", pl.danger);
                         let g = w::para(&p, text, mo(13.0, 400), pl.muted, w, 8);
                         let gh = g.size().y;
                         p.galley(pos2(x, y + 8.0), g, pl.muted);
@@ -709,11 +709,11 @@ impl App {
                         }
                         y += 32.0;
                     } else {
-                        note(&mut y, &format!("{text}. Sylva Control restarts by itself when it is done."), pl.ink2);
+                        note(&mut y, &format!("{text}. Moomu Control restarts by itself when it is done."), pl.ink2);
                     }
                 }
                 if self.update_supported {
-                    note(&mut y, "Sylva Control checks for updates on its own every 15 minutes.", pl.muted);
+                    note(&mut y, "Moomu Control checks for updates on its own every 15 minutes.", pl.muted);
                 }
             }
         }
@@ -734,9 +734,9 @@ impl App {
         let wrong_type = self.auth.twitch.as_ref().is_some_and(|t| t.needs_public_client);
         let reconnect = self.auth.twitch.is_some() && !wrong_type && !self.twitch_client_id.trim().is_empty();
         let intro = if reconnect {
-            "Approve Sylva Control on Twitch again. Your Client ID is filled in below."
+            "Approve Moomu Control on Twitch again. Your Client ID is filled in below."
         } else if wrong_type {
-            "Twitch only keeps Sylva Control signed in with a Public app. Make a new one and use its Client ID."
+            "Twitch only keeps Moomu Control signed in with a Public app. Make a new one and use its Client ID."
         } else {
             "Connect once with a free Twitch app Client ID."
         };

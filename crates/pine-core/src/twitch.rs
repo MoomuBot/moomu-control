@@ -219,7 +219,7 @@ async fn validate_token(http: &reqwest::Client, id_base: &str, access_token: &st
     Ok(check(resp).await?.json().await?)
 }
 
-/// Every scope Sylva Control asks Twitch for.
+/// Every scope Moomu Control asks Twitch for.
 pub fn scopes() -> impl Iterator<Item = &'static str> {
     SCOPES.split_whitespace()
 }
@@ -398,7 +398,7 @@ impl TwitchClient {
         let changed = {
             let mut m = self.missing.lock().unwrap_or_else(|e| e.into_inner());
             let mut changed = false;
-            // Only scopes Sylva Control asks for: words parsed from an unexpected message
+            // Only scopes Moomu Control asks for: words parsed from an unexpected message
             // must not change the sign-in's health (and bring the reconnect note back).
             for s in scopes.into_iter().filter(|s| self::scopes().any(|k| k == s)) {
                 changed |= m.insert(s);
@@ -455,7 +455,7 @@ impl TwitchClient {
             return Ok(());
         }
         if let Some(saved) = self.newer_saved(&t, true) {
-            log::info!("Twitch: using the tokens another copy of Sylva Control saved");
+            log::info!("Twitch: using the tokens another copy of Moomu Control saved");
             *t = saved;
             return Ok(());
         }
@@ -480,7 +480,7 @@ impl TwitchClient {
             if self.on_load.get().is_some() {
                 for _ in 0..RACE_TRIES {
                     if let Some(saved) = self.newer_saved(&t, false) {
-                        log::info!("Twitch: another copy of Sylva Control refreshed first; using its tokens");
+                        log::info!("Twitch: another copy of Moomu Control refreshed first; using its tokens");
                         *t = saved;
                         return Ok(());
                     }
@@ -1495,7 +1495,7 @@ mod tests {
     }
 
     #[test]
-    fn only_scopes_sylva_control_asks_for_count_as_missing() {
+    fn only_scopes_moomu_control_asks_for_count_as_missing() {
         let c = TwitchClient::with_bases(tokens(), None, "http://127.0.0.1:9", "http://127.0.0.1:9").unwrap();
         c.note_missing(vec!["or".into(), "user:read:email".into()]);
         assert_eq!(c.health(), Health::Ok);

@@ -1,4 +1,4 @@
-//! Controls in Sylva's look, drawn by hand with egui: keys, switches, text fields, tags,
+//! Controls in Moomu's look, drawn by hand with egui: keys, switches, text fields, tags,
 //! toasts and menus. Each paints into a rect the caller chose and returns egui's `Response`,
 //! so callers read clicks the usual way.
 
@@ -110,7 +110,7 @@ pub fn anim(ctx: &egui::Context, id: Id, on: bool, secs: f32) -> f32 {
 
 /// Whether the keyboard moved focus last, so focus rings show only for keyboard users.
 pub fn keyboard_focus(ctx: &egui::Context) -> bool {
-    let id = Id::unique("sylva-keyboard-focus");
+    let id = Id::unique("moomu-keyboard-focus");
     let (tab, pointer) = ctx.input(|i| (i.key_pressed(EKey::Tab), i.pointer.any_pressed()));
     let mut on = ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
     if tab {

@@ -75,7 +75,7 @@ impl App {
         let y = y0;
         let stack_w = self.totals(ui, x, y, w);
         let slot_w = (w - stack_w - 16.0).max(80.0);
-        if self.sylva_lost {
+        if self.moomu_lost {
             let k = Key::new("Reconnect").primary();
             let kw = k.measure(ui).x;
             if k.show_at(
@@ -86,7 +86,7 @@ impl App {
             )
             .clicked()
             {
-                self.toast_action("sylva");
+                self.toast_action("moomu");
             }
         } else if live {
             let n = count.map_or("—".to_string(), |c| num(Some(c)));
@@ -414,7 +414,7 @@ impl App {
         let tx0 = x + 24.0 + 16.0;
         let text_w = w - 24.0 - 16.0;
         let sq = Rect::from_min_size(pos2(x, y + 2.0), vec2(24.0, 24.0));
-        // What Spotify plays now, request or not. Sylva reads Spotify, so this
+        // What Spotify plays now, request or not. Moomu reads Spotify, so this
         // shows whatever the streamer has on, with who asked when it's a request.
         let current = self.sr.as_ref().and_then(|s| {
             s.view.now.clone().map(|n| {
@@ -769,7 +769,7 @@ impl App {
         // Twitch takes 140 characters, Kick and YouTube 100. A paste past that is cut, never
         // through an emoji.
         if n > limit {
-            self.title_edit = sylva_look::emoji::clip(&self.title_edit, limit).to_string();
+            self.title_edit = moomu_look::emoji::clip(&self.title_edit, limit).to_string();
         }
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             self.save_info();

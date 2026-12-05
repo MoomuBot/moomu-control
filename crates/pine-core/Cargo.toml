@@ -2,7 +2,7 @@
 name = "pine-core"
 version.workspace = true
 edition.workspace = true
-description = "Sylva, Twitch, Kick and YouTube clients for Sylva Control (no GUI code)."
+description = "Moomu, Twitch, Kick and YouTube clients for Moomu Control (no GUI code)."
 
 [dependencies]
 serde.workspace = true

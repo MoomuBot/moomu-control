@@ -10,7 +10,7 @@ const SERVICE: &str = "app.pine.desktop";
 /// Saved by older versions that signed in to StreamElements; removed on start.
 const SE_JWT: &str = "streamelements-jwt";
 const TWITCH: &str = "twitch-tokens";
-const SYLVA: &str = "sylva-token";
+const MOOMU: &str = "sylva-token";
 
 fn entry(name: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(SERVICE, name).map_err(|e| format!("credential store unavailable: {e}"))
@@ -54,16 +54,16 @@ pub fn clear_twitch() -> Result<(), String> {
     delete(TWITCH)
 }
 
-pub fn load_sylva() -> Result<Option<String>, String> {
-    read(SYLVA)
+pub fn load_moomu() -> Result<Option<String>, String> {
+    read(MOOMU)
 }
 
-pub fn save_sylva(token: &str) -> Result<(), String> {
-    write(SYLVA, token)
+pub fn save_moomu(token: &str) -> Result<(), String> {
+    write(MOOMU, token)
 }
 
-pub fn clear_sylva() -> Result<(), String> {
-    delete(SYLVA)
+pub fn clear_moomu() -> Result<(), String> {
+    delete(MOOMU)
 }
 
 /// Where a Kick or YouTube sign-in is kept: `kick-tokens` or `youtube-tokens`.

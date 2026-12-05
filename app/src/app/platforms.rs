@@ -432,7 +432,7 @@ impl App {
         let intro = if fields {
             format!("Connect once with your own free {name} app.")
         } else {
-            format!("Approve Sylva Control on {name} in your browser.")
+            format!("Approve Moomu Control on {name} in your browser.")
         };
         let intro = w::para(painter, intro, tx(14.0, 400), pl.ink2, w, 0);
         let redirect = kick_redirect();

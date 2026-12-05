@@ -1,12 +1,12 @@
-//! Song requests as Sylva Control shows them.
+//! Song requests as Moomu Control shows them.
 //!
-//! Viewers ask for songs with `!sr`. Sylva adds each one straight to the
+//! Viewers ask for songs with `!sr`. Moomu adds each one straight to the
 //! streamer's own Spotify queue and keeps a row of who asked for it; it
 //! also reads what Spotify plays and skips requests a moderator removed.
 //! This app only shows that: what plays now, who asked for it, and the
 //! requests waiting. It never talks to Spotify itself.
 //!
-//! [`SongsView`] is Sylva's view, sent in every `songs` frame and by
+//! [`SongsView`] is Moomu's view, sent in every `songs` frame and by
 //! `GET /songs`. [`Songs`] is the app's copy, which moves the position on
 //! between frames while a song plays.
 
@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-/// One requested song (`sylva_core::songs::Song` on the server).
+/// One requested song (`moomu_core::songs::Song` on the server).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Song {
@@ -60,12 +60,12 @@ pub struct NowPlaying {
     /// The request this is, when it is one.
     #[serde(default)]
     pub request_id: Option<u64>,
-    /// When Sylva read this from Spotify (ms since 1970).
+    /// When Moomu read this from Spotify (ms since 1970).
     #[serde(default)]
     pub at: i64,
 }
 
-/// Sylva's `SongsView`.
+/// Moomu's `SongsView`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SongsView {
@@ -89,7 +89,7 @@ impl SongsView {
     }
 }
 
-/// The app's copy of Sylva's view and when it arrived.
+/// The app's copy of Moomu's view and when it arrived.
 #[derive(Debug, Clone)]
 pub struct Songs {
     pub view: SongsView,
@@ -101,7 +101,7 @@ impl Songs {
         Songs { view, got: Instant::now() }
     }
 
-    /// Take a newer view. When Sylva read Spotify no later than for the
+    /// Take a newer view. When Moomu read Spotify no later than for the
     /// view on hand (the same read sent again), the song keeps moving from
     /// when that read first arrived rather than jumping back.
     pub fn update(old: Option<&Songs>, view: SongsView) -> Self {

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/pine-core", "crates/sylva-look", "app"]
+members = ["crates/pine-core", "crates/moomu-look", "app"]
 
 [workspace.package]
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 
 [workspace.dependencies]

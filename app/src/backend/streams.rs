@@ -19,12 +19,23 @@ const fn non_empty(v: Option<&'static str>) -> Option<&'static str> {
         _ => None,
     }
 }
-const KICK_ID: Option<&str> = non_empty(option_env!("SYLVA_KICK_CLIENT_ID"));
-const KICK_SECRET: Option<&str> = non_empty(option_env!("SYLVA_KICK_CLIENT_SECRET"));
-const YOUTUBE_ID: Option<&str> = non_empty(option_env!("SYLVA_YOUTUBE_CLIENT_ID"));
-const YOUTUBE_SECRET: Option<&str> = non_empty(option_env!("SYLVA_YOUTUBE_CLIENT_SECRET"));
+/// The first of two build values that is set. Builds read `MOOMU_*` first and fall back to the
+/// `SYLVA_*` names from before the rename, so a build machine set up then still works.
+const fn either(a: Option<&'static str>, b: Option<&'static str>) -> Option<&'static str> {
+    match non_empty(a) {
+        Some(s) => Some(s),
+        None => non_empty(b),
+    }
+}
+const KICK_ID: Option<&str> = either(option_env!("MOOMU_KICK_CLIENT_ID"), option_env!("SYLVA_KICK_CLIENT_ID"));
+const KICK_SECRET: Option<&str> =
+    either(option_env!("MOOMU_KICK_CLIENT_SECRET"), option_env!("SYLVA_KICK_CLIENT_SECRET"));
+const YOUTUBE_ID: Option<&str> =
+    either(option_env!("MOOMU_YOUTUBE_CLIENT_ID"), option_env!("SYLVA_YOUTUBE_CLIENT_ID"));
+const YOUTUBE_SECRET: Option<&str> =
+    either(option_env!("MOOMU_YOUTUBE_CLIENT_SECRET"), option_env!("SYLVA_YOUTUBE_CLIENT_SECRET"));
 
-/// The app Sylva Control was built with for `p`, when both halves were given.
+/// The app Moomu Control was built with for `p`, when both halves were given.
 pub fn built_in_app(p: Platform) -> Option<AppCreds> {
     let (id, secret) = match p {
         Platform::Kick => (KICK_ID, KICK_SECRET),
@@ -79,10 +90,10 @@ fn platform_err(p: Platform, c: Option<&Client>, e: Error) -> String {
     match e {
         Error::Unauthorized { status: 403, .. } => format!("{name} did not allow this for your channel."),
         Error::Unauthorized { .. } => format!("{name} turned the request down. Try again in a moment."),
-        Error::Http { status: 429, .. } => format!("{name} asked Sylva Control to slow down. Try again in a minute."),
+        Error::Http { status: 429, .. } => format!("{name} asked Moomu Control to slow down. Try again in a minute."),
         Error::Http { status, .. } => format!("{name} answered with an error (HTTP {status})."),
         Error::Network(_) => format!("Could not reach {name}. Check your connection."),
-        Error::Decode(_) => format!("{name} sent an answer Sylva Control could not read."),
+        Error::Decode(_) => format!("{name} sent an answer Moomu Control could not read."),
         Error::Other(m) => {
             let mut c = m.chars();
             match c.next() {
@@ -94,7 +105,7 @@ fn platform_err(p: Platform, c: Option<&Client>, e: Error) -> String {
 }
 
 pub fn lost_text(p: Platform) -> String {
-    format!("{} ended Sylva Control's sign-in. Reconnect {} in Settings.", p.name(), p.name())
+    format!("{} ended Moomu Control's sign-in. Reconnect {} in Settings.", p.name(), p.name())
 }
 
 fn connect_first(p: Platform) -> String {
