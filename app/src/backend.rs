@@ -469,15 +469,26 @@ impl Backend {
         {
             let notify = self.notify.clone();
             let (client, key) = (client.clone(), channel.key.clone());
+            let me = Arc::downgrade(self);
             tokio::spawn(async move {
                 while let Some(ev) = rx.recv().await {
                     match ev {
+                        // Linked or unlinked on moomu.live: follow it at once.
+                        LiveEvent::Platforms { platform, linked } => {
+                            if let Some(b) = me.upgrade() {
+                                tokio::spawn(async move { b.platform_changed(&platform, linked).await });
+                            }
+                        }
                         LiveEvent::Activity(a) => notify(Ev::Live(a)),
                         LiveEvent::Status(LiveStatus::Unauthorized) => notify(Ev::MoomuUnauthorized),
                         // Frames only come on changes, so read song requests
                         // whenever the feed (re)connects.
                         LiveEvent::Status(LiveStatus::Live) => {
                             live.store(true, Ordering::Relaxed);
+                            // A link or unlink while the feed was away has no frame to replay.
+                            if let Some(b) = me.upgrade() {
+                                tokio::spawn(async move { b.recheck_lent().await });
+                            }
                             let (client, key, notify) = (client.clone(), key.clone(), notify.clone());
                             tokio::spawn(async move {
                                 match client.songs(&key).await {
