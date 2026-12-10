@@ -1120,9 +1120,14 @@ impl App {
         let shown = catmatch::norm(&self.shown_category(targets));
         let mut picked = None;
         let inner_w = field.width() - 8.0;
+        // Decided on the tallest the list gets, so it does not flip sides while typing.
+        let tallest = LIST_ROWS as f32 * 48.0 + 8.0;
+        let (at, pivot) = menu_spot(ui, field, field.left(), tallest);
         egui::Area::new(Id::unique("cat-list"))
             .order(egui::Order::Foreground)
-            .fixed_pos(pos2(field.left(), field.bottom() + 4.0))
+            .fixed_pos(at)
+            .pivot(pivot)
+            .constrain(false)
             .show(ui.ctx(), |ui| {
                 w::menu_frame().show(ui, |ui| {
                     ui.set_width(inner_w);
@@ -1385,9 +1390,13 @@ impl App {
         let chosen = self.planned(plat).map(|c| c.id.clone());
         let inner_w = (row.width() - 28.0 - 8.0).min(320.0);
         let mut choice: Option<Option<Category>> = None;
+        let tall = (others.len().min(12) + 1).min(6) as f32 * 40.0 + 8.0;
+        let (at, pivot) = menu_spot(ui, row, row.right() - inner_w - 8.0, tall);
         let area = egui::Area::new(Id::unique(("info-change", plat.key())))
             .order(egui::Order::Foreground)
-            .fixed_pos(pos2(row.right() - inner_w - 8.0, row.bottom() + 4.0))
+            .fixed_pos(at)
+            .pivot(pivot)
+            .constrain(false)
             .show(ui.ctx(), |ui| {
                 w::menu_frame().show(ui, |ui| {
                     ui.set_width(inner_w);
@@ -1679,6 +1688,20 @@ impl App {
             _ => {}
         }
         44.0
+    }
+}
+
+/// Where a list opened from `anchor` goes: under it when it fits in the visible page, else
+/// over it, so it never covers the field it belongs to. Returns the corner to pin and which
+/// corner of the list that is.
+fn menu_spot(ui: &egui::Ui, anchor: Rect, left: f32, height: f32) -> (egui::Pos2, Align2) {
+    let page = ui.clip_rect();
+    let below = page.bottom() - anchor.bottom() - 4.0;
+    let above = anchor.top() - 4.0 - ui.ctx().content_rect().top();
+    if below >= height || below >= above {
+        (pos2(left, anchor.bottom() + 4.0), Align2::LEFT_TOP)
+    } else {
+        (pos2(left, anchor.top() - 4.0), Align2::LEFT_BOTTOM)
     }
 }
 
