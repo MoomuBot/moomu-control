@@ -230,8 +230,8 @@ impl<'a> Key<'a> {
             on: false,
             tog: false,
             enabled: true,
-            font: hd(16.0, 400),
-            icon_size: 20.0,
+            font: tx(15.0, 500),
+            icon_size: 16.0,
             pad: 16.0,
             height: 44.0,
             width: None,
@@ -288,7 +288,7 @@ impl<'a> Key<'a> {
     pub fn small(mut self) -> Self {
         self.height = 32.0;
         self.icon_size = 16.0;
-        self.font = tx(14.0, 400);
+        self.font = tx(14.0, 500);
         self.pad = 12.0;
         self
     }
@@ -368,7 +368,7 @@ impl<'a> Key<'a> {
             )
         } else {
             match self.kind {
-                KeyKind::Primary => (if hover || down { p.ink2 } else { p.ink }, p.paper),
+                KeyKind::Primary => (accent_key(down, hover), Color32::WHITE),
                 KeyKind::Bar => (
                     if down {
                         p.barp
@@ -1278,6 +1278,18 @@ pub fn cover(painter: &egui::Painter, tex: &egui::TextureHandle, size: egui::Vec
     let mut mesh = egui::Mesh::with_texture(tex.id());
     mesh.add_rect_with_uv(slot, cover_uv(slot, size), Color32::WHITE);
     painter.with_clip_rect(slot).add(mesh);
+}
+
+/// The primary key's fill: Moomu's royal blue, a step darker in light and lighter in dark on
+/// hover, as on moomu.live.
+fn accent_key(down: bool, hover: bool) -> Color32 {
+    let dark = pal().dark;
+    match (dark, down || hover) {
+        (true, false) => Color32::from_rgb(0x3a, 0x5f, 0xd9),
+        (true, true) => Color32::from_rgb(0x4a, 0x6d, 0xe3),
+        (false, false) => Color32::from_rgb(0x2f, 0x56, 0xd6),
+        (false, true) => Color32::from_rgb(0x27, 0x49, 0xbf),
+    }
 }
 
 #[cfg(test)]

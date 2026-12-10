@@ -94,8 +94,8 @@ Both apps use the same measures, so a key, a pill or a menu looks the same in ei
 
 - Corners: 4 on everything you press (keys, pills, rows, fields, segments), 8 only on floating
   panels (menus, the Notifications panel, pickers) and Settings cards.
-- Keys: 44 tall with 16 each side and 16 type; small keys 32 tall with 12 each side, 14 type and
-  a 16 icon 8 from the label.
+- Keys: 44 tall with 16 each side and 15 type (Stack Sans Text 500); small keys 32 tall with 12 each side, 14 type and
+  a 16 icon 8 from the label. Primary keys are royal blue with white text, as on moomu.live.
 - Top bar: the product name sits on the logo's baseline; the channel pill is 32 tall.
 - Settings: a 224 sidebar with search, sections 36 tall, the picked one filled; Accounts is one
   card of 56 rows (tile, name, status, one key).
