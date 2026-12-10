@@ -85,18 +85,18 @@ fn platform_err(p: Platform, c: Option<&Client>, e: Error) -> String {
 /// Why a sign-in ended, as the bell says it.
 pub fn lost_text_for(a: &PlatformAuth) -> String {
     if a.moomu {
-        format!("{} stopped accepting Moomu's sign-in. Sign in with {} again in Settings.", a.platform.name(), a.platform.name())
+        format!("{} stopped accepting Moomu's sign-in. Link {} again in Settings > Accounts.", a.platform.name(), a.platform.name())
     } else {
         lost_text(a.platform)
     }
 }
 
 pub fn lost_text(p: Platform) -> String {
-    format!("{} ended Moomu Control's sign-in. Sign in with {} again in Settings.", p.name(), p.name())
+    format!("{} ended Moomu Control's sign-in. Link {} again in Settings > Accounts.", p.name(), p.name())
 }
 
 fn connect_first(p: Platform) -> String {
-    format!("Connect {} first, in Settings under Accounts.", p.name())
+    format!("Link {} first, in Settings > Accounts.", p.name())
 }
 
 impl Backend {

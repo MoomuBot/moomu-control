@@ -148,7 +148,7 @@ no refresh token is kept on this computer. The first time, the bell may ask you 
 Twitch**: Moomu's page opens, Twitch asks once for the permissions Moomu Chat and Moomu Control
 use, and Moomu Control switches over by itself. Moomu is the only sign-in Moomu Control asks
 for. A Twitch sign-in saved on this computer by an older version keeps working until you press
-**Disconnect** on the Twitch row. Without any Twitch sign-in,
+**Sign out** on the Twitch row. Without any Twitch sign-in,
 Moomu Control still shows your viewer count from [DecAPI](https://decapi.me), a free public
 service.
 

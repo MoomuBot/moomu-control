@@ -87,6 +87,18 @@ const PANES: [(Pane, &str, &str, &str); 3] = [
 
 /// The width under which the sections move to a row on top.
 const NARROW: f32 = 640.0;
+/// The sections list: 16 each side and 192 for the search field and the sections.
+const SIDEBAR: f32 = 224.0;
+/// One section in the list.
+const NAV_ROW: f32 = 36.0;
+
+/// How wide a section is when the sections sit in a row on top.
+fn nav_width(ui: &egui::Ui, label: &str) -> f32 {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), tx(14.0, 500), pal().ink);
+    12.0 + 16.0 + 8.0 + g.size().x + 12.0
+}
 
 impl App {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
@@ -137,50 +149,39 @@ impl App {
         let narrow = full.width() < NARROW;
         let content = if narrow {
             // Search and the sections on top, the pane under them.
-            let top =
-                Rect::from_min_size(body.min, vec2(body.width(), 8.0 + 32.0 + 8.0 + 44.0 + 8.0));
             self.search_field(
                 ui,
                 Rect::from_min_size(
-                    pos2(top.left() + 16.0, top.top() + 8.0),
-                    vec2(top.width() - 32.0, 32.0),
+                    pos2(body.left() + 16.0, body.top() + 8.0),
+                    vec2((body.width() - 32.0).min(320.0), 32.0),
                 ),
             );
-            let n = PANES.len() as f32;
-            let pw = ((top.width() - 32.0 - 8.0 * (n - 1.0)) / n).floor();
-            for (i, pane) in PANES.iter().enumerate() {
-                let r = Rect::from_min_size(
-                    pos2(
-                        top.left() + 16.0 + i as f32 * (pw + 8.0),
-                        top.top() + 8.0 + 32.0 + 8.0,
-                    ),
-                    vec2(pw, 44.0),
-                );
-                self.nav_item(ui, r, pane.0, pane.1, pane.2);
+            let mut x = body.left() + 16.0;
+            let y = body.top() + 8.0 + 32.0 + 8.0;
+            for pane in PANES {
+                let tw = nav_width(ui, pane.1);
+                self.nav_item(ui, Rect::from_min_size(pos2(x, y), vec2(tw, NAV_ROW)), pane.0, pane.1, pane.2);
+                x += tw + 4.0;
             }
-            Rect::from_min_max(pos2(body.left(), top.bottom()), body.max)
+            Rect::from_min_max(pos2(body.left(), y + NAV_ROW + 8.0), body.max)
         } else {
-            let side = Rect::from_min_size(body.min, vec2(200.0, body.height()));
+            // 16 each side, lined up with the title bar's logo.
+            let side = Rect::from_min_size(body.min, vec2(SIDEBAR, body.height()));
+            let iw = side.width() - 32.0;
             self.search_field(
                 ui,
-                Rect::from_min_size(
-                    pos2(side.left() + 16.0, side.top() + 8.0),
-                    vec2(side.width() - 32.0, 32.0),
-                ),
+                Rect::from_min_size(pos2(side.left() + 16.0, side.top() + 8.0), vec2(iw, 32.0)),
             );
             let mut y = side.top() + 8.0 + 32.0 + 8.0;
             for pane in PANES {
                 self.nav_item(
                     ui,
-                    Rect::from_min_size(
-                        pos2(side.left() + 8.0, y),
-                        vec2(side.width() - 16.0, 44.0),
-                    ),
+                    Rect::from_min_size(pos2(side.left() + 16.0, y), vec2(iw, NAV_ROW)),
                     pane.0,
                     pane.1,
                     pane.2,
                 );
-                y += 44.0;
+                y += NAV_ROW;
             }
             Rect::from_min_max(pos2(side.right(), body.top()), body.max)
         };
@@ -228,54 +229,43 @@ impl App {
         }
     }
 
-    /// One section in the list: a 32 tall pill in a 44 row, soft grey with medium ink while open.
-    fn nav_item(&mut self, ui: &mut egui::Ui, row: Rect, pane: Pane, label: &str, icon: &str) {
+    /// One section in the list, 36 tall: 12, its 16 icon, 8, its name, as the search field
+    /// above it and small keys are laid out. Open: a 4 rounded grey with medium ink. Hover: a
+    /// lighter grey, so the open one always reads as picked.
+    fn nav_item(&mut self, ui: &mut egui::Ui, r: Rect, pane: Pane, label: &str, icon: &str) {
         let pl = *pal();
-        let resp = ui.interact(row, Id::unique(("nav", label)), Sense::click());
+        let resp = ui.interact(r, Id::unique(("nav", label)), Sense::click());
         let open = self.set_query.is_empty() && self.pane == pane;
-        let pill = Rect::from_min_size(
-            pos2(row.left(), row.center().y - 16.0),
-            vec2(row.width(), 32.0),
-        );
         let p = ui.painter();
         let (fill, ink) = if open {
             (pl.barh, pl.ink)
         } else if resp.is_pointer_button_down_on() {
             (pl.barp, pl.ink)
         } else if resp.hovered() {
-            (pl.barh, pl.ink)
+            (pl.bar, pl.ink)
         } else {
             (egui::Color32::TRANSPARENT, pl.ink2)
         };
-        p.rect_filled(pill, R_SM, fill);
-        self.icons.paint(
-            p,
-            icon,
-            pos2(pill.left() + 8.0 + 8.0, pill.center().y),
-            16.0,
-            ink,
-        );
+        p.rect_filled(r, R_SM, fill);
+        self.icons
+            .paint(p, icon, pos2(r.left() + 12.0 + 8.0, r.center().y), 16.0, ink);
         w::galley_in(
             p,
-            pill.left() + 8.0 + 16.0 + 8.0,
-            pill.top(),
-            32.0,
+            r.left() + 12.0 + 16.0 + 8.0,
+            r.top(),
+            r.height(),
             w::line(
                 p,
                 label,
                 tx(14.0, if open { 500 } else { 400 }),
                 ink,
-                pill.width() - 48.0,
+                r.width() - 48.0,
             ),
         );
         if pane == Pane::About && self.update.is_some() {
-            p.circle_filled(
-                pos2(pill.right() - 12.0, pill.center().y),
-                4.0,
-                pl.accent.text,
-            );
+            p.circle_filled(pos2(r.right() - 12.0, r.center().y), 4.0, pl.accent.text);
         }
-        w::focus_ring(ui, &resp, pill, R_SM);
+        w::focus_ring(ui, &resp, r, R_SM);
         w::hand(ui, &resp);
         if resp.clicked() {
             self.pane = pane;
@@ -469,6 +459,21 @@ impl App {
     }
 
     /// The key at a row's right end, if it has one.
+    /// Whether an account row's sign-in needs the streamer.
+    fn row_alert(&self, row: Row) -> bool {
+        match row {
+            Row::Twitch => {
+                self.allow_url.is_some()
+                    || self.auth.twitch.as_ref().is_some_and(|t| t.health == Health::Lost)
+            }
+            Row::Kick | Row::YouTube => row
+                .platform()
+                .and_then(|p| self.auth.platform(p))
+                .is_some_and(|a| a.lost),
+            _ => false,
+        }
+    }
+
     fn row_key(&self, row: Row) -> Option<(Key<'static>, &'static str)> {
         match row {
             Row::Moomu => Some(match &self.auth.moomu {
@@ -479,7 +484,7 @@ impl App {
             Row::Twitch => match &self.auth.twitch {
                 _ if self.allow_url.is_some() => Some((Key::new("Allow on Twitch").small().primary(), "tw-allow")),
                 // A sign-in from before Moomu kept them, on this computer alone.
-                Some(t) if !t.moomu => Some((Key::new("Disconnect").small().quiet(), "tw-out")),
+                Some(t) if !t.moomu => Some((Key::new("Sign out").small().quiet(), "tw-out")),
                 _ => None,
             },
             Row::Kick | Row::YouTube => {
@@ -495,7 +500,9 @@ impl App {
                     Some(a) if a.lost => Some((Key::new("Link again").small().primary(), connect)),
                     // Kick asks once before Moomu may change the title and category.
                     Some(a) if !a.can_edit => Some((Key::new("Allow title edits").small(), "kick-edits")),
-                    Some(_) => Some((Key::new("Disconnect").small().quiet(), out)),
+                    // Moomu keeps a linked platform; one signed in here alone can sign out.
+                    Some(a) if !a.moomu => Some((Key::new("Sign out").small().quiet(), out)),
+                    Some(_) => None,
                 }
             }
             Row::Reload => Some((Key::new("Reload").small().icon("layers"), "reload")),
@@ -616,13 +623,9 @@ impl App {
             } else {
                 tx(13.0, 400)
             };
-            w::galley_in(
-                &p,
-                lx,
-                head.top() + 28.0,
-                20.0,
-                w::line(&p, d, font, pl.muted, tw),
-            );
+            // A sign-in that needs the streamer reads in the danger colour.
+            let col = if self.row_alert(row) { pl.danger } else { pl.muted };
+            w::galley_in(&p, lx, head.top() + 28.0, 20.0, w::line(&p, d, font, col, tw));
         } else {
             w::galley_in(
                 &p,

@@ -215,9 +215,9 @@ impl App {
 
     // ---------- Home ----------
 
-    /// The strip under the stats: one tag per connected platform with where its stream
-    /// stands. Only there when Kick or YouTube is connected, and the same height whatever
-    /// the streams do. Returns its height, with the room above it.
+    /// The strip under the stats: one cell per connected platform with where its stream
+    /// stands, side by side in equal widths. Only there when Kick or YouTube is connected,
+    /// and the same height whatever the streams do. Returns its height, with the room above.
     pub(super) fn platform_strip(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32) -> f32 {
         if self.auth.platforms.is_empty() {
             return 0.0;
@@ -225,40 +225,45 @@ impl App {
         let pl = *pal();
         let p = ui.painter().clone();
         let top = y0 + 16.0;
-        let font = tx(13.0, 400);
-        let mut chips: Vec<(Platform, String, String, bool)> = Vec::new();
+        // What a cell says: a live count, or a word.
+        enum Say {
+            Live(Option<u64>),
+            Word(&'static str),
+            Lost,
+        }
+        let mut cells: Vec<(Platform, Say, String)> = Vec::new();
         if let Some(t) = &self.auth.twitch {
             let v = &self.viewers;
-            let (label, tip) = if !t.usable() {
-                ("Reconnect".to_string(), format!("Twitch: {}. Sign-in ended", t.login))
+            let (say, tip) = if !t.usable() {
+                (Say::Lost, format!("Twitch: {}. Sign-in ended. Press to link it again", t.login))
             } else if !v.loaded || v.failed.is_some() {
-                ("Checking…".to_string(), format!("Twitch: {}", t.login))
+                (Say::Word("Checking…"), format!("Twitch: {}", t.login))
             } else if v.live {
                 let l = v.count.map_or("Live".to_string(), |c| format!("{} watching", num(Some(c))));
-                (l.clone(), format!("Twitch: {}. Live, {l}", t.login))
+                (Say::Live(v.count.map(|c| c as u64)), format!("Twitch: {}. Live, {l}", t.login))
             } else {
-                ("Offline".to_string(), format!("Twitch: {}. Offline", t.login))
+                (Say::Word("Offline"), format!("Twitch: {}. Offline", t.login))
             };
-            chips.push((Platform::Twitch, label, tip, !t.usable()));
+            cells.push((Platform::Twitch, say, tip));
         }
         for a in &self.auth.platforms {
             let view = self.streams.get(&a.platform);
             let st = view.and_then(|v| v.status.as_ref());
             let failed = view.and_then(|v| v.failed.clone());
             let name = a.platform.name();
-            let (label, mut tip) = if a.lost {
-                ("Reconnect".to_string(), format!("{name}: {}. Sign-in ended", a.name))
+            let (say, mut tip) = if a.lost {
+                (Say::Lost, format!("{name}: {}. Sign-in ended. Press to link it again", a.name))
             } else if let Some(s) = st {
                 if s.live {
                     let l = s.viewers.map_or("Live".to_string(), |c| format!("{} watching", num(Some(c))));
-                    (l.clone(), format!("{name}: {}. Live, {l}", a.name))
+                    (Say::Live(s.viewers.map(|c| c as u64)), format!("{name}: {}. Live, {l}", a.name))
                 } else {
-                    ("Offline".to_string(), format!("{name}: {}. Offline", a.name))
+                    (Say::Word("Offline"), format!("{name}: {}. Offline", a.name))
                 }
             } else if let Some(e) = &failed {
-                ("Can't reach".to_string(), format!("{name}: {e}"))
+                (Say::Word("Can't reach"), format!("{name}: {e}"))
             } else {
-                ("Checking…".to_string(), format!("{name}: {}", a.name))
+                (Say::Word("Checking…"), format!("{name}: {}", a.name))
             };
             if let Some(s) = st {
                 if let Some(f) = s.followers {
@@ -271,44 +276,74 @@ impl App {
             if let (Some(e), Some(_)) = (&failed, st) {
                 tip.push_str(&format!("\nLast read failed: {e}"));
             }
-            chips.push((a.platform, label, tip, a.lost));
+            cells.push((a.platform, say, tip));
         }
-        // Every label gets the room of the widest it can be, so counts change in place.
-        let room = ["88,888 watching", "Can't reach", "Reconnect"]
-            .iter()
-            .map(|t| p.layout_no_wrap(t.to_string(), font.clone(), pl.ink).size().x)
-            .fold(0.0, f32::max)
-            + 16.0;
-        let n = chips.len() as f32;
-        let each = ((w - 8.0 * (n - 1.0)) / n).min(24.0 + room).max(24.0 + 40.0);
+        // Equal cells, 32 tall: the platform's 24 badge inset 4, then 8, then what it says.
+        let n = cells.len() as f32;
+        let each = ((w - 8.0 * (n - 1.0)) / n).floor();
         let mut cx = x;
-        let mut reconnect = None;
-        for (platform, label, tip, lost) in chips {
-            let r = Rect::from_min_size(pos2(cx, top), vec2(each, 24.0));
-            let sq = Rect::from_min_size(r.min, vec2(24.0, 24.0));
+        let mut relink = None;
+        for (platform, say, tip) in cells {
+            let r = Rect::from_min_size(pos2(cx, top), vec2(each, 32.0));
+            let lost = matches!(say, Say::Lost);
+            let resp = ui.interact(
+                r,
+                Id::unique(("platform-chip", platform.key())),
+                if lost { Sense::click() } else { Sense::hover() },
+            );
+            let fill = if lost && resp.hovered() { pl.barh } else { pl.bar };
+            p.rect_filled(r, R_SM, fill);
+            let badge = Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(24.0, 24.0));
             let h = hue(platform, &pl);
-            p.rect_filled(sq, CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, h.bright);
-            self.icons.paint(&p, mark(platform), sq.center(), 16.0, h.deep);
-            let lr = Rect::from_min_max(pos2(sq.right(), r.top()), r.max);
-            p.rect_filled(lr, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, pl.bar);
-            let ink = if lost { pl.danger } else { pl.ink };
-            w::galley_in(&p, lr.left() + 8.0, top, 24.0, w::line(&p, label, font.clone(), ink, lr.width() - 16.0));
-            let resp = ui.interact(r, Id::unique(("platform-chip", platform.key())), if lost { Sense::click() } else { Sense::hover() });
+            p.rect_filled(badge, CornerRadius::same(2), h.bright);
+            self.icons.paint(&p, mark(platform), badge.center(), 16.0, h.deep);
+            let lx = badge.right() + 8.0;
+            let room = r.right() - 8.0 - lx;
+            let cy = r.center().y;
+            match say {
+                Say::Live(count) => {
+                    // The live dot, the count, and the word when it fits.
+                    p.circle_filled(pos2(lx + 3.0, cy), 3.0, pl.accent.text);
+                    let tx0 = lx + 6.0 + 6.0;
+                    let n = count.map_or("Live".to_string(), |c| num(Some(c as _)));
+                    let g = p.layout_no_wrap(n, mo(13.0, 500), pl.ink);
+                    let gw = g.size().x;
+                    let gh = g.size().y;
+                    p.galley(pos2(tx0, cy - gh / 2.0), g, pl.ink);
+                    if count.is_some() {
+                        let word = p.layout_no_wrap("watching".into(), tx(13.0, 400), pl.muted);
+                        if tx0 + gw + 4.0 + word.size().x <= lx + room {
+                            let wh = word.size().y;
+                            p.galley(pos2(tx0 + gw + 4.0, cy - wh / 2.0), word, pl.muted);
+                        }
+                    }
+                }
+                Say::Word(t) => {
+                    let g = w::line(&p, t, tx(13.0, 400), pl.ink2, room);
+                    let gh = g.size().y;
+                    p.galley(pos2(lx, cy - gh / 2.0), g, pl.ink2);
+                }
+                Say::Lost => {
+                    let g = w::line(&p, "Link again", tx(13.0, 500), pl.danger, room);
+                    let gh = g.size().y;
+                    p.galley(pos2(lx, cy - gh / 2.0), g, pl.danger);
+                }
+            }
             if lost {
                 w::hand(ui, &resp);
                 if resp.clicked() {
-                    reconnect = Some(platform);
+                    relink = Some(platform);
                 }
             }
             resp.on_hover_text(tip);
             cx += each + 8.0;
         }
-        match reconnect {
+        match relink {
             Some(Platform::Twitch) => self.open_twitch_dialog(),
             Some(p) => self.open_platform_dialog(p),
             None => {}
         }
-        16.0 + 24.0
+        16.0 + 32.0
     }
 
     // ---------- Settings ----------

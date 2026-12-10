@@ -33,8 +33,8 @@ fn moomu_err(e: Error) -> String {
 
 /// How often song requests are read again while Moomu's feed is up.
 const SONGS_REFRESH: Duration = Duration::from_secs(10);
-pub const TWITCH_LOST: &str = "Twitch ended Moomu Control's sign-in. Reconnect Twitch in Settings.";
-const CONNECT_TWITCH: &str = "Connect Twitch first, in Settings under Accounts.";
+pub const TWITCH_LOST: &str = "Twitch ended Moomu Control's sign-in. Sign in to Moomu again in Settings > Accounts.";
+const CONNECT_TWITCH: &str = "Sign in to Moomu first, in Settings > Accounts.";
 /// A sign-in Moomu keeps stopped because Twitch needs the streamer's OK for the apps.
 pub const TWITCH_ALLOW: &str = "Twitch needs your OK once. Open the bell and press Allow on Twitch.";
 /// How long Moomu Control looks for the streamer's OK after opening the page for it.
@@ -47,7 +47,7 @@ fn twitch_err(c: &TwitchClient, e: Error) -> String {
         return if c.is_lent() { TWITCH_ALLOW.into() } else { TWITCH_LOST.into() };
     }
     if twitch::is_missing_scope(&e) {
-        return "Twitch has not allowed this yet. Reconnect Twitch in Settings to allow it.".into();
+        return "Twitch has not allowed this yet. Allow it on Twitch from Settings > Accounts.".into();
     }
     match e {
         Error::Unauthorized { status: 403, body } => match helix_message(&body) {
