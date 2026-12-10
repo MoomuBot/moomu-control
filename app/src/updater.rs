@@ -155,7 +155,7 @@ fn run_release_update(notify: &Notify) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     emit(notify, "restart", "Installing");
-    update.install(bytes).map_err(|e| e.to_string())?;
+    crate::update_install::install(&update, bytes)?;
     // On Windows the installer closes Moomu Control and opens the new one. Elsewhere, start it.
     relaunch();
     std::process::exit(0);
