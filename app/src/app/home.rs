@@ -470,7 +470,10 @@ impl App {
                 }
             }
             None => {
-                w::dot_square(&p, sq, pl.bar, pl.muted);
+                // Nothing playing: the line sits in the middle of the kept 56, so the gap above
+                // the queue row matches the gap below the section title.
+                let y = y + 14.0;
+                w::dot_square(&p, sq.translate(vec2(0.0, 14.0)), pl.bar, pl.muted);
                 let text = if self.sr.is_none() {
                     "Checking song requests…"
                 } else if on {

@@ -240,7 +240,7 @@ impl App {
                 (Say::Word("Checking…"), format!("Twitch: {}", t.login))
             } else if v.live {
                 let l = v.count.map_or("Live".to_string(), |c| format!("{} watching", num(Some(c))));
-                (Say::Live(v.count.map(|c| c as u64)), format!("Twitch: {}. Live, {l}", t.login))
+                (Say::Live(v.count), format!("Twitch: {}. Live, {l}", t.login))
             } else {
                 (Say::Word("Offline"), format!("Twitch: {}. Offline", t.login))
             };
@@ -256,7 +256,7 @@ impl App {
             } else if let Some(s) = st {
                 if s.live {
                     let l = s.viewers.map_or("Live".to_string(), |c| format!("{} watching", num(Some(c))));
-                    (Say::Live(s.viewers.map(|c| c as u64)), format!("{name}: {}. Live, {l}", a.name))
+                    (Say::Live(s.viewers), format!("{name}: {}. Live, {l}", a.name))
                 } else {
                     (Say::Word("Offline"), format!("{name}: {}. Offline", a.name))
                 }
