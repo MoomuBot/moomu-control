@@ -9,6 +9,7 @@
 
 mod feed;
 mod home;
+mod kick_hold;
 mod platforms;
 mod settings;
 mod stream_info;
@@ -223,6 +224,10 @@ pub struct App {
     set_query: String,
     /// Kick and YouTube, as last read.
     streams: HashMap<Platform, platforms::PlatformView>,
+    /// Kick's title and category as last known, for while Kick reads them blank offline.
+    kick_kept: Option<kick_hold::KickKept>,
+    /// A change held for go-live is on its way to Kick.
+    kick_applying: bool,
     /// Twitch's title and category, as last read.
     twitch_info: Option<ChannelInfo>,
     /// Kick's or YouTube's connect steps are open in Settings.
@@ -348,6 +353,8 @@ impl App {
             pane: Pane::Accounts,
             set_query: String::new(),
             streams: HashMap::new(),
+            kick_kept: kick_hold::restore(get(kick_hold::K_KICK_KEPT)),
+            kick_applying: false,
             twitch_info: None,
             plat_dialog: None,
             plat_edits: false,
@@ -740,6 +747,7 @@ impl App {
                 Ev::ChannelSaved(r) => {
                     let r = r.map(|info| {
                         self.twitch_info = Some(info);
+                        false
                     });
                     self.on_info_saved(ctx, Platform::Twitch, r);
                 }
@@ -754,8 +762,8 @@ impl App {
                 Ev::PlatformSignIn { platform, result } => {
                     self.on_platform_sign_in(ctx, platform, result)
                 }
-                Ev::PlatformSaved { platform, result } => {
-                    self.on_platform_saved(ctx, platform, result)
+                Ev::PlatformSaved { platform, result, held } => {
+                    self.on_platform_saved(ctx, platform, result, held)
                 }
                 Ev::Ads(r) => {
                     // A sign-in without the ads permission stops these polls in `timers`.
@@ -1599,6 +1607,7 @@ impl eframe::App for App {
         let mut off: Vec<&str> = self.info.off.iter().map(|p| p.key()).collect();
         off.sort_unstable();
         storage.set_string(K_INFO_OFF, off.join(","));
+        self.save_kick_kept(storage);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

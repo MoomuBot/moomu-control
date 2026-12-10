@@ -170,8 +170,9 @@ pub enum Ev {
     PlatformWaiting { platform: Platform, url: String },
     /// A Kick or YouTube sign-in finished: the channel's name.
     PlatformSignIn { platform: Platform, result: Result<String, String> },
-    /// Title and category saved on Kick or YouTube, and the stream as it now stands.
-    PlatformSaved { platform: Platform, result: Result<PlatformStatus, String> },
+    /// Title and category saved on Kick or YouTube, and the stream as it now stands. `held`:
+    /// Kick turned the change down while offline, so the window keeps it for go-live.
+    PlatformSaved { platform: Platform, result: Result<PlatformStatus, String>, held: bool },
 }
 
 /// Where a category picked on one platform lands on another.

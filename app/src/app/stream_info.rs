@@ -43,8 +43,12 @@ pub(super) struct InfoEdit {
     fallback_req: u64,
     /// Platforms the streamer unticked. Kept between runs.
     pub off: HashSet<Platform>,
-    saving: HashSet<Platform>,
+    pub(super) saving: HashSet<Platform>,
     saved: Vec<Platform>,
+    /// Platforms that took the change, where Kick shows it only once the stream is live.
+    later: Vec<Platform>,
+    /// What the last save sent Kick (title, category), kept for while Kick reads blank.
+    pub(super) kick_sent: Option<(Option<String>, Option<Category>)>,
     failed: bool,
     /// The platform whose "Change" list is open.
     menu: Option<Platform>,
@@ -117,6 +121,22 @@ enum CatNote {
     NotFound(String),
     Failed(String),
     Kept(String),
+}
+
+/// What the toast says once a save is done. `now`: platforms showing it already; `later`:
+/// platforms that show it once the stream is live (Kick, while offline).
+fn saved_text(only_one: bool, now: &[Platform], later: &[Platform]) -> String {
+    match (now.is_empty(), later.is_empty()) {
+        (_, true) if only_one => "Stream info updated".to_string(),
+        (_, true) => format!("Stream info updated on {}", catmatch::names(now)),
+        (true, false) if only_one => "Saved. It shows on Kick once you go live".to_string(),
+        (true, false) => format!("Saved on {}. It shows there once you go live", catmatch::names(later)),
+        (false, false) => format!(
+            "Stream info updated on {}. {} shows it once you go live",
+            catmatch::names(now),
+            catmatch::names(later)
+        ),
+    }
 }
 
 /// A category's cover link at the size the window shows it, for `p`. YouTube's have none.
@@ -428,10 +448,16 @@ impl App {
             return;
         }
         self.info.saved.clear();
+        self.info.later.clear();
+        self.info.kick_sent = None;
         self.info.failed = false;
         self.info.menu = None;
         for (p, title, cat) in changes {
             self.info.saving.insert(p);
+            if p == Platform::Kick {
+                let picked = cat.as_ref().and_then(|_| self.planned(p)).cloned();
+                self.info.kick_sent = Some((title.clone(), picked));
+            }
             let b = self.backend.clone();
             match p {
                 Platform::Twitch => self.run(b.update_channel(title, cat)),
@@ -447,20 +473,26 @@ impl App {
         }
     }
 
-    /// One platform's save came back. Once all have, says how it went; a full success clears
-    /// the edits, a failure keeps them for another try (platforms that took them are already
-    /// up to date, so they are not sent again).
+    /// One platform's save came back (`Ok(true)`: taken, but it shows once the stream is
+    /// live). Once all have, says how it went; a full success clears the edits, a failure
+    /// keeps them for another try (platforms that took them are already up to date, so they
+    /// are not sent again).
     pub(super) fn on_info_saved(
         &mut self,
         ctx: &egui::Context,
         p: Platform,
-        r: Result<(), String>,
+        r: Result<bool, String>,
     ) {
         if !self.info.saving.remove(&p) {
             return;
         }
         match r {
-            Ok(()) => self.info.saved.push(p),
+            Ok(later) => {
+                self.info.saved.push(p);
+                if later {
+                    self.info.later.push(p);
+                }
+            }
             Err(e) => {
                 self.info.failed = true;
                 self.error(ctx, e);
@@ -470,13 +502,11 @@ impl App {
             return;
         }
         let mut saved = std::mem::take(&mut self.info.saved);
+        let later = std::mem::take(&mut self.info.later);
         saved.sort_by_key(|p| Platform::ALL.iter().position(|q| q == p));
         if !saved.is_empty() {
-            let text = if self.info_platforms().len() == 1 {
-                "Stream info updated".to_string()
-            } else {
-                format!("Stream info updated on {}", catmatch::names(&saved))
-            };
+            let now: Vec<Platform> = saved.iter().copied().filter(|p| !later.contains(p)).collect();
+            let text = saved_text(self.info_platforms().len() == 1, &now, &later);
             self.note(ctx, text);
         }
         if !self.info.failed {
@@ -1633,6 +1663,9 @@ impl App {
             }
         } else {
             let mut s = format!("Up to date on {}", catmatch::names(targets));
+            if targets.contains(&Platform::Kick) && self.kick_waiting() {
+                s.push_str(". Kick shows the title once you go live");
+            }
             if no_stream.is_some() {
                 s.push_str(". Schedule a YouTube stream to change it there too");
             }
@@ -1745,6 +1778,19 @@ pub(super) fn box_art_url(c: &Category) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_toast_says_when_kick_shows_it() {
+        let (t, k, y) = (Platform::Twitch, Platform::Kick, Platform::YouTube);
+        assert_eq!(saved_text(true, &[t], &[]), "Stream info updated");
+        assert_eq!(saved_text(false, &[t, y], &[]), format!("Stream info updated on {}", catmatch::names(&[t, y])));
+        assert_eq!(saved_text(true, &[], &[k]), "Saved. It shows on Kick once you go live");
+        assert_eq!(saved_text(false, &[], &[k]), "Saved on Kick. It shows there once you go live");
+        assert_eq!(
+            saved_text(false, &[t], &[k]),
+            format!("Stream info updated on {}. Kick shows it once you go live", catmatch::names(&[t]))
+        );
+    }
 
     #[test]
     fn box_art_asks_for_the_picker_size() {

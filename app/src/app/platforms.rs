@@ -164,7 +164,11 @@ impl App {
         let v = self.streams.entry(p).or_default();
         v.next = now + poll_s(p) * if hidden { 2.0 } else { 1.0 };
         match r {
-            Ok(s) => {
+            Ok(mut s) => {
+                if p == Platform::Kick {
+                    self.kick_read(&mut s);
+                }
+                let v = self.streams.entry(p).or_default();
                 v.failed = None;
                 let live = s.live;
                 v.status = Some(s);
@@ -179,9 +183,22 @@ impl App {
         }
     }
 
-    pub(super) fn on_platform_saved(&mut self, ctx: &egui::Context, p: Platform, r: Result<PlatformStatus, String>) {
-        let r = r.map(|s| {
+    /// A save on Kick or YouTube came back. `held`: Kick turned it down while offline, so it
+    /// waits for go-live.
+    pub(super) fn on_platform_saved(&mut self, ctx: &egui::Context, p: Platform, r: Result<PlatformStatus, String>, held: bool) {
+        if p == Platform::Kick && self.kick_applying {
+            self.kick_applied(ctx, r);
+            return;
+        }
+        let r = r.map(|mut s| {
+            // Kick reads the title back blank offline: the change waits for go-live.
+            let later = p == Platform::Kick && (held || !s.live);
+            if p == Platform::Kick {
+                let sent = self.info.kick_sent.take();
+                self.kick_saved(&mut s, sent, later);
+            }
             self.streams.entry(p).or_default().status = Some(s);
+            later
         });
         self.on_info_saved(ctx, p, r);
     }

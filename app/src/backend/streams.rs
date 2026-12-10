@@ -437,7 +437,12 @@ impl Backend {
     }
 
     /// Saves the title and category on `p`, then reads the stream again.
+    ///
+    /// Kick reads the title back blank while the channel is offline, and may turn a change
+    /// down until it is live. A change Kick turns down while offline is held, not failed:
+    /// the window keeps it and puts it on Kick as the stream goes live.
     pub async fn platform_update(self: Arc<Self>, p: Platform, target: Option<String>, title: Option<String>, category_id: Option<String>) {
+        let mut held = false;
         let r = async {
             if let Some(t) = &title {
                 if t.trim().is_empty() {
@@ -450,7 +455,17 @@ impl Backend {
             let c = self.stream_client(p).await.ok_or_else(|| connect_first(p))?;
             let title = title.as_deref().map(str::trim);
             let r = match c.as_ref() {
-                Client::Kick(k) => k.update_channel(title, category_id.as_deref()).await,
+                Client::Kick(k) => match k.update_channel(title, category_id.as_deref()).await {
+                    Err(e) if offline_refusal(&e) => match k.status().await {
+                        Ok(s) if !s.live => {
+                            log::info!("Kick turned the change down while offline, so it is held for go-live: {e}");
+                            held = true;
+                            return Ok(s);
+                        }
+                        _ => Err(e),
+                    },
+                    r => r,
+                },
                 Client::YouTube(y) => {
                     let target = target.ok_or("Schedule or start a stream on YouTube first, then its title can be changed here.")?;
                     y.update_channel(&target, title, category_id.as_deref()).await
@@ -470,7 +485,17 @@ impl Backend {
             .map_err(|e| platform_err(p, Some(&c), e))
         }
         .await;
-        self.send(Ev::PlatformSaved { platform: p, result: r });
+        self.send(Ev::PlatformSaved { platform: p, result: r, held });
+    }
+}
+
+/// An answer Kick may give a change it will only take while the channel is live: a refusal,
+/// not a lapsed sign-in, a slow-down or a fault on its side.
+fn offline_refusal(e: &Error) -> bool {
+    match e {
+        Error::Unauthorized { status, .. } => *status == 403,
+        Error::Http { status, .. } => (400..500).contains(status) && *status != 429,
+        _ => false,
     }
 }
 
