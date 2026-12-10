@@ -155,14 +155,14 @@ impl Stream {
         }
     }
 
-    /// The tag's square: blue live, red offline, lilac while connecting, sun with a bang
-    /// when Moomu is away.
-    fn square(self, p: &Palette) -> (egui::Color32, w::Mark) {
+    /// The pill's dot: accent live, grey offline or connecting, red when Moomu is away. The same
+    /// colours as Moomu Chat's tabs.
+    fn dot(self, p: &Palette) -> egui::Color32 {
         match self {
-            Self::Disconnected => (p.red, w::Mark::Bang(p.onred)),
-            Self::Connecting | Self::Reconnecting => (p.grey.bright, w::Mark::Dot(p.grey.deep)),
-            Self::Live => (p.accent.bright, w::Mark::Dot(p.accent.deep)),
-            Self::Offline => (p.red, w::Mark::Dot(p.onred)),
+            Self::Disconnected => p.danger,
+            Self::Connecting | Self::Reconnecting => p.grey.text,
+            Self::Live => p.accent.text,
+            Self::Offline => p.edge,
         }
     }
 }
@@ -1221,13 +1221,12 @@ impl App {
         let p = *pal();
         let painter = ui.painter().clone();
         let gear = Rect::from_min_size(pos2(row.right() - 8.0 - 44.0, row.top()), vec2(44.0, 44.0));
-        let top = row.center().y - 12.0;
         let (others, _, others_start) = self.others_live();
         let mut state = Stream::of(self.moomu_lost, &self.viewers);
         if others && !self.moomu_lost {
             state = Stream::Live;
         }
-        // Uptime, right before the gear. The tag's room is worked out against the widest
+        // Uptime, right before the gear. The pill's room is worked out against the widest
         // timer, so a stream that runs past nine hours never squeezes the name. Live on more
         // than one platform, it counts from the earliest start.
         let twitch_live = self.viewers.live && self.viewers.failed.is_none();
@@ -1245,40 +1244,25 @@ impl App {
         let timer = mo(14.0, 500);
         let uw = w::tabular_width(&painter, &up_text, &timer);
         let reserved = w::tabular_width(&painter, "00:00:00", &timer).max(uw);
-        let right = gear.left() - 4.0;
-        w::tabular(
-            &painter,
-            right - uw,
-            top,
-            24.0,
-            &up_text,
-            timer,
-            if live { p.ink } else { p.muted },
-        );
+        let cy = row.center().y;
+        let right = gear.left() - 8.0;
+        w::tabular(&painter, right - uw, cy - 10.0, 20.0, &up_text, timer, if live { p.ink } else { p.muted });
         let label = painter.layout_no_wrap("Uptime".into(), tx(13.0, 400), p.muted);
         let label_w = label.size().x;
-        painter.galley(
-            pos2(
-                right - uw - 8.0 - label_w,
-                top + (24.0 - label.size().y) / 2.0,
-            ),
-            label,
-            p.muted,
-        );
+        w::galley_in(&painter, right - uw - 8.0 - label_w, cy - 10.0, 20.0, label);
         if live {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(
                     1000 - (chrono::Utc::now().timestamp_subsec_millis() as u64).min(999),
                 ));
         }
-        // The tag: its square says where the stream stands, its label names the channel.
+        // The channel pill, 16 in like the logo above it: its dot says where the stream stands.
         let x = row.left() + 16.0;
         let max_w = (right - reserved - 8.0 - label_w - 16.0 - x).max(64.0);
         let name = self.channel_name();
-        let (sq, mark) = state.square(&p);
-        let tw = w::tag(&painter, x, top, sq, mark, &name, hd(14.0, 400), max_w);
+        let tw = w::channel_pill(&painter, x, cy, state.dot(&p), &name, max_w);
         ui.interact(
-            Rect::from_min_size(pos2(x, top), vec2(tw, 24.0)),
+            Rect::from_min_size(pos2(x, cy - 16.0), vec2(tw, 32.0)),
             Id::unique("channel-tag"),
             egui::Sense::hover(),
         )

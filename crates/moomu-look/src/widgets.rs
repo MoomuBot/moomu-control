@@ -728,63 +728,18 @@ pub fn field(
 
 // ---------- Tags ----------
 
-/// What sits in a tag's square.
-#[derive(Clone, Copy)]
-pub enum Mark {
-    /// An 8px dot.
-    Dot(Color32),
-    /// "!" in mono, for a warning.
-    Bang(Color32),
-}
-
-/// A tag: a 24px square (fill `sq`, with a dot or "!") joined to a label on bar. Returns the
-/// width. `top` is its top edge.
-#[allow(clippy::too_many_arguments)]
-pub fn tag(
-    painter: &egui::Painter,
-    x: f32,
-    top: f32,
-    sq: Color32,
-    mark: Mark,
-    label: &str,
-    font: FontId,
-    max_w: f32,
-) -> f32 {
+/// The channel pill at the top left of both apps: 32 tall, bar-hover filled, 4 rounded, 12 in
+/// from each side, an 8 point dot that says where the stream stands, 8, then the name in medium
+/// 14. Moomu Chat's open tab is the same pill. Returns its width.
+pub fn channel_pill(painter: &egui::Painter, x: f32, cy: f32, dot: Color32, name: &str, max_w: f32) -> f32 {
     let p = *pal();
-    let s = Rect::from_min_size(pos2(x, top), vec2(24.0, 24.0));
-    painter.rect_filled(
-        s,
-        CornerRadius {
-            nw: 4,
-            sw: 4,
-            ne: 0,
-            se: 0,
-        },
-        sq,
-    );
-    match mark {
-        Mark::Dot(c) => {
-            painter.circle_filled(s.center(), 4.0, c);
-        }
-        Mark::Bang(c) => {
-            painter.text(s.center(), Align2::CENTER_CENTER, "!", mo(13.0, 500), c);
-        }
-    }
-    let g = line(painter, label, font, p.ink, (max_w - 24.0 - 16.0).max(8.0));
-    let lw = g.size().x + 16.0;
-    let lr = Rect::from_min_size(pos2(s.right(), top), vec2(lw, 24.0));
-    painter.rect_filled(
-        lr,
-        CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: 4,
-            se: 4,
-        },
-        p.bar,
-    );
-    galley_in(painter, lr.left() + 8.0, top, 24.0, g);
-    24.0 + lw
+    let g = line(painter, name, tx(14.0, 500), p.ink, (max_w - 12.0 - 8.0 - 8.0 - 12.0).max(8.0));
+    let w = 12.0 + 8.0 + 8.0 + g.size().x + 12.0;
+    let r = Rect::from_min_size(pos2(x, cy - 16.0), vec2(w, 32.0));
+    painter.rect_filled(r, R_SM, p.barh);
+    painter.circle_filled(pos2(r.left() + 12.0 + 4.0, cy), 4.0, dot);
+    galley_in(painter, r.left() + 12.0 + 8.0 + 8.0, r.top(), 32.0, g);
+    w
 }
 
 /// A 24px square with a dot, alone (now playing).
