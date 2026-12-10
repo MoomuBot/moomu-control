@@ -228,15 +228,60 @@ impl Backend {
     /// Stop using the tokens Moomu lends, and go back to this computer's own sign-ins, if any.
     pub(super) async fn drop_lent_platforms(self: &Arc<Self>) {
         for p in [Platform::Kick, Platform::YouTube] {
-            let lent = self.stream_client(p).await.is_some_and(|c| c.session().is_lent());
-            if !lent {
-                continue;
+            self.drop_lent(p).await;
+        }
+    }
+
+    /// Stop using the token Moomu lends for `p`, going back to this computer's own sign-in, if
+    /// any. Returns whether it was in use.
+    async fn drop_lent(self: &Arc<Self>, p: Platform) -> bool {
+        let lent = self.stream_client(p).await.is_some_and(|c| c.session().is_lent());
+        if !lent {
+            return false;
+        }
+        let own = secrets::load_platform(p)
+            .ok()
+            .flatten()
+            .and_then(|t| self.new_stream_session(p, t).ok());
+        self.set_stream(p, own).await;
+        true
+    }
+
+    /// Moomu says `key` (kick, youtube) was linked or unlinked on moomu.live: Settings, Home and
+    /// Stream info follow at once. A working sign-in of this computer's own stays, and a platform
+    /// signed out here stays signed out.
+    pub(super) async fn platform_changed(self: &Arc<Self>, key: &str, linked: bool) {
+        let p = match key {
+            "kick" => Platform::Kick,
+            "youtube" => Platform::YouTube,
+            _ => return,
+        };
+        if linked {
+            // Signed out here, or a sign-in from Settings is already waiting for this link.
+            if self.unlent(p).load(Ordering::SeqCst) || self.stream_login.lock().await.get(&p).is_some_and(|c| !c.is_cancelled()) {
+                return;
             }
-            let own = secrets::load_platform(p)
-                .ok()
-                .flatten()
-                .and_then(|t| self.new_stream_session(p, t).ok());
-            self.set_stream(p, own).await;
+            let own = self.stream_client(p).await.is_some_and(|c| !c.session().is_lent() && !c.session().is_lost());
+            if let Err(e) = self.lend_platform(p, !own).await {
+                log::info!("Moomu lent no {} token after linking: {e}", p.name());
+            }
+        } else if self.drop_lent(p).await {
+            self.send_auth(None).await;
+            self.platform_status_inner(p).await;
+        }
+    }
+
+    /// After the live feed reconnects: pick up a platform linked meanwhile, and let go of one
+    /// that was unlinked.
+    pub(super) async fn recheck_lent(self: &Arc<Self>) {
+        let Some((moomu, key, _)) = self.moomu_parts().await else { return };
+        for p in [Platform::Kick, Platform::YouTube] {
+            let lent = self.stream_client(p).await.is_some_and(|c| c.session().is_lent());
+            match moomu.lend(&key, p.key(), false).await {
+                Ok(_) if !lent => self.platform_changed(p.key(), true).await,
+                Err(LendError::Needs { .. }) if lent => self.platform_changed(p.key(), false).await,
+                _ => {}
+            }
         }
     }
 
@@ -331,6 +376,7 @@ impl Backend {
                 _ = tokio::time::sleep(LINK_EVERY) => {}
             }
             if tokio::time::Instant::now() > deadline {
+                cancel.cancel();
                 return Err(format!("{name} was not linked in time. Try again when you are ready."));
             }
             match moomu.lend(&key, p.key(), false).await {

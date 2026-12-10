@@ -251,7 +251,8 @@ impl<'a> Key<'a> {
         self.kind = KeyKind::Danger;
         self
     }
-    /// A choice that is picked (a filter, an open pane): a soft grey pill with medium-weight ink.
+    /// An open pane or menu: a soft grey pill with medium-weight ink. A picked choice in a group
+    /// (a filter) uses `toggle`, filled with ink as on moomu.live.
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
         self
@@ -577,16 +578,16 @@ pub fn segmented(
         let hit = Rect::from_center_size(r.center(), vec2(w + 4.0, 44.0));
         let resp = ui.interact(hit, id.with(i), Sense::click());
         let on = i == picked;
+        // The picked choice is filled with ink, as on moomu.live, so it reads at a glance.
         if on {
-            painter.rect_filled(r, R_SM, p.paper);
-            painter.rect_stroke(r, R_SM, Stroke::new(1.0, p.line), StrokeKind::Inside);
+            painter.rect_filled(r, R_SM, if resp.hovered() { p.ink2 } else { p.ink });
         } else if resp.is_pointer_button_down_on() {
             painter.rect_filled(r, R_SM, p.barp);
         } else if resp.hovered() {
             painter.rect_filled(r, R_SM, p.barh);
         }
         let (font, ink) = if on {
-            (tx(14.0, 500), p.ink)
+            (tx(14.0, 500), p.paper)
         } else {
             (tx(14.0, 400), p.ink2)
         };

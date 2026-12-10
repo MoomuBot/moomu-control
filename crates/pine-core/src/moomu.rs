@@ -424,6 +424,8 @@ pub enum LiveEvent {
     Tips(u32),
     /// The song requests, or what Spotify plays, changed.
     Songs(Box<crate::sr::SongsView>),
+    /// A platform was linked or unlinked on moomu.live (`kick`, `youtube`).
+    Platforms { platform: String, linked: bool },
 }
 
 /// Live activity until `cancel` fires. Reconnects on its own and asks for
@@ -529,6 +531,11 @@ async fn session(
                         if let Ok(v) = serde_json::from_value(frame) {
                             let _ = tx.send(LiveEvent::Songs(Box::new(v))).await;
                         }
+                    }
+                    Some("platforms") => {
+                        let platform = frame.get("platform").and_then(Value::as_str).unwrap_or_default().to_string();
+                        let linked = frame.get("linked").and_then(Value::as_bool).unwrap_or(false);
+                        let _ = tx.send(LiveEvent::Platforms { platform, linked }).await;
                     }
                     Some("event") => {
                         if let Some(seq) = frame.get("seq").and_then(Value::as_u64) {
