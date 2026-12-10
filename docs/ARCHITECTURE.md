@@ -8,7 +8,7 @@ Moomu Control used to be called Sylva Control, before that Sylva Desktop, Cortex
 name on purpose: the `pine-core` crate, the `pine` Cargo package and the `pine.exe` it builds
 (older copies update themselves with `cargo build -p pine`), the app identifier
 `app.pine.desktop` (it is also the credential store service name and the app data folder, so
-saved sign-ins keep working; Moomu Chat also reads the Twitch Client ID from it), the
+saved sign-ins keep working), the
 credential names (`sylva-token` for the Moomu sign-in), and the server's own wire names (its
 events from itself say `"platform": "sylva"`, and the API is still served from
 `sylva-edge.haruxe.workers.dev`). The installed program is "Moomu Control" from 0.16.0. Each
@@ -112,9 +112,9 @@ screenshots; `=open` also opens the bell.
   approval page opens with the code filled in. The API token is stored in the OS credential
   store and sent as `Authorization: Bearer`. A 401 means the streamer removed Moomu Control, so it
   asks to sign in again. A StreamElements token saved by older versions is deleted on start.
-* **Twitch:** device code flow with a Public client, so no client secret ships in the app.
-  The user registers a free app at dev.twitch.tv and pastes its Client ID once (or it can be
-  baked in at build time with `CORTEX_TWITCH_CLIENT_ID`). `TwitchClient` in pine-core holds the
+* **Twitch:** the token Moomu lends (`GET /v1/channels/{key}/platforms/twitch/token`), or the
+  device code flow with Moomu's own Public client (`TWITCH_CLIENT_ID` in `backend.rs`), so no
+  client secret ships in the app. Sign-ins made earlier with another client keep renewing with it. `TwitchClient` in pine-core holds the
   one sign-in and its health (`Health::Ok`, `MissingScopes` or `Lost`); the window reads only that.
   * The token is checked with `/oauth2/validate` at start, then hourly or five minutes before it
     expires, which refreshes it early, learns which permissions Twitch granted and follows a
@@ -132,8 +132,6 @@ screenshots; `=open` also opens the bell.
   * A refresh token for a Public client lasts 30 days and is replaced at every refresh, so a
     copy that runs at least once a month stays signed in. It ends when the streamer removes the
     app under Twitch's Connections or changes their password.
-  * A Client ID whose type is Confidential cannot refresh without a secret. When Twitch says
-    so, Settings asks for a new, Public Client ID instead of reconnecting with the same one.
   * Sign-in events (refreshes, refusals with Twitch's reason) go to `moomu-control.log` in the
     app's settings folder. Tokens are never logged.
   * A 401 for a missing permission ("Missing scope") does not refresh. That feature turns off and
@@ -141,16 +139,17 @@ screenshots; `=open` also opens the bell.
   * When Twitch refuses the refresh token (the app was removed under Twitch's Connections, the
     password changed, or the sign-in expired), the sign-in is lost: Moomu Control stops calling
     Twitch, pauses stream info, ad breaks and follower and subscriber totals, keeps viewers from
-    the public feed, and the same note offers **Reconnect Twitch** with the Client ID filled in.
+    the public feed, and the same note offers **Reconnect Twitch**.
 
-* **Kick and YouTube:** OAuth 2.1 in the browser with PKCE (S256) and a loopback redirect:
-  Kick's fixed `http://localhost:51735/callback`, YouTube's `http://127.0.0.1:{any port}/callback`
-  for a Google Desktop app client. Both need the app's client secret to swap the code, so the
-  ID and secret are pasted in Settings or built in with `MOOMU_KICK_CLIENT_ID`,
-  `MOOMU_KICK_CLIENT_SECRET`, `MOOMU_YOUTUBE_CLIENT_ID` and `MOOMU_YOUTUBE_CLIENT_SECRET`.
-  The tokens, with the ID and secret they came from, are saved in the credential store as
-  `kick-tokens` and `youtube-tokens`, refreshed on a 401 or before they run out, and a refused
-  refresh marks the sign-in lost: a note offers **Reconnect** and that platform stops being read.
+* **Kick and YouTube:** Moomu keeps the link and lends the token
+  (`GET /v1/channels/{key}/platforms/{kick|youtube}/token`, `fresh=1` to renew). When the
+  platform is not linked, Moomu answers 409 with its Platforms page
+  (`/app/platforms?connect=kick|youtube`); Settings opens it and asks again every 4 seconds for
+  10 minutes. Kick title edits need `channel:write`: the lend lists `scopes`, and **Allow title
+  edits** opens `/app/platforms?connect=kick-edits` and waits for that scope the same way.
+  Sign-ins this computer made itself in older versions stay in the credential store as
+  `kick-tokens` and `youtube-tokens` and keep working until the platform ends them; signing in
+  through Moomu removes them.
   Kick is read every 30 seconds and YouTube every 60 (its reads come from a daily quota), twice
   as long while the window is minimized. TikTok has no public LIVE API, so it has no sign-in.
 

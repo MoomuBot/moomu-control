@@ -1,54 +1,26 @@
 //! Kick and YouTube: their sign-ins, where each stream stands, and the title and category.
-//! Twitch keeps its own path in `backend.rs`, unchanged; this module only adds platforms.
+//! Moomu keeps the Kick and YouTube sign-ins and lends their tokens; sign-ins this computer
+//! made itself before keep working until the platform ends them. Twitch is in `backend.rs`.
 
 use super::{Backend, Ev};
-use pine_core::moomu::{LendError, Lent};
+use pine_core::moomu::{self, LendError, Lent, MoomuClient};
 use std::sync::atomic::Ordering;
 use crate::secrets;
-use pine_core::oauth::{self, AppCreds, Loopback, OAuthTokens, Pkce, SaveHook};
+use pine_core::oauth::{self, AppCreds, OAuthTokens, SaveHook};
 use pine_core::twitch::Category;
-use pine_core::youtube::{self, YoutubeClient};
-use pine_core::kick::{self, KickClient};
+use pine_core::youtube::YoutubeClient;
+use pine_core::kick::KickClient;
 use pine_core::{Error, Platform};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-/// App credentials baked in at build time, if any. Empty values count as none.
-const fn non_empty(v: Option<&'static str>) -> Option<&'static str> {
-    match v {
-        Some(s) if !s.is_empty() => Some(s),
-        _ => None,
-    }
-}
-/// The first of two build values that is set. Builds read `MOOMU_*` first and fall back to the
-/// `SYLVA_*` names from before the rename, so a build machine set up then still works.
-const fn either(a: Option<&'static str>, b: Option<&'static str>) -> Option<&'static str> {
-    match non_empty(a) {
-        Some(s) => Some(s),
-        None => non_empty(b),
-    }
-}
-const KICK_ID: Option<&str> = either(option_env!("MOOMU_KICK_CLIENT_ID"), option_env!("SYLVA_KICK_CLIENT_ID"));
-const KICK_SECRET: Option<&str> =
-    either(option_env!("MOOMU_KICK_CLIENT_SECRET"), option_env!("SYLVA_KICK_CLIENT_SECRET"));
-const YOUTUBE_ID: Option<&str> =
-    either(option_env!("MOOMU_YOUTUBE_CLIENT_ID"), option_env!("SYLVA_YOUTUBE_CLIENT_ID"));
-const YOUTUBE_SECRET: Option<&str> =
-    either(option_env!("MOOMU_YOUTUBE_CLIENT_SECRET"), option_env!("SYLVA_YOUTUBE_CLIENT_SECRET"));
+/// How long the streamer has to link the platform on Moomu, and how often to look.
+const LINK_WAIT: Duration = Duration::from_secs(10 * 60);
+const LINK_EVERY: Duration = Duration::from_secs(4);
 
-/// The app Moomu Control was built with for `p`, when both halves were given.
-pub fn built_in_app(p: Platform) -> Option<AppCreds> {
-    let (id, secret) = match p {
-        Platform::Kick => (KICK_ID, KICK_SECRET),
-        Platform::YouTube => (YOUTUBE_ID, YOUTUBE_SECRET),
-        Platform::Twitch => return None,
-    };
-    Some(AppCreds::new(id?, secret?))
-}
-
-/// How long the browser has to come back from Kick or Google.
-const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
+/// What Kick asks for before Moomu may change the stream's title and category.
+pub const KICK_EDIT_SCOPE: &str = "channel:write";
 
 /// A Kick or YouTube sign-in, as Settings shows it.
 #[derive(Clone, PartialEq)]
@@ -58,10 +30,10 @@ pub struct PlatformAuth {
     pub name: String,
     /// The platform ended the sign-in. Connecting again fixes it.
     pub lost: bool,
-    /// The sign-in kept the app's ID and secret, so connecting again needs no typing.
-    pub has_app: bool,
     /// Moomu keeps this sign-in and renews it.
     pub moomu: bool,
+    /// The platform lets Moomu Control change the title and category.
+    pub can_edit: bool,
 }
 
 pub(super) enum Client {
@@ -83,6 +55,8 @@ pub(super) struct StreamSession {
     /// Cancelled when the session is replaced or disconnected, so a late refresh from the old
     /// one never writes its tokens back.
     current: CancellationToken,
+    /// Kick allowed Moomu's lent token to change the title and category.
+    kick_edits: bool,
 }
 
 /// A plain message for a failed Kick or YouTube request.
@@ -111,14 +85,14 @@ fn platform_err(p: Platform, c: Option<&Client>, e: Error) -> String {
 /// Why a sign-in ended, as the bell says it.
 pub fn lost_text_for(a: &PlatformAuth) -> String {
     if a.moomu {
-        format!("{} stopped accepting Moomu's sign-in. Link {} again on moomu.live, under Platforms.", a.platform.name(), a.platform.name())
+        format!("{} stopped accepting Moomu's sign-in. Sign in with {} again in Settings.", a.platform.name(), a.platform.name())
     } else {
         lost_text(a.platform)
     }
 }
 
 pub fn lost_text(p: Platform) -> String {
-    format!("{} ended Moomu Control's sign-in. Reconnect {} in Settings.", p.name(), p.name())
+    format!("{} ended Moomu Control's sign-in. Sign in with {} again in Settings.", p.name(), p.name())
 }
 
 fn connect_first(p: Platform) -> String {
@@ -136,8 +110,8 @@ impl Backend {
                     platform: p,
                     name: t.name,
                     lost: s.client.session().is_lost(),
-                    has_app: t.app.is_complete(),
                     moomu: s.client.session().is_lent(),
+                    can_edit: p != Platform::Kick || !s.client.session().is_lent() || s.kick_edits,
                 });
             }
         }
@@ -172,40 +146,63 @@ impl Backend {
             }
             if let Some(b) = Weak::upgrade(&me) {
                 tokio::spawn(async move {
-                    // Kick ended the app's own sign-in: Moomu's keeps Kick working.
-                    if p == Platform::Kick {
-                        b.lend_kick().await;
-                    }
+                    // The platform ended this computer's own sign-in: Moomu's keeps it working.
+                    let _ = b.lend_platform(p, false).await;
                     b.send_auth(None).await
                 });
             }
         });
-        Ok(StreamSession { client: Arc::new(client), current })
+        Ok(StreamSession { client: Arc::new(client), current, kick_edits: false })
     }
 
-    /// Use the Kick token Moomu lends, unless a working Kick sign-in is already here: the
-    /// app's own sign-in can also change the title, which Moomu's link does not ask Kick for.
-    pub(super) async fn lend_kick(self: &Arc<Self>) {
-        if self.kick_unlent.load(Ordering::SeqCst) {
-            return;
+    fn unlent(&self, p: Platform) -> &std::sync::atomic::AtomicBool {
+        match p {
+            Platform::YouTube => &self.yt_unlent,
+            _ => &self.kick_unlent,
         }
-        if self.stream_client(Platform::Kick).await.is_some_and(|c| !c.session().is_lost()) {
-            return;
+    }
+
+    /// Use the Kick and YouTube tokens Moomu lends, where this computer has no working
+    /// sign-in of its own.
+    pub(super) async fn lend_platforms(self: &Arc<Self>) {
+        for p in [Platform::Kick, Platform::YouTube] {
+            if let Err(e) = self.lend_platform(p, false).await {
+                log::info!("Moomu lent no {} token: {e}", p.name());
+            }
         }
-        let Some((moomu, key, _)) = self.moomu_parts().await else { return };
-        let lent = match moomu.lend(&key, "kick", false).await {
-            Ok(l) => l,
-            Err(e) => return log::info!("Moomu lent no Kick token: {e}"),
-        };
-        let client = match KickClient::new(kick_tokens(lent), None) {
-            Ok(c) => c,
-            Err(e) => return log::warn!("Kick: {e}"),
+    }
+
+    /// Use the token Moomu lends for `p`. Unless `replace`, a working sign-in already here
+    /// stays, and a platform signed out on this computer stays signed out.
+    async fn lend_platform(self: &Arc<Self>, p: Platform, replace: bool) -> Result<String, LendError> {
+        if !replace {
+            if self.unlent(p).load(Ordering::SeqCst) {
+                return Err(LendError::Other("signed out on this computer".into()));
+            }
+            if let Some(c) = self.stream_client(p).await.filter(|c| !c.session().is_lost()) {
+                return Ok(c.session().tokens().await.name);
+            }
+        }
+        let (moomu, key, _) = self.moomu_parts().await.ok_or(LendError::SignedOut)?;
+        let lent = moomu.lend(&key, p.key(), false).await?;
+        self.use_lent(p, moomu, key, lent).await.map_err(LendError::Other)
+    }
+
+    /// Start using `lent` for `p`. Moomu renews it whenever the platform asks.
+    async fn use_lent(self: &Arc<Self>, p: Platform, moomu: MoomuClient, key: String, lent: Lent) -> Result<String, String> {
+        let kick_edits = lent.scopes.iter().any(|s| s == KICK_EDIT_SCOPE);
+        let tokens = lent_tokens(p, lent);
+        let name = tokens.name.clone();
+        let client = match p {
+            Platform::Kick => Client::Kick(KickClient::new(tokens, None).map_err(|e| e.to_string())?),
+            Platform::YouTube => Client::YouTube(YoutubeClient::new(tokens, None).map_err(|e| e.to_string())?),
+            Platform::Twitch => return Err("Twitch has its own sign-in.".into()),
         };
         client.session().lend_with(move || {
             let (moomu, key) = (moomu.clone(), key.clone());
             Box::pin(async move {
-                match moomu.lend(&key, "kick", true).await {
-                    Ok(l) => Ok(kick_tokens(l)),
+                match moomu.lend(&key, p.key(), true).await {
+                    Ok(l) => Ok(lent_tokens(p, l)),
                     Err(LendError::Other(m)) => Err(Error::Other(m)),
                     Err(e) => Err(Error::Unauthorized { status: 409, body: e.to_string() }),
                 }
@@ -222,22 +219,25 @@ impl Backend {
                 tokio::spawn(async move { b.send_auth(None).await });
             }
         });
-        self.set_stream(Platform::Kick, Some(StreamSession { client: Arc::new(Client::Kick(client)), current })).await;
+        self.set_stream(p, Some(StreamSession { client: Arc::new(client), current, kick_edits })).await;
         self.send_auth(None).await;
-        self.platform_status_inner(Platform::Kick).await;
+        self.platform_status_inner(p).await;
+        Ok(name)
     }
 
-    /// Stop using the Kick token Moomu lends, and go back to the app's own Kick sign-in, if any.
-    pub(super) async fn drop_lent_kick(self: &Arc<Self>) {
-        let lent = self.stream_client(Platform::Kick).await.is_some_and(|c| c.session().is_lent());
-        if !lent {
-            return;
+    /// Stop using the tokens Moomu lends, and go back to this computer's own sign-ins, if any.
+    pub(super) async fn drop_lent_platforms(self: &Arc<Self>) {
+        for p in [Platform::Kick, Platform::YouTube] {
+            let lent = self.stream_client(p).await.is_some_and(|c| c.session().is_lent());
+            if !lent {
+                continue;
+            }
+            let own = secrets::load_platform(p)
+                .ok()
+                .flatten()
+                .and_then(|t| self.new_stream_session(p, t).ok());
+            self.set_stream(p, own).await;
         }
-        let own = secrets::load_platform(Platform::Kick)
-            .ok()
-            .flatten()
-            .and_then(|t| self.new_stream_session(Platform::Kick, t).ok());
-        self.set_stream(Platform::Kick, own).await;
     }
 
     async fn set_stream(&self, p: Platform, session: Option<StreamSession>) {
@@ -287,77 +287,72 @@ impl Backend {
         self.send(Ev::PlatformStatus { platform: p, result });
     }
 
-    /// Connects `p`. `app` is what was typed in Settings; when it is empty the built-in app,
-    /// then the app of the last sign-in, is used.
-    pub async fn platform_sign_in(self: Arc<Self>, p: Platform, typed: AppCreds) {
-        let result = self.platform_sign_in_inner(p, typed).await;
-        let ok = result.is_ok();
+    /// Signs in to `p` through Moomu: at once when Moomu already has the platform linked,
+    /// otherwise once the streamer links it on the Moomu page this opens. With `edits`, Kick
+    /// also has to allow changing the title and category.
+    pub async fn platform_sign_in(self: Arc<Self>, p: Platform, edits: bool) {
+        let result = self.platform_sign_in_inner(p, edits).await;
         self.send(Ev::PlatformSignIn { platform: p, result });
-        if ok {
-            self.send_auth(None).await;
-            self.platform_status(p).await;
-        }
     }
 
-    async fn platform_sign_in_inner(self: &Arc<Self>, p: Platform, typed: AppCreds) -> Result<String, String> {
-        if p == Platform::Kick {
-            self.kick_unlent.store(false, Ordering::SeqCst);
-        }
-        let app = if typed.is_complete() {
-            typed
-        } else if let Some(app) = built_in_app(p) {
-            app
-        } else {
-            let saved = match self.stream_client(p).await {
-                Some(c) => Some(c.session().tokens().await.app),
-                None => secrets::load_platform(p).ok().flatten().map(|t| t.app),
-            };
-            saved.filter(AppCreds::is_complete).ok_or_else(|| format!("Enter your {} app's Client ID and Client Secret first.", p.name()))?
+    async fn platform_sign_in_inner(self: &Arc<Self>, p: Platform, edits: bool) -> Result<String, String> {
+        let name = p.name();
+        let edits = edits && p == Platform::Kick;
+        self.unlent(p).store(false, Ordering::SeqCst);
+        let (moomu, key, _) = self.moomu_parts().await.ok_or("Sign in to Moomu first, in Settings under Accounts.")?;
+        let ready = |l: &Lent| !edits || l.scopes.iter().any(|s| s == KICK_EDIT_SCOPE);
+        let edits_page = format!("{}/app/platforms?connect=kick-edits", moomu.base());
+        let url = match moomu.lend(&key, p.key(), false).await {
+            Ok(l) if ready(&l) => return self.use_lent_here(p, moomu, key, l).await,
+            Ok(_) => edits_page,
+            Err(LendError::Needs { url, .. }) if edits => {
+                if url.is_empty() { edits_page } else { url }
+            }
+            Err(LendError::Needs { url, .. }) => url,
+            Err(LendError::SignedOut) => return Err(super::MOOMU_GONE.into()),
+            Err(LendError::Other(m)) => return Err(format!("Could not reach Moomu: {m}")),
         };
+        let ours = [moomu::BASE, moomu::OLD_BASE, moomu.base()].iter().any(|b| url.starts_with(&format!("{b}/")));
+        if !ours {
+            return Err(format!("Moomu could not open {name} just now. Try again in a moment."));
+        }
         let cancel = CancellationToken::new();
         if let Some(old) = self.stream_login.lock().await.insert(p, cancel.clone()) {
             old.cancel();
         }
-        let tokens = match p {
-            Platform::Kick => {
-                let http = kick::http_client().map_err(|e| e.to_string())?;
-                let pkce = Pkce::new().map_err(|e| e.to_string())?;
-                let state = oauth::random_state().map_err(|e| e.to_string())?;
-                let page = Loopback::bind(oauth::LOOPBACK_PORT).await.map_err(|e| platform_err(p, None, e))?;
-                let redirect = oauth::redirect_uri();
-                let url = kick::authorize_url(kick::ID_BASE, &app.client_id, &redirect, &pkce.challenge, &state);
-                if let Err(e) = open::that_detached(&url) {
-                    log::warn!("could not open the browser: {e}");
-                }
-                self.send(Ev::PlatformWaiting { platform: p, url });
-                let code = page.wait(&state, &cancel, SIGN_IN_WAIT).await.map_err(|e| platform_err(p, None, e))?;
-                kick::finish_sign_in(&http, kick::ID_BASE, kick::API_BASE, &app, &code, &pkce.verifier, &redirect)
-                    .await
-                    .map_err(|e| sign_in_err(p, e))?
+        if let Err(e) = open::that_detached(&url) {
+            log::warn!("could not open the browser: {e}");
+        }
+        self.send(Ev::PlatformWaiting { platform: p, url });
+        let deadline = tokio::time::Instant::now() + LINK_WAIT;
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return Err("Stopped.".into()),
+                _ = tokio::time::sleep(LINK_EVERY) => {}
             }
-            Platform::YouTube => {
-                let http = youtube::http_client().map_err(|e| e.to_string())?;
-                let pkce = Pkce::new().map_err(|e| e.to_string())?;
-                let state = oauth::random_state().map_err(|e| e.to_string())?;
-                let page = Loopback::bind_ipv4_any().await.map_err(|e| platform_err(p, None, e))?;
-                let port = page.port().ok_or("Could not open the sign-in page.")?;
-                let redirect = format!("http://127.0.0.1:{port}{}", oauth::LOOPBACK_PATH);
-                let url = youtube::authorize_url(youtube::AUTH_BASE, &app.client_id, &redirect, &pkce.challenge, &state);
-                if let Err(e) = open::that_detached(&url) {
-                    log::warn!("could not open the browser: {e}");
-                }
-                self.send(Ev::PlatformWaiting { platform: p, url });
-                let code = page.wait(&state, &cancel, SIGN_IN_WAIT).await.map_err(|e| platform_err(p, None, e))?;
-                youtube::finish_sign_in(&http, youtube::OAUTH_BASE, youtube::API_BASE, &app, &code, &pkce.verifier, &redirect)
-                    .await
-                    .map_err(|e| sign_in_err(p, e))?
+            if tokio::time::Instant::now() > deadline {
+                return Err(format!("{name} was not linked in time. Try again when you are ready."));
             }
-            Platform::Twitch => return Err("Twitch has its own sign-in.".into()),
-        };
-        let name = tokens.name.clone();
-        secrets::save_platform(p, &tokens)?;
-        let session = self.new_stream_session(p, tokens)?;
-        self.set_stream(p, Some(session)).await;
+            match moomu.lend(&key, p.key(), false).await {
+                Ok(l) if ready(&l) => {
+                    if cancel.is_cancelled() {
+                        return Err("Stopped.".into());
+                    }
+                    self.stream_login.lock().await.remove(&p);
+                    return self.use_lent_here(p, moomu, key, l).await;
+                }
+                Err(LendError::SignedOut) => return Err(super::MOOMU_GONE.into()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Use what Moomu lent from now on, in place of any sign-in this computer made itself.
+    async fn use_lent_here(self: &Arc<Self>, p: Platform, moomu: MoomuClient, key: String, lent: Lent) -> Result<String, String> {
+        let name = self.use_lent(p, moomu, key, lent).await?;
+        if let Err(e) = secrets::clear_platform(p) {
+            log::warn!("{}: {e}", p.name());
+        }
         Ok(name)
     }
 
@@ -374,7 +369,7 @@ impl Backend {
             s.current.cancel();
             if s.client.session().is_lent() {
                 // Moomu's link stays; this computer just stops using it.
-                self.kick_unlent.store(true, Ordering::SeqCst);
+                self.unlent(p).store(true, Ordering::SeqCst);
                 return self.send_auth(None).await;
             }
             match s.client.as_ref() {
@@ -418,7 +413,7 @@ impl Backend {
             r.map_err(|e| match e {
                 // Moomu's Kick link reads the channel but does not change it.
                 Error::Unauthorized { .. } if c.session().is_lent() && !c.session().is_lost() => {
-                    format!("To change the title on {} from here, press Allow edits in Settings under Accounts.", p.name())
+                    format!("To change the title on {} from here, press Allow title edits on the Kick row in Settings under Accounts.", p.name())
                 }
                 e => platform_err(p, Some(&c), e),
             })?;
@@ -433,19 +428,9 @@ impl Backend {
     }
 }
 
-/// A sign-in that failed: a refused app reads better than an HTTP code.
-fn sign_in_err(p: Platform, e: Error) -> String {
-    match &e {
-        Error::Http { status: 400 | 401, .. } | Error::Unauthorized { .. } => {
-            format!("{} did not accept that app. Check its Client ID, Client Secret and redirect address.", p.name())
-        }
-        _ => platform_err(p, None, e),
-    }
-}
-
-/// Kick tokens from what Moomu lent. They carry no app: Moomu renews them.
-fn kick_tokens(l: Lent) -> OAuthTokens {
-    let name = l.name.clone().or(l.login.clone()).unwrap_or_else(|| "Kick".into());
+/// Tokens from what Moomu lent. They carry no app: Moomu renews them.
+fn lent_tokens(p: Platform, l: Lent) -> OAuthTokens {
+    let name = l.name.clone().or(l.login.clone()).unwrap_or_else(|| p.name().into());
     OAuthTokens {
         app: AppCreds::new("", ""),
         access_token: l.access_token,

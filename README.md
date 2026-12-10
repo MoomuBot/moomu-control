@@ -138,52 +138,26 @@ opens (the code is filled in). The token is stored in your system's credential s
 Credential Manager, macOS Keychain, or Secret Service on Linux). You can remove Moomu Control any time
 under Connected apps in Moomu's settings.
 
-**Twitch and Kick through Moomu (from 0.19.0).** Once you're signed in to Moomu, Moomu Control
-uses the Twitch and Kick sign-ins Moomu already keeps for your channel. Moomu renews them on its
-server, so they stay signed in for good and no refresh token is kept on this computer. The first
-time, the bell may ask you to **Allow on Twitch**: Moomu's page opens, Twitch asks once for the
-permissions Moomu Chat and Moomu Control use, and Moomu Control switches over by itself. Kick
-needs to be linked on moomu.live under Platforms. Moomu's Kick link reads your channel; to change
-your Kick title from here, press **Allow edits** on the Kick row once (the steps below). Signing out
-of Moomu goes back to the app's own sign-ins, if it has any.
+**Twitch.** Once you're signed in to Moomu, Moomu Control uses the Twitch sign-in Moomu
+already keeps for your channel. Moomu renews it on its server, so it stays signed in for good and
+no refresh token is kept on this computer. The first time, the bell may ask you to **Allow on
+Twitch**: Moomu's page opens, Twitch asks once for the permissions Moomu Chat and Moomu Control
+use, and Moomu Control switches over by itself. You can also press **Sign in with Twitch** in
+Settings and enter the code it shows on the Twitch page that opens. Without any Twitch sign-in,
+Moomu Control still shows your viewer count from [DecAPI](https://decapi.me), a free public
+service.
 
-**Twitch with your own app (optional).** Without Moomu's sign-in, Moomu Control shows
-your viewer count anyway: it looks up your channel name on [DecAPI](https://decapi.me), a
-free public service. Connect it from the Settings menu or the Stream info section:
-
-1. Go to https://dev.twitch.tv/console/apps and register an application.
-2. Set **Client Type** to **Public**. Any OAuth Redirect URL works, for example `http://localhost`.
-3. Click **Connect Twitch** in the Settings menu, paste the **Client ID** and continue.
-4. Enter the code Moomu Control shows on the Twitch page that opens, and approve.
-
-To skip step 3 for everyone who uses your build, set `CORTEX_TWITCH_CLIENT_ID` when building (the older
-`PINE_TWITCH_CLIENT_ID` still works).
-
-**Kick (optional).** Needs a Kick app:
-
-1. Create one at https://kick.com/settings/developer.
-2. Add the redirect URL `http://localhost:51735/callback` and allow **Read user information**,
-   **Read channel information** and **Update channel information**.
-3. Click **Connect** on the Kick row in Settings, paste the **Client ID** and **Client Secret**
-   and continue. Approve Moomu Control on the Kick page that opens.
-
-**YouTube (optional).** Needs a Google OAuth client:
-
-1. In https://console.cloud.google.com/apis/credentials, turn on **YouTube Data API v3** and
-   create an **OAuth client ID** of type **Desktop app**.
-2. On the OAuth consent screen, add your Google account as a test user (or publish the app).
-3. Click **Connect** on the YouTube row in Settings, paste the **Client ID** and **Client
-   Secret** and continue. Approve Moomu Control on the Google page that opens.
+**Kick and YouTube.** Press **Sign in** on the Kick or YouTube row in Settings. If Moomu already
+has the platform linked, Moomu Control is signed in at once; otherwise Moomu's Platforms page
+opens, you link it there once, and Moomu Control picks it up by itself. Moomu keeps both signed
+in for Moomu Chat and Moomu Control. To change your Kick title and category from here, press
+**Allow title edits** on the Kick row once and approve it on the page that opens.
 
 YouTube's title and category belong to a broadcast, so Stream info edits the live broadcast,
 or the next scheduled one when offline. With neither, there is nothing to edit yet.
 
-To skip pasting for everyone who uses your build, set `MOOMU_KICK_CLIENT_ID`,
-`MOOMU_KICK_CLIENT_SECRET`, `MOOMU_YOUTUBE_CLIENT_ID` and `MOOMU_YOUTUBE_CLIENT_SECRET` when
-building. The release workflow reads them from repository secrets of the same names. A secret
-built in can be read out of the app by anyone who has it; Google treats a Desktop app's secret
-as public, but Kick's lets anyone sign in as your Kick app, so leave Kick's out of the build if
-that matters to you. Sign-ins and pasted secrets are kept in the system's credential store.
+Signing out of Moomu signs Moomu Control out of what Moomu keeps. Sign-ins are kept in the
+system's credential store.
 
 ## Develop
 

@@ -1,13 +1,11 @@
 //! Kick and YouTube in the window: where each stream stands, the strip under the stats that
-//! says it per platform, which platform Stream info edits, and their connect steps in Settings.
+//! says it per platform, which platform Stream info edits, and their sign-in in Settings.
 //!
 //! With only Twitch connected none of this shows, so Twitch reads exactly as before.
 
 use super::*;
-use crate::backend::{built_in_app, lost_text_for, PlatformAuth};
-use eframe::egui::text::LayoutJob;
-use eframe::egui::{Align2, CornerRadius, Sense};
-use pine_core::oauth::{self, AppCreds};
+use crate::backend::{lost_text_for, PlatformAuth};
+use eframe::egui::{CornerRadius, Sense};
 use pine_core::{Platform, PlatformStatus};
 
 /// Kick or YouTube, as the window last heard.
@@ -52,11 +50,6 @@ pub(super) fn mark_square(p: &egui::Painter, icons: &Icons, r: Rect, platform: P
     let h = hue(platform, &pl);
     p.rect_filled(r, R_SM, h.bright);
     icons.paint(p, mark(platform), r.center(), (r.width() * 0.66).round(), h.deep);
-}
-
-/// The redirect address a Kick app needs.
-fn kick_redirect() -> String {
-    oauth::redirect_uri()
 }
 
 impl App {
@@ -272,12 +265,16 @@ impl App {
         }
         match r {
             Ok(name) => {
+                let edits = open && self.plat_edits;
                 if open {
                     self.plat_dialog = None;
-                    self.plat_id.clear();
-                    self.plat_secret.clear();
+                    self.plat_edits = false;
                 }
-                self.note(ctx, format!("{} connected as {name}", p.name()));
+                if edits {
+                    self.note(ctx, format!("Moomu Control can change your {} title now", p.name()));
+                } else {
+                    self.note(ctx, format!("{} connected as {name}", p.name()));
+                }
                 let now = ctx.input(|i| i.time);
                 self.streams.entry(p).or_default().next = now;
             }
@@ -398,9 +395,16 @@ impl App {
 
     /// Opens Settings at Accounts with `p`'s connect steps showing.
     pub(super) fn open_platform_dialog(&mut self, p: Platform) {
-        if self.plat_dialog != Some(p) {
+        self.open_platform_ask(p, false);
+    }
+
+    /// Opens Settings at Accounts with `p`'s sign-in showing, or with `edits`, Kick's step
+    /// that lets Moomu change the title and category.
+    pub(super) fn open_platform_ask(&mut self, p: Platform, edits: bool) {
+        if self.plat_dialog != Some(p) || self.plat_edits != edits {
             self.close_platform_dialog();
         }
+        self.plat_edits = edits;
         self.close_twitch_dialog();
         self.settings_open = true;
         self.pane = Pane::Accounts;
@@ -417,130 +421,44 @@ impl App {
         }
         self.plat_busy = false;
         self.plat_wait = None;
-        self.plat_secret.clear();
     }
 
-    /// The app's ID and secret have to be typed: none was built in and the last sign-in
-    /// left none to reuse.
-    fn platform_needs_app(&self, p: Platform) -> bool {
-        built_in_app(p).is_none() && !self.auth.platform(p).is_some_and(|a| a.has_app)
-    }
-
-    /// The intro and the numbered steps, laid out once for measuring and painting.
-    fn platform_parts(&self, painter: &egui::Painter, p: Platform, w: f32) -> (Arc<egui::Galley>, Vec<Arc<egui::Galley>>) {
-        let pl = *pal();
+    /// The line above the sign-in key: what pressing it does, or what comes first.
+    fn platform_intro(&self, painter: &egui::Painter, p: Platform, w: f32) -> Arc<egui::Galley> {
         let name = p.name();
-        let fields = self.platform_needs_app(p);
-        let intro = if fields {
-            format!("Connect once with your own free {name} app.")
+        let text = if self.auth.moomu.is_none() {
+            format!("Sign in to Moomu above first. Moomu then keeps {name} signed in here.")
+        } else if self.plat_edits {
+            format!("Let Moomu change your {name} title and category. Approve it on the page that opens.")
         } else {
-            format!("Approve Moomu Control on {name} in your browser.")
+            format!("Moomu keeps {name} signed in for Moomu Control and Moomu Chat. Link it once on the page that opens.")
         };
-        let intro = w::para(painter, intro, tx(14.0, 400), pl.ink2, w, 0);
-        let redirect = kick_redirect();
-        let steps: Vec<Vec<(String, bool)>> = match (fields, p) {
-            (false, _) | (true, Platform::Twitch) => Vec::new(),
-            (true, Platform::Kick) => vec![
-                vec![("Create an app at ".into(), false), ("kick.com/settings/developer".into(), true), (".".into(), false)],
-                vec![
-                    ("Set its redirect URL to ".into(), false),
-                    (redirect, true),
-                    (" and allow reading user info, reading channel info and updating channel info.".into(), false),
-                ],
-                vec![("Paste its Client ID and Client Secret below.".into(), false)],
-            ],
-            (true, Platform::YouTube) => vec![
-                vec![
-                    ("In ".into(), false),
-                    ("Google Cloud Console".into(), true),
-                    (", turn on YouTube Data API v3 and make an OAuth client of type ".into(), false),
-                    ("Desktop app".into(), true),
-                    (".".into(), false),
-                ],
-                vec![("Add your Google account as a test user on the OAuth consent screen.".into(), false)],
-                vec![("Paste its Client ID and Client Secret below.".into(), false)],
-            ],
-        };
-        let steps = steps
-            .into_iter()
-            .map(|parts| {
-                let mut job = LayoutJob::default();
-                for (t, strong) in parts {
-                    job.append(&t, 0.0, w::fmt(tx(14.0, if strong { 500 } else { 400 }), if strong { pl.ink } else { pl.ink2 }));
-                }
-                job.wrap.max_width = w - 32.0;
-                painter.layout_job(job)
-            })
-            .collect();
-        (intro, steps)
+        w::para(painter, text, tx(14.0, 400), pal().ink2, w, 0)
     }
 
     pub(super) fn platform_connect_height(&self, ui: &egui::Ui, p: Platform, w: f32) -> f32 {
-        let (intro, steps) = self.platform_parts(ui.painter(), p, w - 32.0);
-        let steps_h: f32 = steps.iter().map(|g| g.size().y.max(20.0) + 8.0).sum();
-        let fields_h = if self.platform_needs_app(p) { 2.0 * (20.0 + 8.0 + 44.0 + 16.0) } else { 0.0 };
+        let intro = self.platform_intro(ui.painter(), p, w - 32.0);
         let wait_h = if self.plat_wait.is_some() { 16.0 + 20.0 + 8.0 + 44.0 } else { 0.0 };
-        intro.size().y + 16.0 + steps_h + fields_h + 44.0 + wait_h + 16.0
+        intro.size().y + 16.0 + 44.0 + wait_h + 16.0
     }
 
     pub(super) fn platform_connect_flow(&mut self, ui: &mut egui::Ui, p: Platform, x: f32, y0: f32, w: f32) {
         let pl = *pal();
         let painter = ui.painter().clone();
         let name = p.name();
-        let (intro, steps) = self.platform_parts(&painter, p, w);
+        let intro = self.platform_intro(&painter, p, w);
         let mut y = y0;
         let ih = intro.size().y;
         painter.galley(pos2(x, y), intro, pl.ink2);
         y += ih + 16.0;
-        for (i, g) in steps.into_iter().enumerate() {
-            let n = Rect::from_min_size(pos2(x, y), vec2(20.0, 20.0));
-            painter.rect_filled(n, R_SM, pl.barh);
-            painter.text(n.center(), Align2::CENTER_CENTER, (i + 1).to_string(), mo(13.0, 500), pl.ink);
-            let gh = g.size().y.max(20.0);
-            let gr = Rect::from_min_size(pos2(x + 32.0, y), g.size());
-            painter.galley(gr.min, g, pl.ink);
-            if i == 0 {
-                let page = match p {
-                    Platform::Kick => "https://kick.com/settings/developer",
-                    _ => "https://console.cloud.google.com/apis/credentials",
-                };
-                let resp = ui
-                    .interact(gr, Id::unique(("plat-console-link", p.key())), Sense::click())
-                    .on_hover_text("Opens in your browser");
-                w::hand(ui, &resp);
-                if resp.clicked() {
-                    let _ = open::that_detached(page);
-                }
-            }
-            y += gh + 8.0;
-        }
-        let fields = self.platform_needs_app(p);
-        if fields {
-            for (label, secret) in [("Client ID", false), ("Client Secret", true)] {
-                w::galley_in(&painter, x, y, 20.0, w::line(&painter, label, tx(13.0, 400), pl.muted, w));
-                y += 20.0 + 8.0;
-                let value = if secret { &mut self.plat_secret } else { &mut self.plat_id };
-                w::field(
-                    ui,
-                    &self.icons,
-                    Rect::from_min_size(pos2(x, y), vec2(w, 44.0)),
-                    Id::unique(("plat-field", p.key(), label)),
-                    value,
-                    w::FieldOpts {
-                        hint: if secret { "Kept in your computer's credential store" } else { "Your app's Client ID" },
-                        mono: true,
-                        secret,
-                        enabled: !self.plat_busy,
-                        ..Default::default()
-                    },
-                );
-                y += 44.0 + 16.0;
-            }
-        }
-        let typed = AppCreds::new(&self.plat_id, &self.plat_secret);
-        let ready = !fields || typed.is_complete();
-        let go_label = if self.plat_busy { format!("Waiting for {name}…") } else { format!("Continue on {name}") };
-        let go = Key::new(&go_label).primary().enabled(!self.plat_busy && ready);
+        let go_label = if self.plat_busy {
+            "Waiting for Moomu…".to_string()
+        } else if self.plat_edits {
+            "Allow title edits".to_string()
+        } else {
+            format!("Sign in with {name}")
+        };
+        let go = Key::new(&go_label).primary().enabled(!self.plat_busy && self.auth.moomu.is_some());
         let gw = go.measure(ui).x;
         if go
             .show_at(ui, &self.icons, Rect::from_min_size(pos2(x, y), vec2(gw, 44.0)), Id::unique(("plat-continue", p.key())))
@@ -548,7 +466,7 @@ impl App {
         {
             self.plat_busy = true;
             let b = self.backend.clone();
-            self.run(b.platform_sign_in(p, typed));
+            self.run(b.platform_sign_in(p, self.plat_edits));
         }
         let cancel = Key::new("Cancel").quiet();
         let cw = cancel.measure(ui).x;
@@ -567,7 +485,7 @@ impl App {
                 x,
                 y,
                 20.0,
-                w::line(&painter, format!("Finish on the {name} page that opened in your browser"), tx(14.0, 400), pl.ink2, w),
+                w::line(&painter, "Finish on the Moomu page that opened in your browser", tx(14.0, 400), pl.ink2, w),
             );
             y += 20.0 + 8.0;
             let again = Key::new("Open the page again").small().quiet();
