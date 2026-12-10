@@ -75,7 +75,7 @@ impl App {
         let stack_w = self.totals(ui, x, y, w);
         let slot_w = (w - stack_w - 16.0).max(80.0);
         if self.moomu_lost {
-            let k = Key::new("Reconnect").primary();
+            let k = Key::new("Sign in again").primary();
             let kw = k.measure(ui).x;
             if k.show_at(
                 ui,
@@ -163,13 +163,13 @@ impl App {
 
     fn ad_state(&self) -> AdBar {
         let Some(t) = &self.auth.twitch else {
-            return AdBar::Idle("Connect Twitch to count down to ad breaks");
+            return AdBar::Idle("Sign in to Moomu to count down to ad breaks");
         };
         if t.health == Health::Lost {
             return AdBar::Idle("Ad breaks come back with Twitch");
         }
         if !t.allows(SCOPE_ADS) {
-            return AdBar::Idle("Reconnect Twitch to count down to ad breaks");
+            return AdBar::Idle("Allow Moomu on Twitch to count down to ad breaks");
         }
         if !self.viewers.live {
             return AdBar::Idle("Ad breaks count down once you're live");
@@ -285,7 +285,7 @@ impl App {
         let now = wall_s();
         let tip = match state {
             AdBar::Running { .. } => "Ads are running now".to_string(),
-            _ if !allowed => "Reconnect Twitch to snooze ads".to_string(),
+            _ if !allowed => "Allow Moomu on Twitch to snooze ads".to_string(),
             _ if left == 0 => match self
                 .ads
                 .as_ref()

@@ -1580,7 +1580,7 @@ impl App {
             let (text, key) = match (q, r) {
                 (Platform::Twitch, Ready::NeedsEdits) => (
                     "Twitch needs your OK to change the title".to_string(),
-                    "Reconnect",
+                    "Allow on Twitch",
                 ),
                 (Platform::Kick, Ready::NeedsEdits) => (
                     "Kick needs your OK to change the title".to_string(),
@@ -1588,11 +1588,11 @@ impl App {
                 ),
                 (q, Ready::NeedsEdits) => (
                     format!("{} needs your OK to change the title", q.name()),
-                    "Reconnect",
+                    "Link again",
                 ),
                 (q, _) => (
-                    format!("{}'s sign-in ended. Reconnect to change it here", q.name()),
-                    "Reconnect",
+                    format!("{}'s sign-in ended. Link it again to change it here", q.name()),
+                    "Link again",
                 ),
             };
             keys.push((key.into(), "fix", true));
