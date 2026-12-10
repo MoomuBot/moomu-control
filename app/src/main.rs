@@ -13,6 +13,7 @@ mod drag;
 mod format;
 mod logfile;
 mod secrets;
+mod update_install;
 mod updater;
 
 /// Whether the system asks for less motion. Windows has a setting for it; elsewhere
