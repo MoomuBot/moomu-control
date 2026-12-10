@@ -4,7 +4,7 @@
 //! With only Twitch connected none of this shows, so Twitch reads exactly as before.
 
 use super::*;
-use crate::backend::{built_in_app, lost_text, PlatformAuth};
+use crate::backend::{built_in_app, lost_text_for, PlatformAuth};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Align2, CornerRadius, Sense};
 use pine_core::oauth::{self, AppCreds};
@@ -169,7 +169,7 @@ impl App {
             }
             if a.lost && !old.is_some_and(|o| o.lost) {
                 let key = format!("lost-{}", a.platform.key());
-                let text = lost_text(a.platform);
+                let text = lost_text_for(&a);
                 self.notices.post(
                     key.clone(),
                     text.clone(),

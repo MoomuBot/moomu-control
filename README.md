@@ -138,8 +138,17 @@ opens (the code is filled in). The token is stored in your system's credential s
 Credential Manager, macOS Keychain, or Secret Service on Linux). You can remove Moomu Control any time
 under Connected apps in Moomu's settings.
 
-**Twitch (optional, needed for title, category, ad breaks and follower totals).** Moomu Control shows
-your viewer count without it: it looks up your channel name on [DecAPI](https://decapi.me), a
+**Twitch and Kick through Moomu (from 0.19.0).** Once you're signed in to Moomu, Moomu Control
+uses the Twitch and Kick sign-ins Moomu already keeps for your channel. Moomu renews them on its
+server, so they stay signed in for good and no refresh token is kept on this computer. The first
+time, the bell may ask you to **Allow on Twitch**: Moomu's page opens, Twitch asks once for the
+permissions Moomu Chat and Moomu Control use, and Moomu Control switches over by itself. Kick
+needs to be linked on moomu.live under Platforms. Moomu's Kick link reads your channel; to change
+your Kick title from here, press **Allow edits** on the Kick row once (the steps below). Signing out
+of Moomu goes back to the app's own sign-ins, if it has any.
+
+**Twitch with your own app (optional).** Without Moomu's sign-in, Moomu Control shows
+your viewer count anyway: it looks up your channel name on [DecAPI](https://decapi.me), a
 free public service. Connect it from the Settings menu or the Stream info section:
 
 1. Go to https://dev.twitch.tv/console/apps and register an application.

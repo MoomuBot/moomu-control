@@ -32,6 +32,9 @@ use std::sync::Arc;
 const MAX_ITEMS: usize = 500;
 /// Test events leave the feed 30 seconds after they came in, as on Moomu.
 const TEST_TTL: f64 = 30.0;
+/// The bell's words while Moomu waits for the streamer's OK on Twitch.
+const ALLOW_TEXT: &str = "Allow once to stay signed in to Twitch";
+
 /// Twitch scopes the window's features need, with how Settings names each one.
 const SCOPE_ADS: &str = "channel:read:ads";
 const SCOPE_EDIT: &str = "channel:manage:broadcast";
@@ -246,6 +249,8 @@ pub struct App {
     plat_busy: bool,
     /// Moomu stopped accepting its sign-in. Twitch's state lives in `auth.twitch`.
     moomu_lost: bool,
+    /// Moomu's page for allowing the apps on Twitch, while Moomu asks for that once.
+    allow_url: Option<String>,
     /// The notice about Twitch permissions was cleared, until the Twitch sign-in changes.
     scope_note_dismissed: bool,
     /// The demo's notices went up (MOOMU_CONTROL_DEMO_NOTICES).
@@ -375,6 +380,7 @@ impl App {
             plat_wait: None,
             plat_busy: false,
             moomu_lost: false,
+            allow_url: None,
             demo_noticed: false,
             scope_note_dismissed: false,
             update: None,
@@ -405,7 +411,8 @@ impl App {
             avatar: None,
         });
         // MOOMU_CONTROL_DEMO_PROBLEM=1 shows an ended Twitch sign-in, =client one ended for
-        // a Client ID that is not Public, =scopes a missing permission, =offline an offline stream.
+        // a Client ID that is not Public, =scopes a missing permission, =offline an offline stream,
+        // =allow a sign-in Moomu keeps that waits for the streamer's OK on Twitch.
         let problem = std::env::var("MOOMU_CONTROL_DEMO_PROBLEM").ok();
         let health = match problem.as_deref() {
             Some("scopes") => {
@@ -420,7 +427,12 @@ impl App {
             client_id: String::new(),
             health,
             needs_public_client: problem.as_deref() == Some("client"),
+            moomu: matches!(problem.as_deref(), None | Some("offline") | Some("allow")),
         });
+        if problem.as_deref() == Some("allow") {
+            self.allow_url = Some(format!("{}/app/reconnect?for=apps", pine_core::moomu::BASE));
+            self.notices.post("allow", ALLOW_TEXT, Weight::NeedsYou, Some(("Allow on Twitch", "allow")));
+        }
         self.restored = true;
         self.feed_loaded = true;
         self.followers = Some(12408);
@@ -530,6 +542,7 @@ impl App {
                     name: name.into(),
                     lost: false,
                     has_app: true,
+                    moomu: p == Platform::Kick,
                 });
                 self.streams.insert(
                     p,
@@ -879,6 +892,20 @@ impl App {
                     }
                 }
                 Ev::Sr(s) => self.sr = s.map(|v| Songs::update(self.sr.as_ref(), v)),
+                Ev::Allow(url) => match url {
+                    Some(u) => {
+                        let new = self.allow_url.is_none();
+                        self.allow_url = Some(u);
+                        self.notices.post("allow", ALLOW_TEXT, Weight::NeedsYou, Some(("Allow on Twitch", "allow")));
+                        if new {
+                            self.notices.say(ctx, ALLOW_TEXT, true);
+                        }
+                    }
+                    None => {
+                        self.allow_url = None;
+                        self.notices.dismiss("allow");
+                    }
+                },
                 Ev::MoomuUnauthorized => {
                     if !self.moomu_lost {
                         self.moomu_lost = true;
@@ -1178,7 +1205,7 @@ impl App {
         self.demo_noticed = true;
         self.notices.post(
             "update",
-            "Moomu Control 0.18.0 is ready",
+            "Moomu Control 0.19.0 is ready",
             Weight::News,
             Some(("Update", "update")),
         );
@@ -1196,6 +1223,7 @@ impl App {
         match id {
             "update" => self.start_update(),
             "reconnect" => self.open_twitch_dialog(),
+            "allow" => self.allow_on_twitch(),
             "lost-kick" => self.open_platform_dialog(Platform::Kick),
             "lost-youtube" => self.open_platform_dialog(Platform::YouTube),
             "moomu" => {
@@ -1204,6 +1232,15 @@ impl App {
                 self.run(b.moomu_sign_out());
             }
             _ => {}
+        }
+    }
+
+    /// Opens Moomu's page for allowing the apps on Twitch. Moomu Control switches to the
+    /// sign-in Moomu keeps as soon as the OK comes through.
+    pub(super) fn allow_on_twitch(&mut self) {
+        if let Some(url) = self.allow_url.clone() {
+            let b = self.backend.clone();
+            self.run(b.allow_on_twitch(url));
         }
     }
 

@@ -6,10 +6,10 @@
 mod streams;
 
 use crate::secrets;
-pub use streams::{built_in_app, lost_text, PlatformAuth};
+pub use streams::{built_in_app, lost_text, lost_text_for, PlatformAuth};
 use pine_core::public::{PublicViewers, SiteViewers};
 use pine_core::sr::{SongSettings, SongsView};
-use pine_core::moomu::{self, AlertState, LiveEvent, LiveStatus, MoomuChannel, MoomuClient};
+use pine_core::moomu::{self, AlertState, LendError, Lent, LiveEvent, LiveStatus, MoomuChannel, MoomuClient};
 use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens};
 use pine_core::{Activity, Error, Platform, PlatformStatus};
 use std::collections::HashMap;
@@ -40,11 +40,16 @@ fn moomu_err(e: Error) -> String {
 const SONGS_REFRESH: Duration = Duration::from_secs(10);
 pub const TWITCH_LOST: &str = "Twitch ended Moomu Control's sign-in. Reconnect Twitch in Settings.";
 const CONNECT_TWITCH: &str = "Connect Twitch first, in Settings under Accounts.";
+/// A sign-in Moomu keeps stopped because Twitch needs the streamer's OK for the apps.
+pub const TWITCH_ALLOW: &str = "Twitch needs your OK once. Open the bell and press Allow on Twitch.";
+/// How long Moomu Control looks for the streamer's OK after opening the page for it.
+const ALLOW_WAIT: Duration = Duration::from_secs(10 * 60);
+const ALLOW_EVERY: Duration = Duration::from_secs(4);
 
 /// A plain message for a failed Twitch request.
 fn twitch_err(c: &TwitchClient, e: Error) -> String {
     if c.is_lost() {
-        return TWITCH_LOST.into();
+        return if c.is_lent() { TWITCH_ALLOW.into() } else { TWITCH_LOST.into() };
     }
     if twitch::is_missing_scope(&e) {
         return "Twitch has not allowed this yet. Reconnect Twitch in Settings to allow it.".into();
@@ -94,6 +99,8 @@ pub struct TwitchAuth {
     /// Twitch ended the sign-in because the Client ID's type is not Public, so reconnecting
     /// needs a new Client ID.
     pub needs_public_client: bool,
+    /// Moomu keeps this sign-in and renews it: nothing to reconnect here.
+    pub moomu: bool,
 }
 
 impl TwitchAuth {
@@ -160,6 +167,9 @@ pub enum Ev {
     /// Song requests: what Spotify plays and the requests waiting. `None` when signed out.
     Sr(Option<SongsView>),
     MoomuUnauthorized,
+    /// Moomu can keep Twitch signed in for good once the streamer allows it, at this page.
+    /// `None` once that is done or no longer asked.
+    Allow(Option<String>),
     /// A button's work finished: its key, and the error if any.
     Done { key: String, result: Result<(), String>, ok_text: Option<String> },
     Update(Result<UpdateInfo, String>, bool),
@@ -199,6 +209,11 @@ pub struct Backend {
     site_viewers: std::sync::OnceLock<SiteViewers>,
     streams: RwLock<HashMap<Platform, streams::StreamSession>>,
     stream_login: Mutex<HashMap<Platform, CancellationToken>>,
+    /// Waiting for the streamer's OK on Twitch, so Moomu can lend the token.
+    allowing: Mutex<Option<CancellationToken>>,
+    /// The streamer disconnected the Kick sign-in Moomu lends, so it is not lent again
+    /// until the app starts again.
+    kick_unlent: AtomicBool,
 }
 
 impl Backend {
@@ -213,6 +228,8 @@ impl Backend {
             site_viewers: std::sync::OnceLock::new(),
             streams: RwLock::new(HashMap::new()),
             stream_login: Mutex::new(HashMap::new()),
+            allowing: Mutex::new(None),
+            kick_unlent: AtomicBool::new(false),
         })
     }
 
@@ -230,6 +247,7 @@ impl Backend {
                     client_id: t.client_id,
                     health: c.health(),
                     needs_public_client: c.needs_public_client(),
+                    moomu: c.is_lent(),
                 })
             }
             None => None,
@@ -286,6 +304,12 @@ impl Backend {
                 }
             }
         });
+        self.tell_changes(&client, &watch);
+        Ok(TwitchSession { client, watch })
+    }
+
+    /// Tell the window when `client`'s health or login changes, while it is current.
+    fn tell_changes(self: &Arc<Self>, client: &TwitchClient, watch: &CancellationToken) {
         let me = Arc::downgrade(self);
         let current = watch.clone();
         client.on_change(move || {
@@ -296,7 +320,105 @@ impl Backend {
                 tokio::spawn(async move { b.send_auth(None).await });
             }
         });
+    }
+
+    /// The Moomu sign-in's client, channel key and Twitch login, when signed in.
+    async fn moomu_parts(&self) -> Option<(MoomuClient, String, String)> {
+        let guard = self.moomu.read().await;
+        let s = guard.as_ref()?;
+        let login = if s.channel.key.starts_with("twitch:") { s.channel.login.clone() } else { None };
+        Some((s.client.clone(), s.channel.key.clone(), login.unwrap_or_default()))
+    }
+
+    /// A Twitch session with the token Moomu lends. Moomu keeps the sign-in and renews it,
+    /// so nothing is saved here and no refresh token ever reaches this computer.
+    async fn lent_twitch_session(
+        self: &Arc<Self>,
+        moomu: MoomuClient,
+        key: String,
+        login: String,
+    ) -> Result<TwitchSession, LendError> {
+        let tokens = lent_tokens(moomu.lend(&key, "twitch", false).await?, &login)?;
+        let client = TwitchClient::new(tokens, None).map_err(|e| LendError::Other(e.to_string()))?;
+        let watch = CancellationToken::new();
+        let me = Arc::downgrade(self);
+        let current = watch.clone();
+        client.lend_with(move || {
+            let (moomu, key, login, me, current) = (moomu.clone(), key.clone(), login.clone(), me.clone(), current.clone());
+            Box::pin(async move {
+                match moomu.lend(&key, "twitch", true).await {
+                    Ok(l) => lent_tokens(l, &login).map_err(|e| Error::Other(e.to_string())),
+                    Err(e) => {
+                        let told = (!current.is_cancelled()).then(|| Weak::upgrade(&me)).flatten();
+                        Err(lend_failed(told.as_deref(), e))
+                    }
+                }
+            })
+        });
+        self.tell_changes(&client, &watch);
         Ok(TwitchSession { client, watch })
+    }
+
+    /// Use the Twitch and Kick tokens Moomu lends, when it does. Called once Moomu is signed in.
+    async fn use_moomu(self: &Arc<Self>) {
+        let Some((moomu, key, login)) = self.moomu_parts().await else { return };
+        match self.lent_twitch_session(moomu, key, login).await {
+            Ok(s) => {
+                self.set_twitch(Some(s)).await;
+                self.send(Ev::Allow(None));
+            }
+            // Keep the app's own sign-in, if any, until the streamer allows it.
+            Err(LendError::Needs { code, url, .. }) if code == "needs_permission" => self.send(Ev::Allow(Some(url))),
+            Err(e) => log::info!("Moomu lent no Twitch token: {e}"),
+        }
+        self.lend_kick().await;
+    }
+
+    /// Opens Moomu's page for allowing the apps on Twitch, then waits for the OK and switches
+    /// to the token Moomu lends. Only pages on Moomu are opened.
+    pub async fn allow_on_twitch(self: Arc<Self>, url: String) {
+        let ours = [moomu::BASE, moomu::OLD_BASE].iter().any(|b| url.starts_with(&format!("{b}/")));
+        if !ours {
+            log::warn!("not opening an allow page that is not on Moomu");
+            return;
+        }
+        if let Err(e) = open::that_detached(&url) {
+            log::warn!("could not open the browser: {e}");
+        }
+        let cancel = CancellationToken::new();
+        if let Some(old) = self.allowing.lock().await.replace(cancel.clone()) {
+            old.cancel();
+        }
+        let deadline = tokio::time::Instant::now() + ALLOW_WAIT;
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(ALLOW_EVERY) => {}
+            }
+            if tokio::time::Instant::now() > deadline {
+                return;
+            }
+            let Some((moomu, key, login)) = self.moomu_parts().await else { return };
+            match self.lent_twitch_session(moomu, key, login).await {
+                Ok(s) => {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    self.set_twitch(Some(s)).await;
+                    self.send(Ev::Allow(None));
+                    self.send_auth(None).await;
+                    self.send(Ev::Done {
+                        key: "allow".into(),
+                        result: Ok(()),
+                        ok_text: Some("Twitch stays signed in through Moomu now".into()),
+                    });
+                    self.lend_kick().await;
+                    return;
+                }
+                Err(LendError::SignedOut) => return,
+                Err(_) => {}
+            }
+        }
     }
 
     /// Use `session` from now on (or none), and keep checking it with Twitch: at once, then
@@ -411,6 +533,7 @@ impl Backend {
             }
         }
         let streams = self.restore_streams().await;
+        self.use_moomu().await;
         self.send_auth(notice.or(streams)).await;
     }
 
@@ -435,7 +558,10 @@ impl Backend {
         let result = match moomu::finish_device_flow(&http, base, &code, &cancel).await {
             Ok(token) => match (secrets::save_moomu(&token), MoomuClient::with_base(token, base)) {
                 (Ok(()), Ok(client)) => match self.open_moomu(client).await {
-                    Ok(()) => Ok(self.moomu.read().await.as_ref().and_then(|s| s.channel.name.clone())),
+                    Ok(()) => {
+                        self.use_moomu().await;
+                        Ok(self.moomu.read().await.as_ref().and_then(|s| s.channel.name.clone()))
+                    }
                     Err(e) => Err(moomu_err(e)),
                 },
                 (Err(e), _) => Err(e),
@@ -454,6 +580,16 @@ impl Backend {
         if let Some(s) = self.moomu.write().await.take() {
             s.live.cancel();
         }
+        if let Some(c) = self.allowing.lock().await.take() {
+            c.cancel();
+        }
+        self.send(Ev::Allow(None));
+        // Without Moomu, go back to the app's own sign-ins, if it has any.
+        if self.twitch_client().await.is_some_and(|c| c.is_lent()) {
+            let own = secrets::load_twitch().ok().flatten().and_then(|t| self.new_twitch_session(t).ok());
+            self.set_twitch(own).await;
+        }
+        self.drop_lent_kick().await;
         self.send(Ev::Sr(None));
         let notice = secrets::clear_moomu().err();
         self.send_auth(notice).await;
@@ -832,5 +968,42 @@ async fn sleep_wall(d: std::time::Duration) {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_secs((left as u64).min(STEP))).await;
+    }
+}
+
+/// Twitch tokens from what Moomu lent. `login` is the channel's, from Moomu; the hourly check
+/// with Twitch corrects it if it changed.
+fn lent_tokens(l: Lent, login: &str) -> Result<TwitchTokens, LendError> {
+    let client_id = l.client_id.filter(|c| !c.is_empty()).ok_or_else(|| LendError::Other("Moomu sent no Client ID".into()))?;
+    Ok(TwitchTokens {
+        client_id,
+        access_token: l.access_token,
+        refresh_token: None,
+        user_id: l.user_id.unwrap_or_default(),
+        login: l.login.unwrap_or_else(|| login.to_string()),
+        expires_at: l.expires_at,
+    })
+}
+
+/// What a failed renewal from Moomu means for a lent sign-in. A step the streamer has to take
+/// or a Moomu sign-out ends the sign-in (and `told`, the current backend, tells the window);
+/// anything else is tried again later.
+fn lend_failed(told: Option<&Backend>, e: LendError) -> Error {
+    match e {
+        LendError::Needs { url, message, .. } => {
+            if let Some(b) = told {
+                if !url.is_empty() {
+                    b.send(Ev::Allow(Some(url)));
+                }
+            }
+            Error::Unauthorized { status: 409, body: message }
+        }
+        LendError::SignedOut => {
+            if let Some(b) = told {
+                b.send(Ev::MoomuUnauthorized);
+            }
+            Error::Unauthorized { status: 401, body: "Moomu signed this app out".into() }
+        }
+        LendError::Other(m) => Error::Other(m),
     }
 }
