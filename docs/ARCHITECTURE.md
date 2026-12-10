@@ -82,9 +82,24 @@ There are no toasts. Moomu Control and Moomu Chat tell you things the same way, 
   ("Title and category saved"). Errors show there in red, a little longer.
 - **The bell**, left of the window keys, keeps what needs you or waits for you: errors, a lost
   Moomu, Kick or YouTube sign-in, Twitch permissions to reconnect, an update. A red dot means
-  something needs you, a green one means news (an update). Each notice has its one action
-  (Reconnect, Sign in, Update) and an x. Notices about a state (signed out, update ready) leave
-  on their own once it is fixed.
+  something needs you, a green one means news (an update). The bell opens the Notifications
+  panel: a 48 header with the count and Clear all, then one row per notice with a 32 tile, the
+  text, a "Needs you · time" line, its one action as a small key (Link again, Sign in again,
+  Allow on Twitch, Update) and an x. Notices about a state (signed out, update ready) leave on
+  their own once it is fixed. Moomu Chat's panel is drawn the same way.
+
+## Shared look with Moomu Chat
+
+Both apps use the same measures, so a key, a pill or a menu looks the same in either:
+
+- Corners: 4 on everything you press (keys, pills, rows, fields, segments), 8 only on floating
+  panels (menus, the Notifications panel, pickers) and Settings cards.
+- Keys: 44 tall with 16 each side and 15 type (Stack Sans Text 500); small keys 32 tall with 12 each side, 14 type and
+  a 16 icon 8 from the label. Primary keys are royal blue with white text, as on moomu.live.
+- Top bar: the product name sits on the logo's baseline; the channel pill is 32 tall.
+- Settings: a 224 sidebar with search, sections 36 tall, the picked one filled; Accounts is one
+  card of 56 rows (tile, name, status, one key).
+- Popups take the mouse wheel while the pointer is over them, so the list behind stays put.
 
 `MOOMU_CONTROL_DEMO_NOTICES=1` (with `MOOMU_CONTROL_DEMO=1`) puts up sample notices for
 screenshots; `=open` also opens the bell.
@@ -115,9 +130,10 @@ screenshots; `=open` also opens the bell.
   approval page opens with the code filled in. The API token is stored in the OS credential
   store and sent as `Authorization: Bearer`. A 401 means the streamer removed Moomu Control, so it
   asks to sign in again. A StreamElements token saved by older versions is deleted on start.
-* **Twitch:** the token Moomu lends (`GET /v1/channels/{key}/platforms/twitch/token`), or the
-  device code flow with Moomu's own Public client (`TWITCH_CLIENT_ID` in `backend.rs`), so no
-  client secret ships in the app. Sign-ins made earlier with another client keep renewing with it. `TwitchClient` in pine-core holds the
+* **Twitch:** the token Moomu lends (`GET /v1/channels/{key}/platforms/twitch/token`). The app
+  has no Twitch sign-in of its own; when Moomu answers `needs_permission`, Settings and the bell
+  show **Allow on Twitch**, which opens Moomu's page. A Twitch sign-in saved by an older version
+  keeps renewing with its own client until it is disconnected. `TwitchClient` in pine-core holds the
   one sign-in and its health (`Health::Ok`, `MissingScopes` or `Lost`); the window reads only that.
   * The token is checked with `/oauth2/validate` at start, then hourly or five minutes before it
     expires, which refreshes it early, learns which permissions Twitch granted and follows a

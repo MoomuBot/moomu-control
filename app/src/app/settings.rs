@@ -47,9 +47,9 @@ impl Row {
     fn words(self) -> &'static str {
         match self {
             Row::Moomu => "Moomu account sign in sign out",
-            Row::Twitch => "Twitch account connect disconnect reconnect client id",
-            Row::Kick => "Kick account connect disconnect reconnect client id secret app",
-            Row::YouTube => "YouTube Google account connect disconnect reconnect client id secret app",
+            Row::Twitch => "Twitch account link connect disconnect reconnect allow",
+            Row::Kick => "Kick account link connect disconnect reconnect",
+            Row::YouTube => "YouTube Google account link connect disconnect reconnect",
             Row::Theme => "Theme appearance look light dark mode system",
             Row::AdBar => "Ad break countdown time left until the next Twitch ad break on Home snooze",
             Row::Actions => "Quick actions mute pause skip alerts run ads dock",
@@ -87,6 +87,18 @@ const PANES: [(Pane, &str, &str, &str); 3] = [
 
 /// The width under which the sections move to a row on top.
 const NARROW: f32 = 640.0;
+/// The sections list: 16 each side and 192 for the search field and the sections.
+const SIDEBAR: f32 = 224.0;
+/// One section in the list.
+const NAV_ROW: f32 = 36.0;
+
+/// How wide a section is when the sections sit in a row on top.
+fn nav_width(ui: &egui::Ui, label: &str) -> f32 {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), tx(14.0, 500), pal().ink);
+    12.0 + 16.0 + 8.0 + g.size().x + 12.0
+}
 
 impl App {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
@@ -111,7 +123,6 @@ impl App {
                 let full = ui.max_rect();
                 if self.settings_ui(ui, full) || close {
                     self.settings_open = false;
-                    self.close_twitch_dialog();
                     self.close_platform_dialog();
                     if self
                         .update_dialog
@@ -138,50 +149,39 @@ impl App {
         let narrow = full.width() < NARROW;
         let content = if narrow {
             // Search and the sections on top, the pane under them.
-            let top =
-                Rect::from_min_size(body.min, vec2(body.width(), 8.0 + 32.0 + 8.0 + 44.0 + 8.0));
             self.search_field(
                 ui,
                 Rect::from_min_size(
-                    pos2(top.left() + 16.0, top.top() + 8.0),
-                    vec2(top.width() - 32.0, 32.0),
+                    pos2(body.left() + 16.0, body.top() + 8.0),
+                    vec2((body.width() - 32.0).min(320.0), 32.0),
                 ),
             );
-            let n = PANES.len() as f32;
-            let pw = ((top.width() - 32.0 - 8.0 * (n - 1.0)) / n).floor();
-            for (i, pane) in PANES.iter().enumerate() {
-                let r = Rect::from_min_size(
-                    pos2(
-                        top.left() + 16.0 + i as f32 * (pw + 8.0),
-                        top.top() + 8.0 + 32.0 + 8.0,
-                    ),
-                    vec2(pw, 44.0),
-                );
-                self.nav_item(ui, r, pane.0, pane.1, pane.2);
+            let mut x = body.left() + 16.0;
+            let y = body.top() + 8.0 + 32.0 + 8.0;
+            for pane in PANES {
+                let tw = nav_width(ui, pane.1);
+                self.nav_item(ui, Rect::from_min_size(pos2(x, y), vec2(tw, NAV_ROW)), pane.0, pane.1, pane.2);
+                x += tw + 4.0;
             }
-            Rect::from_min_max(pos2(body.left(), top.bottom()), body.max)
+            Rect::from_min_max(pos2(body.left(), y + NAV_ROW + 8.0), body.max)
         } else {
-            let side = Rect::from_min_size(body.min, vec2(200.0, body.height()));
+            // 16 each side, lined up with the title bar's logo.
+            let side = Rect::from_min_size(body.min, vec2(SIDEBAR, body.height()));
+            let iw = side.width() - 32.0;
             self.search_field(
                 ui,
-                Rect::from_min_size(
-                    pos2(side.left() + 16.0, side.top() + 8.0),
-                    vec2(side.width() - 32.0, 32.0),
-                ),
+                Rect::from_min_size(pos2(side.left() + 16.0, side.top() + 8.0), vec2(iw, 32.0)),
             );
             let mut y = side.top() + 8.0 + 32.0 + 8.0;
             for pane in PANES {
                 self.nav_item(
                     ui,
-                    Rect::from_min_size(
-                        pos2(side.left() + 8.0, y),
-                        vec2(side.width() - 16.0, 44.0),
-                    ),
+                    Rect::from_min_size(pos2(side.left() + 16.0, y), vec2(iw, NAV_ROW)),
                     pane.0,
                     pane.1,
                     pane.2,
                 );
-                y += 44.0;
+                y += NAV_ROW;
             }
             Rect::from_min_max(pos2(side.right(), body.top()), body.max)
         };
@@ -225,59 +225,47 @@ impl App {
             },
         );
         if before && !self.set_query.is_empty() {
-            self.close_twitch_dialog();
             self.close_platform_dialog();
         }
     }
 
-    /// One section in the list: a 32 tall pill in a 44 row, soft grey with medium ink while open.
-    fn nav_item(&mut self, ui: &mut egui::Ui, row: Rect, pane: Pane, label: &str, icon: &str) {
+    /// One section in the list, 36 tall: 12, its 16 icon, 8, its name, as the search field
+    /// above it and small keys are laid out. Open: a 4 rounded grey with medium ink. Hover: a
+    /// lighter grey, so the open one always reads as picked.
+    fn nav_item(&mut self, ui: &mut egui::Ui, r: Rect, pane: Pane, label: &str, icon: &str) {
         let pl = *pal();
-        let resp = ui.interact(row, Id::unique(("nav", label)), Sense::click());
+        let resp = ui.interact(r, Id::unique(("nav", label)), Sense::click());
         let open = self.set_query.is_empty() && self.pane == pane;
-        let pill = Rect::from_min_size(
-            pos2(row.left(), row.center().y - 16.0),
-            vec2(row.width(), 32.0),
-        );
         let p = ui.painter();
         let (fill, ink) = if open {
             (pl.barh, pl.ink)
         } else if resp.is_pointer_button_down_on() {
             (pl.barp, pl.ink)
         } else if resp.hovered() {
-            (pl.barh, pl.ink)
+            (pl.bar, pl.ink)
         } else {
             (egui::Color32::TRANSPARENT, pl.ink2)
         };
-        p.rect_filled(pill, R_SM, fill);
-        self.icons.paint(
-            p,
-            icon,
-            pos2(pill.left() + 8.0 + 8.0, pill.center().y),
-            16.0,
-            ink,
-        );
+        p.rect_filled(r, R_SM, fill);
+        self.icons
+            .paint(p, icon, pos2(r.left() + 12.0 + 8.0, r.center().y), 16.0, ink);
         w::galley_in(
             p,
-            pill.left() + 8.0 + 16.0 + 8.0,
-            pill.top(),
-            32.0,
+            r.left() + 12.0 + 16.0 + 8.0,
+            r.top(),
+            r.height(),
             w::line(
                 p,
                 label,
                 tx(14.0, if open { 500 } else { 400 }),
                 ink,
-                pill.width() - 48.0,
+                r.width() - 48.0,
             ),
         );
         if pane == Pane::About && self.update.is_some() {
-            p.circle_filled(
-                pos2(pill.right() - 12.0, pill.center().y),
-                4.0,
-                pl.accent.text,
-            );
+            p.circle_filled(pos2(r.right() - 12.0, r.center().y), 4.0, pl.accent.text);
         }
-        w::focus_ring(ui, &resp, pill, R_SM);
+        w::focus_ring(ui, &resp, r, R_SM);
         w::hand(ui, &resp);
         if resp.clicked() {
             self.pane = pane;
@@ -386,42 +374,36 @@ impl App {
                 )
             }
             Row::Twitch => match &self.auth.twitch {
-                None => ("Not connected".into(), Some("Twitch".into()), false),
-                Some(t) if t.moomu && t.health == Health::Lost => (
-                    "Needs your OK on Twitch".into(),
-                    Some("Kept signed in by Moomu".into()),
+                None if self.auth.moomu.is_some() => ("Twitch".into(), Some("Waiting for Moomu".into()), false),
+                None => ("Twitch".into(), Some("Not linked".into()), false),
+                Some(t) if t.moomu && (t.health == Health::Lost || self.allow_url.is_some()) => (
+                    t.login.clone(),
+                    Some("Needs your OK on Twitch".into()),
                     false,
                 ),
-                Some(t) if t.moomu => (
-                    format!("Connected as {}", t.login),
-                    Some("Kept signed in by Moomu".into()),
-                    false,
-                ),
+                Some(t) if t.moomu => (t.login.clone(), Some("Kept signed in by Moomu".into()), false),
                 Some(t) if t.health == Health::Lost => (
-                    format!("Sign-in ended for {}", t.login),
-                    Some("Twitch".into()),
+                    t.login.clone(),
+                    Some("Sign-in ended. Sign in to Moomu to link Twitch again".into()),
                     false,
                 ),
                 Some(t) => {
                     let missing = self.missing_features();
                     let desc = if missing.is_empty() {
-                        "Twitch".to_string()
+                        "Signed in on this computer".to_string()
                     } else {
-                        format!("Reconnect to allow {}", join_and(&missing))
+                        format!("Can't {} until Moomu keeps Twitch", join_and(&missing))
                     };
-                    (format!("Connected as {}", t.login), Some(desc), false)
+                    (t.login.clone(), Some(desc), false)
                 }
             },
             Row::Kick | Row::YouTube => {
                 let p = row.platform().unwrap_or(Platform::Kick);
-                let label = match self.auth.platform(p) {
-                    None => "Not connected".into(),
-                    Some(a) if a.lost => format!("Sign-in ended for {}", a.name),
-                    Some(a) => format!("Connected as {}", a.name),
-                };
-                let desc = match self.auth.platform(p) {
-                    Some(a) if a.moomu => "Kept signed in by Moomu".into(),
-                    _ => p.name().into(),
+                let (label, desc) = match self.auth.platform(p) {
+                    None => (p.name().to_string(), "Not linked".to_string()),
+                    Some(a) if a.lost => (a.name.clone(), "Sign-in ended".into()),
+                    Some(a) if a.moomu => (a.name.clone(), "Kept signed in by Moomu".into()),
+                    Some(a) => (a.name.clone(), "Signed in on this computer".into()),
                 };
                 (label, Some(desc), false)
             }
@@ -469,9 +451,7 @@ impl App {
         } else {
             44.0
         };
-        if row == Row::Twitch && self.twitch_dialog {
-            base + self.connect_height(ui, w)
-        } else if let Some(p) = row.platform().filter(|p| self.plat_dialog == Some(*p)) {
+        if let Some(p) = row.platform().filter(|p| self.plat_dialog == Some(*p)) {
             base + self.platform_connect_height(ui, p, w)
         } else {
             base
@@ -479,31 +459,34 @@ impl App {
     }
 
     /// The key at a row's right end, if it has one.
+    /// Whether an account row's sign-in needs the streamer.
+    fn row_alert(&self, row: Row) -> bool {
+        match row {
+            Row::Twitch => {
+                self.allow_url.is_some()
+                    || self.auth.twitch.as_ref().is_some_and(|t| t.health == Health::Lost)
+            }
+            Row::Kick | Row::YouTube => row
+                .platform()
+                .and_then(|p| self.auth.platform(p))
+                .is_some_and(|a| a.lost),
+            _ => false,
+        }
+    }
+
     fn row_key(&self, row: Row) -> Option<(Key<'static>, &'static str)> {
         match row {
-            Row::Moomu => self
-                .auth
-                .moomu
-                .as_ref()
-                .map(|_| (Key::new("Sign out").small().danger(), "moomu-out")),
-            Row::Twitch => Some(match &self.auth.twitch {
-                None if self.twitch_dialog => return None,
-                None => (Key::new("Connect").small(), "tw-connect"),
-                Some(t) if t.moomu && t.health == Health::Lost && self.allow_url.is_some() => {
-                    (Key::new("Allow on Twitch").small().primary(), "tw-allow")
-                }
-                // Moomu keeps it: signing out of Moomu ends it.
-                Some(t) if t.moomu && t.health != Health::Lost => return None,
-                Some(t)
-                    if t.health == Health::Lost || matches!(t.health, Health::MissingScopes(_)) =>
-                {
-                    if self.twitch_dialog {
-                        return None;
-                    }
-                    (Key::new("Reconnect").small().primary(), "tw-connect")
-                }
-                Some(_) => (Key::new("Disconnect").small().quiet(), "tw-out"),
+            Row::Moomu => Some(match &self.auth.moomu {
+                Some(_) => (Key::new("Sign out").small().danger(), "moomu-out"),
+                None => (Key::new("Sign in").small().primary().enabled(!self.signin_busy), "moomu-in"),
             }),
+            // Moomu keeps Twitch: the only step left to the streamer is Twitch's OK.
+            Row::Twitch => match &self.auth.twitch {
+                _ if self.allow_url.is_some() => Some((Key::new("Allow on Twitch").small().primary(), "tw-allow")),
+                // A sign-in from before Moomu kept them, on this computer alone.
+                Some(t) if !t.moomu => Some((Key::new("Sign out").small().quiet(), "tw-out")),
+                _ => None,
+            },
             Row::Kick | Row::YouTube => {
                 let p = row.platform()?;
                 let open = self.plat_dialog == Some(p);
@@ -513,11 +496,13 @@ impl App {
                 };
                 match self.auth.platform(p) {
                     _ if open => None,
-                    None => Some((Key::new("Sign in").small(), connect)),
-                    Some(a) if a.lost => Some((Key::new("Sign in again").small().primary(), connect)),
+                    None => Some((Key::new("Link").small().enabled(self.auth.moomu.is_some()), connect)),
+                    Some(a) if a.lost => Some((Key::new("Link again").small().primary(), connect)),
                     // Kick asks once before Moomu may change the title and category.
                     Some(a) if !a.can_edit => Some((Key::new("Allow title edits").small(), "kick-edits")),
-                    Some(_) => Some((Key::new("Disconnect").small().quiet(), out)),
+                    // Moomu keeps a linked platform; one signed in here alone can sign out.
+                    Some(a) if !a.moomu => Some((Key::new("Sign out").small().quiet(), out)),
+                    Some(_) => None,
                 }
             }
             Row::Reload => Some((Key::new("Reload").small().icon("layers"), "reload")),
@@ -638,13 +623,9 @@ impl App {
             } else {
                 tx(13.0, 400)
             };
-            w::galley_in(
-                &p,
-                lx,
-                head.top() + 28.0,
-                20.0,
-                w::line(&p, d, font, pl.muted, tw),
-            );
+            // A sign-in that needs the streamer reads in the danger colour.
+            let col = if self.row_alert(row) { pl.danger } else { pl.muted };
+            w::galley_in(&p, lx, head.top() + 28.0, 20.0, w::line(&p, d, font, col, tw));
         } else {
             w::galley_in(
                 &p,
@@ -653,9 +634,6 @@ impl App {
                 44.0,
                 w::line(&p, label, tx(14.0, 500), pl.ink, tw),
             );
-        }
-        if row == Row::Twitch && self.twitch_dialog {
-            self.connect_flow(ui, r.left() + 16.0, head.bottom(), r.width() - 32.0);
         }
         if let Some(plat) = row.platform().filter(|p| self.plat_dialog == Some(*p)) {
             self.platform_connect_flow(ui, plat, r.left() + 16.0, head.bottom(), r.width() - 32.0);
@@ -669,7 +647,11 @@ impl App {
                 self.settings_open = false;
                 self.run(b.moomu_sign_out());
             }
-            "tw-connect" => self.open_twitch_dialog(),
+            "moomu-in" => {
+                self.signin_busy = true;
+                self.signin_error = None;
+                self.run(b.moomu_sign_in());
+            }
             "tw-allow" => self.allow_on_twitch(),
             "tw-out" => self.run(b.twitch_sign_out()),
             "kick-connect" => self.open_platform_dialog(Platform::Kick),
@@ -702,7 +684,7 @@ impl App {
         };
         match self.pane {
             Pane::Accounts => {
-                note(&mut y, "While you are signed in to Moomu, Moomu keeps the Twitch, Kick and YouTube sign-ins and renews them, so they stay signed in here for good.", pl.muted);
+                note(&mut y, "Moomu keeps the Twitch, Kick and YouTube sign-ins and renews them, for Moomu Control and Moomu Chat. Link a platform once and it stays signed in here for good.", pl.muted);
                 note(&mut y, "Twitch lets Moomu Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted);
                 note(&mut y, "Kick and YouTube add their live status, viewers and counts to Home, and Stream info can change their title and category too. TikTok has no public LIVE API yet, so it can't be connected.", pl.muted);
             }
@@ -737,117 +719,5 @@ impl App {
             }
         }
         y - y0
-    }
-
-    // ---------- Connecting Twitch ----------
-
-    /// The line above the sign-in key.
-    fn connect_intro(&self, p: &egui::Painter, w: f32) -> Arc<egui::Galley> {
-        let text = if self.auth.twitch.is_some() {
-            "Approve Moomu Control on Twitch again. It stays signed in after that."
-        } else {
-            "Sign in with Twitch once. Moomu Control stays signed in after that."
-        };
-        w::para(p, text, tx(14.0, 400), pal().ink2, w, 0)
-    }
-
-    fn connect_height(&self, ui: &egui::Ui, w: f32) -> f32 {
-        let intro = self.connect_intro(ui.painter(), w - 32.0);
-        let code_h = if self.tw_code.is_some() {
-            16.0 + 20.0 + 8.0 + 40.0 + 8.0 + 44.0
-        } else {
-            0.0
-        };
-        intro.size().y + 16.0 + 44.0 + code_h + 16.0
-    }
-
-    fn connect_flow(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32) {
-        let pl = *pal();
-        let p = ui.painter().clone();
-        let intro = self.connect_intro(&p, w);
-        let mut y = y0;
-        let ih = intro.size().y;
-        p.galley(pos2(x, y), intro, pl.ink2);
-        y += ih + 16.0;
-        let go = Key::new(if self.tw_busy {
-            "Waiting for Twitch…"
-        } else {
-            "Sign in with Twitch"
-        })
-        .primary()
-        .enabled(!self.tw_busy);
-        let gw = go.measure(ui).x;
-        if go
-            .show_at(
-                ui,
-                &self.icons,
-                Rect::from_min_size(pos2(x, y), vec2(gw, 44.0)),
-                Id::unique("tw-continue"),
-            )
-            .clicked()
-        {
-            self.tw_busy = true;
-            let b = self.backend.clone();
-            self.run(b.twitch_sign_in());
-        }
-        let cancel = Key::new("Cancel").quiet();
-        let cw = cancel.measure(ui).x;
-        if cancel
-            .show_at(
-                ui,
-                &self.icons,
-                Rect::from_min_size(pos2(x + gw + 8.0, y), vec2(cw, 44.0)),
-                Id::unique("tw-cancel"),
-            )
-            .clicked()
-        {
-            self.close_twitch_dialog();
-            return;
-        }
-        y += 44.0;
-        if let Some(code) = self.tw_code.clone() {
-            y += 16.0;
-            w::galley_in(
-                &p,
-                x,
-                y,
-                20.0,
-                w::line(
-                    &p,
-                    "Enter this code on the Twitch page that opened",
-                    tx(14.0, 400),
-                    pl.ink2,
-                    w,
-                ),
-            );
-            y += 20.0 + 8.0;
-            let spaced: String = code
-                .user_code
-                .chars()
-                .map(|c| c.to_string())
-                .collect::<Vec<_>>()
-                .join("\u{2009}");
-            w::galley_in(
-                &p,
-                x,
-                y,
-                40.0,
-                w::line(&p, spaced, mo(28.0, 500), pl.ink, w),
-            );
-            y += 40.0 + 8.0;
-            let again = Key::new("Open the page again").small().quiet();
-            let aw = again.measure(ui).x;
-            if again
-                .show_at(
-                    ui,
-                    &self.icons,
-                    Rect::from_min_size(pos2(x - 8.0, y), vec2(aw, 44.0)),
-                    Id::unique("tw-open-again"),
-                )
-                .clicked()
-            {
-                let _ = open::that_detached(&code.verification_uri);
-            }
-        }
     }
 }

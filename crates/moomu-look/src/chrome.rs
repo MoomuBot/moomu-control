@@ -95,12 +95,39 @@ pub fn titlebar(
     let Some(app) = app else {
         return window_keys(ui, icons, rect, buttons);
     };
-    let lw = icons.lockup(&painter, x, cy, 16.0, p.ink);
-    if !app.is_empty() {
-        let g = painter.layout_no_wrap(app.to_string(), hd(14.0, 400), p.muted);
-        painter.galley(pos2(x + lw + 8.0, cy - g.size().y / 2.0), g, p.muted);
-    }
+    brand(&painter, icons, x, cy, app, p.ink, p.muted);
     window_keys(ui, icons, rect, buttons)
+}
+
+/// The mark's height in a title bar: the same 15.2 as Moomu Chat's 19 point logo, so both apps
+/// read alike side by side.
+pub const BRAND_MARK: f32 = 15.2;
+
+/// The logo, its mark centered on `cy`, then `app` in muted on the logo's baseline (the bottom of
+/// the mark and of "moomu"), 8 after it, as in Moomu Chat. Returns where the name ends.
+pub fn brand(
+    painter: &egui::Painter,
+    icons: &Icons,
+    x: f32,
+    cy: f32,
+    app: &str,
+    ink: Color32,
+    muted: Color32,
+) -> f32 {
+    // Whole pixels for the baseline, so the name never sits half a pixel off the logo.
+    let ppp = painter.ctx().pixels_per_point();
+    let baseline = ((cy + BRAND_MARK / 2.0) * ppp).round() / ppp;
+    let lw = icons.lockup(painter, x, baseline - BRAND_MARK / 2.0, BRAND_MARK, ink);
+    let mut right = x + lw;
+    if !app.is_empty() {
+        let g = painter.layout_no_wrap(app.to_string(), hd(14.0, 400), muted);
+        let first = g.rows.first().map_or(g.size().y * 0.8, |r| {
+            r.pos.y + r.row.glyphs.first().map_or(g.size().y * 0.8, |gl| gl.pos.y)
+        });
+        right += 8.0 + g.size().x;
+        painter.galley(pos2(x + lw + 8.0, baseline - first), g, muted);
+    }
+    right
 }
 
 /// The window keys at the right of the title bar. Returns whether Close was pressed.

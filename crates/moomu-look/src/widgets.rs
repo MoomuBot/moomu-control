@@ -230,8 +230,8 @@ impl<'a> Key<'a> {
             on: false,
             tog: false,
             enabled: true,
-            font: hd(16.0, 400),
-            icon_size: 20.0,
+            font: tx(15.0, 500),
+            icon_size: 16.0,
             pad: 16.0,
             height: 44.0,
             width: None,
@@ -283,12 +283,13 @@ impl<'a> Key<'a> {
         self.pad = p;
         self
     }
-    /// A 32 tall key with a 16 icon and 14 type, as in Settings panels.
+    /// A 32 tall key with a 16 icon, 14 type and 12 each side, as in Settings panels and menus.
+    /// Moomu Chat's small keys and the site's `.btn.sm` keep the same proportions.
     pub fn small(mut self) -> Self {
         self.height = 32.0;
         self.icon_size = 16.0;
-        self.font = tx(14.0, 400);
-        self.pad = 8.0;
+        self.font = tx(14.0, 500);
+        self.pad = 12.0;
         self
     }
     pub fn width(mut self, w: f32) -> Self {
@@ -367,7 +368,7 @@ impl<'a> Key<'a> {
             )
         } else {
             match self.kind {
-                KeyKind::Primary => (if hover || down { p.ink2 } else { p.ink }, p.paper),
+                KeyKind::Primary => (accent_key(down, hover), Color32::WHITE),
                 KeyKind::Bar => (
                     if down {
                         p.barp
@@ -560,14 +561,20 @@ pub fn segmented(
     if options.is_empty() {
         return None;
     }
-    let rect = Rect::from_min_size(rect.min, vec2(rect.width(), 32.0));
+    // A 40 tall grey track with the choices 32 tall inside it, 4 in from its edges, as in
+    // Moomu Chat and on the site.
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 40.0));
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, R_SM, p.bar);
-    let w = rect.width() / options.len() as f32;
+    painter.rect_filled(track, R_SM, p.bar);
+    let inner = track.shrink(4.0);
+    let w = (inner.width() - 4.0 * (options.len() - 1) as f32) / options.len() as f32;
     let mut out = None;
     for (i, label) in options.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, 32.0));
-        let hit = Rect::from_center_size(r.center(), vec2(w, 44.0));
+        let r = Rect::from_min_size(
+            pos2(inner.left() + (w + 4.0) * i as f32, inner.top()),
+            vec2(w, 32.0),
+        );
+        let hit = Rect::from_center_size(r.center(), vec2(w + 4.0, 44.0));
         let resp = ui.interact(hit, id.with(i), Sense::click());
         let on = i == picked;
         if on {
@@ -671,7 +678,8 @@ pub fn field(
         painter.rect_filled(bar, 0.0, p.focusbar);
     }
     let small = rect.height() < 40.0;
-    let pad = if small { 8.0 } else { 16.0 };
+    // Small fields keep small keys' 12 each side.
+    let pad = if small { 12.0 } else { 16.0 };
     let mut lead = pad;
     if let Some(i) = o.icon {
         let s = 16.0;
@@ -727,63 +735,18 @@ pub fn field(
 
 // ---------- Tags ----------
 
-/// What sits in a tag's square.
-#[derive(Clone, Copy)]
-pub enum Mark {
-    /// An 8px dot.
-    Dot(Color32),
-    /// "!" in mono, for a warning.
-    Bang(Color32),
-}
-
-/// A tag: a 24px square (fill `sq`, with a dot or "!") joined to a label on bar. Returns the
-/// width. `top` is its top edge.
-#[allow(clippy::too_many_arguments)]
-pub fn tag(
-    painter: &egui::Painter,
-    x: f32,
-    top: f32,
-    sq: Color32,
-    mark: Mark,
-    label: &str,
-    font: FontId,
-    max_w: f32,
-) -> f32 {
+/// The channel pill at the top left of both apps: 32 tall, bar-hover filled, 4 rounded, 12 in
+/// from each side, an 8 point dot that says where the stream stands, 8, then the name in medium
+/// 14. Moomu Chat's open tab is the same pill. Returns its width.
+pub fn channel_pill(painter: &egui::Painter, x: f32, cy: f32, dot: Color32, name: &str, max_w: f32) -> f32 {
     let p = *pal();
-    let s = Rect::from_min_size(pos2(x, top), vec2(24.0, 24.0));
-    painter.rect_filled(
-        s,
-        CornerRadius {
-            nw: 4,
-            sw: 4,
-            ne: 0,
-            se: 0,
-        },
-        sq,
-    );
-    match mark {
-        Mark::Dot(c) => {
-            painter.circle_filled(s.center(), 4.0, c);
-        }
-        Mark::Bang(c) => {
-            painter.text(s.center(), Align2::CENTER_CENTER, "!", mo(13.0, 500), c);
-        }
-    }
-    let g = line(painter, label, font, p.ink, (max_w - 24.0 - 16.0).max(8.0));
-    let lw = g.size().x + 16.0;
-    let lr = Rect::from_min_size(pos2(s.right(), top), vec2(lw, 24.0));
-    painter.rect_filled(
-        lr,
-        CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: 4,
-            se: 4,
-        },
-        p.bar,
-    );
-    galley_in(painter, lr.left() + 8.0, top, 24.0, g);
-    24.0 + lw
+    let g = line(painter, name, tx(14.0, 500), p.ink, (max_w - 12.0 - 8.0 - 8.0 - 12.0).max(8.0));
+    let w = 12.0 + 8.0 + 8.0 + g.size().x + 12.0;
+    let r = Rect::from_min_size(pos2(x, cy - 16.0), vec2(w, 32.0));
+    painter.rect_filled(r, R_SM, p.barh);
+    painter.circle_filled(pos2(r.left() + 12.0 + 4.0, cy), 4.0, dot);
+    galley_in(painter, r.left() + 12.0 + 8.0 + 8.0, r.top(), 32.0, g);
+    w
 }
 
 /// A 24px square with a dot, alone (now playing).
@@ -1023,9 +986,9 @@ impl Notices {
     /// The bell key, with its dot. `rect` is 44 square.
     pub fn bell(&mut self, ui: &mut egui::Ui, icons: &Icons, rect: Rect) {
         let tip = match self.list.len() {
-            0 => "Notices".to_string(),
-            1 => "1 notice".to_string(),
-            n => format!("{n} notices"),
+            0 => "Notifications".to_string(),
+            1 => "1 notification".to_string(),
+            n => format!("{n} notifications"),
         };
         if Key::new("")
             .quiet()
@@ -1069,127 +1032,201 @@ impl Notices {
         let x = (bell.right() - w).clamp(screen.left() + 8.0, screen.right() - w - 8.0);
         let at = pos2(x, bell.bottom() + 4.0);
         let mut clear_all = false;
+        let max_h = (screen.bottom() - at.y - 8.0).max(160.0);
+        let needs = self
+            .list
+            .iter()
+            .filter(|n| n.weight == Weight::NeedsYou)
+            .count();
         let resp = egui::Area::new(Id::unique("notices-panel"))
             .order(egui::Order::Foreground)
             .fixed_pos(at)
             .show(ctx, |ui| {
-                menu_frame().show(ui, |ui| {
-                    let iw = w - 8.0;
-                    ui.set_width(iw);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    // The header: the title, and Clear all when there is something to clear.
-                    let (head, _) = ui.allocate_exact_size(vec2(iw, 44.0), Sense::hover());
-                    ui.painter().text(
-                        pos2(head.left() + 12.0, head.center().y),
-                        Align2::LEFT_CENTER,
-                        "Notices",
-                        hd(16.0, 500),
+                menu_frame().inner_margin(0).show(ui, |ui| {
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    // The header, 48: the title, how many need you, Clear all at the right.
+                    let (head, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+                    let title =
+                        ui.painter()
+                            .layout_no_wrap("Notifications".into(), hd(15.0, 500), p.ink);
+                    let tw = title.size().x;
+                    ui.painter().galley(
+                        pos2(head.left() + 16.0, head.center().y - title.size().y / 2.0),
+                        title,
                         p.ink,
                     );
+                    if needs > 0 {
+                        let g = ui
+                            .painter()
+                            .layout_no_wrap(needs.to_string(), mo(12.0, 500), p.danger);
+                        let pill = Rect::from_min_size(
+                            pos2(head.left() + 16.0 + tw + 8.0, head.center().y - 10.0),
+                            vec2((g.size().x + 12.0).max(20.0), 20.0),
+                        );
+                        ui.painter()
+                            .rect_filled(pill, R_SM, p.danger.gamma_multiply(0.16));
+                        ui.painter().galley(pill.center() - g.size() / 2.0, g, p.danger);
+                    }
                     if !self.list.is_empty() {
                         let k = Key::new("Clear all").quiet().small();
                         let s = k.measure(ui);
                         let r = Rect::from_min_size(
-                            pos2(head.right() - 4.0 - s.x, head.center().y - s.y / 2.0),
+                            pos2(head.right() - 8.0 - s.x, head.center().y - s.y / 2.0),
                             s,
                         );
                         if k.show_at(ui, icons, r, Id::unique("notices-clear")).clicked() {
                             clear_all = true;
                         }
                     }
+                    ui.painter().hline(
+                        head.x_range(),
+                        head.bottom() - 0.5,
+                        Stroke::new(1.0, p.line),
+                    );
                     if self.list.is_empty() {
-                        let (r, _) = ui.allocate_exact_size(vec2(iw, 56.0), Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(vec2(w, 144.0), Sense::hover());
+                        let well = Rect::from_center_size(
+                            pos2(r.center().x, r.top() + 24.0 + 20.0),
+                            vec2(40.0, 40.0),
+                        );
+                        ui.painter().rect_filled(well, R_MD, p.barh);
+                        icons.paint(ui.painter(), "bell", well.center(), 20.0, p.ink2);
                         ui.painter().text(
-                            pos2(r.left() + 12.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            "Nothing needs you",
-                            tx(14.0, 400),
+                            pos2(r.center().x, well.bottom() + 16.0),
+                            Align2::CENTER_TOP,
+                            "You're all caught up",
+                            tx(14.0, 500),
+                            p.ink,
+                        );
+                        ui.painter().text(
+                            pos2(r.center().x, well.bottom() + 36.0),
+                            Align2::CENTER_TOP,
+                            "Updates and anything that needs you show up here.",
+                            tx(13.0, 400),
                             p.muted,
                         );
                         return;
                     }
-                    for n in self.list.iter().rev() {
-                        let (sep, _) = ui.allocate_exact_size(vec2(iw, 1.0), Sense::hover());
-                        ui.painter().hline(
-                            sep.x_range().shrink(8.0),
-                            sep.center().y,
-                            Stroke::new(1.0, p.line),
-                        );
-                        let act = n.action.as_ref().map(|(label, id)| {
-                            let k = Key::new(label).quiet().small();
-                            (k.measure(ui).x, label.clone(), id.clone())
-                        });
-                        let act_w = act.as_ref().map_or(0.0, |a| a.0 + 4.0);
-                        let text_x = 12.0 + 20.0 + 8.0;
-                        let text_w = iw - text_x - act_w - 32.0 - 8.0;
-                        let g = para(
-                            ui.painter(),
-                            n.text.clone(),
-                            tx(14.0, 400),
-                            p.ink,
-                            text_w,
-                            3,
-                        );
-                        let gh = g.size().y;
-                        let h = (gh + 16.0 + 24.0).max(56.0);
-                        let (row, _) = ui.allocate_exact_size(vec2(iw, h), Sense::hover());
-                        let top = row.top() + 12.0;
-                        let (icon, tint) = match n.weight {
-                            Weight::NeedsYou => ("alert", p.danger),
-                            Weight::News if n.action.is_some() => ("dl", p.accent.text),
-                            Weight::News => ("about", p.ink2),
-                        };
-                        icons.paint(
-                            ui.painter(),
-                            icon,
-                            pos2(row.left() + 12.0 + 10.0, top + 10.0),
-                            20.0,
-                            tint,
-                        );
-                        let tx0 = row.left() + text_x;
-                        ui.painter().galley(pos2(tx0, top), g, p.ink);
-                        ui.painter().text(
-                            pos2(tx0, top + gh + 4.0),
-                            Align2::LEFT_TOP,
-                            &n.at,
-                            tx(12.0, 400),
-                            p.muted,
-                        );
-                        let xr = Rect::from_min_size(
-                            pos2(row.right() - 4.0 - 32.0, row.center().y - 16.0),
-                            vec2(32.0, 32.0),
-                        );
-                        if Key::new("")
-                            .quiet()
-                            .small()
-                            .icon("x")
-                            .width(32.0)
-                            .tip("Clear")
-                            .show_at(ui, icons, xr, Id::unique(("notice-x", &n.key)))
-                            .clicked()
-                        {
-                            cleared.push(n.key.clone());
-                        }
-                        if let Some((kw, label, id)) = act {
-                            let r = Rect::from_min_size(
-                                pos2(xr.left() - 4.0 - kw, xr.top()),
-                                vec2(kw, 32.0),
-                            );
-                            if Key::new(&label)
-                                .quiet()
-                                .small()
-                                .show_at(ui, icons, r, Id::unique(("notice-act", &n.key)))
-                                .clicked()
-                            {
-                                pressed.push(id);
-                                // News is done with once acted on; what needs you stays until
-                                // it is fixed.
-                                if n.weight == Weight::News {
+                    egui::ScrollArea::vertical()
+                        .id_salt("notices-scroll")
+                        .max_height(max_h - 48.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                            for (i, n) in self.list.iter().rev().enumerate() {
+                                // A 32 tile, the words beside it, when, and the one key
+                                // under them.
+                                let text_x = 16.0 + 32.0 + 12.0;
+                                let text_w = w - text_x - 8.0 - 32.0 - 8.0;
+                                let g = para(
+                                    ui.painter(),
+                                    n.text.clone(),
+                                    tx(14.0, 400),
+                                    p.ink,
+                                    text_w,
+                                    3,
+                                );
+                                let gh = g.size().y;
+                                let key_h = if n.action.is_some() { 8.0 + 32.0 } else { 0.0 };
+                                let h = 12.0 + gh + 4.0 + 16.0 + key_h + 12.0;
+                                let (row, _) =
+                                    ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                                if i > 0 {
+                                    ui.painter().hline(
+                                        (row.left() + 16.0)..=(row.right() - 16.0),
+                                        row.top(),
+                                        Stroke::new(1.0, p.line),
+                                    );
+                                }
+                                let (icon, tint, fill) = match n.weight {
+                                    Weight::NeedsYou => {
+                                        ("alert", p.danger, p.danger.gamma_multiply(0.16))
+                                    }
+                                    Weight::News if n.action.is_some() => (
+                                        "dl",
+                                        p.accent.text,
+                                        p.accent.text.gamma_multiply(0.16),
+                                    ),
+                                    Weight::News => ("about", p.ink2, p.barh),
+                                };
+                                let tile = Rect::from_min_size(
+                                    pos2(row.left() + 16.0, row.top() + 12.0),
+                                    vec2(32.0, 32.0),
+                                );
+                                ui.painter().rect_filled(tile, R_SM, fill);
+                                icons.paint(ui.painter(), icon, tile.center(), 16.0, tint);
+                                let tx0 = row.left() + text_x;
+                                let ty = row.top() + 12.0;
+                                ui.painter().galley(pos2(tx0, ty), g, p.ink);
+                                let meta_y = ty + gh + 4.0;
+                                let mut mx = tx0;
+                                if n.weight == Weight::NeedsYou {
+                                    let g = ui.painter().layout_no_wrap(
+                                        "Needs you".into(),
+                                        tx(12.0, 500),
+                                        p.danger,
+                                    );
+                                    let gw = g.size().x;
+                                    ui.painter().galley(pos2(mx, meta_y), g, p.danger);
+                                    mx += gw;
+                                    let dot = ui.painter().layout_no_wrap(
+                                        "  \u{b7}  ".into(),
+                                        tx(12.0, 400),
+                                        p.muted,
+                                    );
+                                    let dw = dot.size().x;
+                                    ui.painter().galley(pos2(mx, meta_y), dot, p.muted);
+                                    mx += dw;
+                                }
+                                ui.painter().text(
+                                    pos2(mx, meta_y),
+                                    Align2::LEFT_TOP,
+                                    &n.at,
+                                    tx(12.0, 400),
+                                    p.muted,
+                                );
+                                let xr = Rect::from_min_size(
+                                    pos2(row.right() - 8.0 - 32.0, row.top() + 8.0),
+                                    vec2(32.0, 32.0),
+                                );
+                                if Key::new("")
+                                    .quiet()
+                                    .small()
+                                    .icon("x")
+                                    .width(32.0)
+                                    .tip("Clear")
+                                    .show_at(ui, icons, xr, Id::unique(("notice-x", &n.key)))
+                                    .clicked()
+                                {
                                     cleared.push(n.key.clone());
                                 }
+                                if let Some((label, id)) = &n.action {
+                                    let k = Key::new(label).small();
+                                    let k = if n.weight == Weight::NeedsYou {
+                                        k.primary()
+                                    } else {
+                                        k
+                                    };
+                                    let s = k.measure(ui);
+                                    let r = Rect::from_min_size(
+                                        pos2(tx0, meta_y + 16.0 + 8.0),
+                                        s,
+                                    );
+                                    if k
+                                        .show_at(ui, icons, r, Id::unique(("notice-act", &n.key)))
+                                        .clicked()
+                                    {
+                                        pressed.push(id.clone());
+                                        // News is done with once acted on; what needs you
+                                        // stays until it is fixed.
+                                        if n.weight == Weight::News {
+                                            cleared.push(n.key.clone());
+                                        }
+                                    }
+                                }
                             }
-                        }
-                    }
+                        });
                 });
             });
         let (esc, away) = ctx.input(|i| {
@@ -1241,6 +1278,18 @@ pub fn cover(painter: &egui::Painter, tex: &egui::TextureHandle, size: egui::Vec
     let mut mesh = egui::Mesh::with_texture(tex.id());
     mesh.add_rect_with_uv(slot, cover_uv(slot, size), Color32::WHITE);
     painter.with_clip_rect(slot).add(mesh);
+}
+
+/// The primary key's fill: Moomu's royal blue, a step darker in light and lighter in dark on
+/// hover, as on moomu.live.
+fn accent_key(down: bool, hover: bool) -> Color32 {
+    let dark = pal().dark;
+    match (dark, down || hover) {
+        (true, false) => Color32::from_rgb(0x3a, 0x5f, 0xd9),
+        (true, true) => Color32::from_rgb(0x4a, 0x6d, 0xe3),
+        (false, false) => Color32::from_rgb(0x2f, 0x56, 0xd6),
+        (false, true) => Color32::from_rgb(0x27, 0x49, 0xbf),
+    }
 }
 
 #[cfg(test)]

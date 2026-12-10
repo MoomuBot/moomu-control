@@ -23,7 +23,7 @@ use moomu_look::theme::{self, *};
 use moomu_look::widgets::{self as w, Key, Notices, Weight};
 use moomu_look::{Icons, Images};
 use pine_core::sr::Songs;
-use pine_core::twitch::{AdSchedule, Category, ChannelInfo, DeviceCode, Health};
+use pine_core::twitch::{AdSchedule, Category, ChannelInfo, Health};
 use pine_core::{Activity, Platform};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -155,14 +155,14 @@ impl Stream {
         }
     }
 
-    /// The tag's square: blue live, red offline, lilac while connecting, sun with a bang
-    /// when Moomu is away.
-    fn square(self, p: &Palette) -> (egui::Color32, w::Mark) {
+    /// The pill's dot: accent live, grey offline or connecting, red when Moomu is away. The same
+    /// colours as Moomu Chat's tabs.
+    fn dot(self, p: &Palette) -> egui::Color32 {
         match self {
-            Self::Disconnected => (p.red, w::Mark::Bang(p.onred)),
-            Self::Connecting | Self::Reconnecting => (p.grey.bright, w::Mark::Dot(p.grey.deep)),
-            Self::Live => (p.accent.bright, w::Mark::Dot(p.accent.deep)),
-            Self::Offline => (p.red, w::Mark::Dot(p.onred)),
+            Self::Disconnected => p.danger,
+            Self::Connecting | Self::Reconnecting => p.grey.text,
+            Self::Live => p.accent.text,
+            Self::Offline => p.edge,
         }
     }
 }
@@ -221,10 +221,6 @@ pub struct App {
     settings_open: bool,
     pane: Pane,
     set_query: String,
-    /// The Twitch connect steps are open in Settings, under Accounts.
-    twitch_dialog: bool,
-    tw_code: Option<DeviceCode>,
-    tw_busy: bool,
     /// Kick and YouTube, as last read.
     streams: HashMap<Platform, platforms::PlatformView>,
     /// Twitch's title and category, as last read.
@@ -351,9 +347,6 @@ impl App {
             settings_open: false,
             pane: Pane::Accounts,
             set_query: String::new(),
-            twitch_dialog: false,
-            tw_code: None,
-            tw_busy: false,
             streams: HashMap::new(),
             twitch_info: None,
             plat_dialog: None,
@@ -803,9 +796,7 @@ impl App {
                     self.paused = s.paused;
                 }
                 Ev::MoomuCode(code) => {
-                    self.signin_code = Some(format!(
-                        "Approve Moomu Control in your browser. Your code is {code}."
-                    ))
+                    self.signin_code = Some(code)
                 }
                 Ev::MoomuSignIn(r) => {
                     self.signin_busy = false;
@@ -819,20 +810,6 @@ impl App {
                             self.note(ctx, t);
                         }
                         Err(e) => self.signin_error = Some(format!("Sign-in failed: {e}")),
-                    }
-                }
-                Ev::TwitchCode(c) => self.tw_code = Some(c),
-                Ev::TwitchSignIn(r) => {
-                    self.tw_code = None;
-                    self.tw_busy = false;
-                    match r {
-                        Ok(login) => {
-                            self.twitch_dialog = false;
-                            self.note(ctx, format!("Twitch connected as {login}"));
-                            self.next_viewers = now;
-                            self.next_stats = now;
-                        }
-                        Err(e) => self.error(ctx, format!("Twitch sign-in failed: {e}")),
                     }
                 }
                 Ev::Sr(s) => self.sr = s.map(|v| Songs::update(self.sr.as_ref(), v)),
@@ -1114,13 +1091,14 @@ impl App {
     /// The notice about Twitch permissions: under the bell while Twitch is missing one a
     /// feature needs, until cleared. Every way to reconnect leads to Settings, under Accounts.
     fn problem_notices(&mut self) {
-        let missing = !self.missing_features().is_empty();
+        // With Moomu's page for allowing Twitch, the "allow" notice says it instead.
+        let missing = !self.missing_features().is_empty() && self.allow_url.is_none();
         if missing && !self.scope_note_dismissed {
             self.notices.post(
                 "scopes",
-                "Twitch needs you to reconnect once",
+                "Twitch is missing a permission Moomu Control uses",
                 Weight::NeedsYou,
-                Some(("Reconnect", "reconnect")),
+                Some(("Open Accounts", "reconnect")),
             );
         } else if self.notices.has("scopes") {
             self.notices.dismiss("scopes");
@@ -1147,7 +1125,7 @@ impl App {
             "lost-kick",
             lost_text(Platform::Kick),
             Weight::NeedsYou,
-            Some(("Reconnect", "lost-kick")),
+            Some(("Link again", "lost-kick")),
         );
         self.note(ctx, "Title and category saved");
         self.notices.open = v == "open";
@@ -1207,22 +1185,17 @@ impl App {
         (now < last + length).then_some((last, length))
     }
 
-    /// Opens Settings at Accounts with the Twitch connect steps showing.
+    /// Where Twitch needs the streamer's OK: Moomu's page for allowing it when Moomu has one,
+    /// otherwise Settings at Accounts. Moomu is the only sign-in Moomu Control asks for.
     fn open_twitch_dialog(&mut self) {
+        if self.allow_url.is_some() {
+            self.allow_on_twitch();
+            return;
+        }
         self.close_platform_dialog();
         self.settings_open = true;
         self.pane = Pane::Accounts;
         self.set_query.clear();
-        self.twitch_dialog = true;
-    }
-
-    fn close_twitch_dialog(&mut self) {
-        self.twitch_dialog = false;
-        if self.tw_code.take().is_some() {
-            let b = self.backend.clone();
-            self.run(b.twitch_cancel());
-        }
-        self.tw_busy = false;
     }
 
     /// The name on the channel tag.
@@ -1246,13 +1219,12 @@ impl App {
         let p = *pal();
         let painter = ui.painter().clone();
         let gear = Rect::from_min_size(pos2(row.right() - 8.0 - 44.0, row.top()), vec2(44.0, 44.0));
-        let top = row.center().y - 12.0;
         let (others, _, others_start) = self.others_live();
         let mut state = Stream::of(self.moomu_lost, &self.viewers);
         if others && !self.moomu_lost {
             state = Stream::Live;
         }
-        // Uptime, right before the gear. The tag's room is worked out against the widest
+        // Uptime, right before the gear. The pill's room is worked out against the widest
         // timer, so a stream that runs past nine hours never squeezes the name. Live on more
         // than one platform, it counts from the earliest start.
         let twitch_live = self.viewers.live && self.viewers.failed.is_none();
@@ -1270,40 +1242,25 @@ impl App {
         let timer = mo(14.0, 500);
         let uw = w::tabular_width(&painter, &up_text, &timer);
         let reserved = w::tabular_width(&painter, "00:00:00", &timer).max(uw);
-        let right = gear.left() - 4.0;
-        w::tabular(
-            &painter,
-            right - uw,
-            top,
-            24.0,
-            &up_text,
-            timer,
-            if live { p.ink } else { p.muted },
-        );
+        let cy = row.center().y;
+        let right = gear.left() - 8.0;
+        w::tabular(&painter, right - uw, cy - 10.0, 20.0, &up_text, timer, if live { p.ink } else { p.muted });
         let label = painter.layout_no_wrap("Uptime".into(), tx(13.0, 400), p.muted);
         let label_w = label.size().x;
-        painter.galley(
-            pos2(
-                right - uw - 8.0 - label_w,
-                top + (24.0 - label.size().y) / 2.0,
-            ),
-            label,
-            p.muted,
-        );
+        w::galley_in(&painter, right - uw - 8.0 - label_w, cy - 10.0, 20.0, label);
         if live {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(
                     1000 - (chrono::Utc::now().timestamp_subsec_millis() as u64).min(999),
                 ));
         }
-        // The tag: its square says where the stream stands, its label names the channel.
+        // The channel pill, 16 in like the logo above it: its dot says where the stream stands.
         let x = row.left() + 16.0;
         let max_w = (right - reserved - 8.0 - label_w - 16.0 - x).max(64.0);
         let name = self.channel_name();
-        let (sq, mark) = state.square(&p);
-        let tw = w::tag(&painter, x, top, sq, mark, &name, hd(14.0, 400), max_w);
+        let tw = w::channel_pill(&painter, x, cy, state.dot(&p), &name, max_w);
         ui.interact(
-            Rect::from_min_size(pos2(x, top), vec2(tw, 24.0)),
+            Rect::from_min_size(pos2(x, cy - 16.0), vec2(tw, 32.0)),
             Id::unique("channel-tag"),
             egui::Sense::hover(),
         )
@@ -1486,10 +1443,21 @@ impl App {
             0,
         );
         let text = w::para(&painter, "Your activity, alerts and stream info in one small window next to OBS. Sign in and approve Moomu Control in the browser that opens.", tx(14.0, 400), p.muted, cw, 0);
-        let code = self
-            .signin_code
-            .as_ref()
-            .map(|c| w::para(&painter, c, tx(14.0, 400), p.ink, cw, 0));
+        // While the browser waits: what to do, then the code, big, as in Moomu Chat.
+        let code = self.signin_code.as_ref().map(|c| {
+            let line = w::para(
+                &painter,
+                "Approve this code on the Moomu page that opened.",
+                tx(14.0, 400),
+                p.ink,
+                cw,
+                0,
+            );
+            let mut f = w::fmt(mo(32.0, 500), p.ink);
+            f.extra_letter_spacing = 1.28;
+            let big = painter.layout_job(egui::text::LayoutJob::single_section(c.clone(), f));
+            (line, big)
+        });
         let err = self
             .signin_error
             .as_ref()
@@ -1505,7 +1473,7 @@ impl App {
         let gap = 16.0;
         let mut h =
             40.0 + 24.0 + title.size().y + 8.0 + text.size().y + 24.0 + 44.0 + gap + foot.size().y;
-        h += code.as_ref().map_or(0.0, |g| g.size().y + gap)
+        h += code.as_ref().map_or(0.0, |(l, _)| l.size().y + gap + 40.0 + gap)
             + err.as_ref().map_or(0.0, |g| g.size().y + gap);
         let x = body.center().x - cw / 2.0;
         let mut y = (body.center().y - h / 2.0).max(body.top() + 16.0);
@@ -1522,8 +1490,11 @@ impl App {
         };
         put(title, &mut y, 8.0);
         put(text, &mut y, 24.0);
-        if let Some(g) = code {
-            put(g, &mut y, gap);
+        if let Some((line, big)) = code {
+            put(line, &mut y, gap);
+            let bh = big.size().y;
+            painter.galley(pos2(x, y + 20.0 - bh / 2.0), big, p.ink);
+            y += 40.0 + gap;
         }
         if let Some(g) = err {
             put(g, &mut y, gap);
