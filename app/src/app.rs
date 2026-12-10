@@ -796,9 +796,7 @@ impl App {
                     self.paused = s.paused;
                 }
                 Ev::MoomuCode(code) => {
-                    self.signin_code = Some(format!(
-                        "Approve Moomu Control in your browser. Your code is {code}."
-                    ))
+                    self.signin_code = Some(code)
                 }
                 Ev::MoomuSignIn(r) => {
                     self.signin_busy = false;
@@ -1445,10 +1443,21 @@ impl App {
             0,
         );
         let text = w::para(&painter, "Your activity, alerts and stream info in one small window next to OBS. Sign in and approve Moomu Control in the browser that opens.", tx(14.0, 400), p.muted, cw, 0);
-        let code = self
-            .signin_code
-            .as_ref()
-            .map(|c| w::para(&painter, c, tx(14.0, 400), p.ink, cw, 0));
+        // While the browser waits: what to do, then the code, big, as in Moomu Chat.
+        let code = self.signin_code.as_ref().map(|c| {
+            let line = w::para(
+                &painter,
+                "Approve this code on the Moomu page that opened.",
+                tx(14.0, 400),
+                p.ink,
+                cw,
+                0,
+            );
+            let mut f = w::fmt(mo(32.0, 500), p.ink);
+            f.extra_letter_spacing = 1.28;
+            let big = painter.layout_job(egui::text::LayoutJob::single_section(c.clone(), f));
+            (line, big)
+        });
         let err = self
             .signin_error
             .as_ref()
@@ -1464,7 +1473,7 @@ impl App {
         let gap = 16.0;
         let mut h =
             40.0 + 24.0 + title.size().y + 8.0 + text.size().y + 24.0 + 44.0 + gap + foot.size().y;
-        h += code.as_ref().map_or(0.0, |g| g.size().y + gap)
+        h += code.as_ref().map_or(0.0, |(l, _)| l.size().y + gap + 40.0 + gap)
             + err.as_ref().map_or(0.0, |g| g.size().y + gap);
         let x = body.center().x - cw / 2.0;
         let mut y = (body.center().y - h / 2.0).max(body.top() + 16.0);
@@ -1481,8 +1490,11 @@ impl App {
         };
         put(title, &mut y, 8.0);
         put(text, &mut y, 24.0);
-        if let Some(g) = code {
-            put(g, &mut y, gap);
+        if let Some((line, big)) = code {
+            put(line, &mut y, gap);
+            let bh = big.size().y;
+            painter.galley(pos2(x, y + 20.0 - bh / 2.0), big, p.ink);
+            y += 40.0 + gap;
         }
         if let Some(g) = err {
             put(g, &mut y, gap);

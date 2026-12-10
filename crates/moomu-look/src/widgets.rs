@@ -561,14 +561,20 @@ pub fn segmented(
     if options.is_empty() {
         return None;
     }
-    let rect = Rect::from_min_size(rect.min, vec2(rect.width(), 32.0));
+    // A 40 tall grey track with the choices 32 tall inside it, 4 in from its edges, as in
+    // Moomu Chat and on the site.
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 40.0));
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, R_SM, p.bar);
-    let w = rect.width() / options.len() as f32;
+    painter.rect_filled(track, R_SM, p.bar);
+    let inner = track.shrink(4.0);
+    let w = (inner.width() - 4.0 * (options.len() - 1) as f32) / options.len() as f32;
     let mut out = None;
     for (i, label) in options.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, 32.0));
-        let hit = Rect::from_center_size(r.center(), vec2(w, 44.0));
+        let r = Rect::from_min_size(
+            pos2(inner.left() + (w + 4.0) * i as f32, inner.top()),
+            vec2(w, 32.0),
+        );
+        let hit = Rect::from_center_size(r.center(), vec2(w + 4.0, 44.0));
         let resp = ui.interact(hit, id.with(i), Sense::click());
         let on = i == picked;
         if on {

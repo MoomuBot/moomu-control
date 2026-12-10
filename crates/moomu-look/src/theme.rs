@@ -248,7 +248,8 @@ pub enum Choice {
 }
 
 impl Choice {
-    pub const ALL: [Choice; 3] = [Choice::System, Choice::Light, Choice::Dark];
+    /// In the order Moomu Chat and the site list them.
+    pub const ALL: [Choice; 3] = [Choice::Dark, Choice::Light, Choice::System];
 
     pub fn label(self) -> &'static str {
         match self {
