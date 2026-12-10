@@ -35,7 +35,9 @@ jobs:
             target: aarch64-apple-darwin
             formats: app,dmg
           - name: macOS (Intel)
-            os: macos-latest
+            # Built on an Intel Mac: GitHub sometimes has too few Apple Silicon machines to start
+            # a second Mac build.
+            os: macos-15-intel
             target: x86_64-apple-darwin
             formats: app,dmg
           - name: Linux
@@ -45,12 +47,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      # Kick's and YouTube's apps, built in so Settings asks for no Client ID. When a secret is
-      # not set, Settings asks for that platform's ID and secret instead.
-      MOOMU_KICK_CLIENT_ID: ${{ secrets.MOOMU_KICK_CLIENT_ID || secrets.SYLVA_KICK_CLIENT_ID }}
-      MOOMU_KICK_CLIENT_SECRET: ${{ secrets.MOOMU_KICK_CLIENT_SECRET || secrets.SYLVA_KICK_CLIENT_SECRET }}
-      MOOMU_YOUTUBE_CLIENT_ID: ${{ secrets.MOOMU_YOUTUBE_CLIENT_ID || secrets.SYLVA_YOUTUBE_CLIENT_ID }}
-      MOOMU_YOUTUBE_CLIENT_SECRET: ${{ secrets.MOOMU_YOUTUBE_CLIENT_SECRET || secrets.SYLVA_YOUTUBE_CLIENT_SECRET }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     steps:
       - uses: actions/checkout@v4
