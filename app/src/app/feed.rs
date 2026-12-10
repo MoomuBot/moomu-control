@@ -336,10 +336,11 @@ impl App {
                 pos2(x + c as f32 * (kw + gap), y + r as f32 * (44.0 + gap)),
                 vec2(kw, 44.0),
             );
+            // The picked filter is filled with ink, like a picked segment and as on moomu.live.
             let mut k = Key::new(label)
-                .on(self.show == *id)
+                .toggle(self.show == *id)
                 .pad(8.0)
-                .font(hd(14.0, 400));
+                .font(tx(14.0, 500));
             if let Some(ic) = icon {
                 k = k.icon(ic);
             }
