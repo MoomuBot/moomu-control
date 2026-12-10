@@ -27,10 +27,14 @@ Cortex and Pine.
   queue, so Moomu skips it when it comes up. Right click the song playing to skip it. Moomu
   Control never plays or controls Spotify itself; Moomu does that, so requests keep working
   with Control closed.
-* **Stream info:** change your Twitch title and category (with category search). The title
-  takes emoji, typed or pasted, and shows them in color. The fields follow what is live on
-  Twitch, refreshed every 30 seconds. Needs Twitch connected once. With Kick or YouTube
-  connected, a switcher picks which platform's title and category you edit.
+* **Stream info:** change your title and category on Twitch, Kick and YouTube at once. Tick
+  the platforms a change goes to (all of them unless you untick one); Save sends it to each.
+  The title box grows with the title, so all of it shows, and takes emoji, typed or pasted.
+  Category search asks every ticked platform and lists each category once, with its cover from
+  each platform side by side. Where a platform lacks the category, Control picks the closest
+  one there (YouTube's kind, such as Gaming, or the series for a sequel) and says so under the
+  field, with **Change** to pick another or keep what it has. The fields follow what is live,
+  refreshed every 30 seconds.
 * **Kick and YouTube:** connect either under Settings, Accounts. Home adds their viewers to the
   big number, adds Kick's subscribers and YouTube's subscribers to the totals, and shows a strip
   with each platform's state (watching, offline, or reconnect). Activity rows from Kick and

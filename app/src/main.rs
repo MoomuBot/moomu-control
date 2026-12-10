@@ -8,6 +8,7 @@
 mod activity;
 mod app;
 mod backend;
+mod catmatch;
 mod drag;
 mod format;
 mod logfile;

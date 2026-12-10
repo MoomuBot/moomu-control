@@ -48,13 +48,16 @@ crates/moomu-look/      Moomu's look for egui: theme, icons, widgets, title bar
 app/                    The desktop app (Cargo package `pine`)
   src/app.rs                The window: state, events, timers, title bar, dock, notices
   src/app/home.rs           Home: live numbers, ad bar, recent activity, song requests,
-                            stream info, held tips
+                            held tips
+  src/app/stream_info.rs    Stream info: one title and category for every ticked platform,
+                            category covers side by side, closest matches where one is missing
   src/app/feed.rs           Activity rows and the Activity page
   src/app/settings.rs       The Settings window (Accounts, Display, About) and search
-  src/app/platforms.rs      Kick and YouTube in the window: the Home strip, the Stream info
-                            switcher, their reads and their connect steps
+  src/app/platforms.rs      Kick and YouTube in the window: the Home strip, their reads and
+                            their connect steps
   src/backend/streams.rs    Kick and YouTube sessions: sign-in, status, edits, sign-out
   src/backend.rs            Signed-in sessions and every network call, answering with events
+  src/catmatch.rs           Matching categories across platforms by name, and the closest one
   src/activity.rs           How each activity reads in the feed, filters and search
   src/updater.rs            Release updates, and git checkout updates
   src/secrets.rs            OS credential store
