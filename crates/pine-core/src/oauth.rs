@@ -283,6 +283,9 @@ impl TokenResponse {
 
 /// Runs whenever tokens change (after a refresh), to save them.
 pub type SaveHook = Box<dyn Fn(&OAuthTokens) + Send + Sync>;
+/// Fetches a fresh token from Moomu, which keeps the sign-in and renews it.
+pub type LendFuture = futures_util::future::BoxFuture<'static, Result<OAuthTokens>>;
+type LendHook = Box<dyn Fn() -> LendFuture + Send + Sync>;
 
 /// Holds a sign-in, sends requests with it and refreshes it when the platform asks.
 pub struct Session {
@@ -293,6 +296,8 @@ pub struct Session {
     tokens: Mutex<OAuthTokens>,
     on_save: Option<SaveHook>,
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Set when Moomu lends the token: renewing asks Moomu instead of the platform.
+    lender: OnceLock<LendHook>,
     lost: AtomicBool,
 }
 
@@ -304,6 +309,7 @@ impl Session {
             tokens: Mutex::new(tokens),
             on_save,
             on_change: OnceLock::new(),
+            lender: OnceLock::new(),
             lost: AtomicBool::new(false),
         }
     }
@@ -319,6 +325,17 @@ impl Session {
     /// The platform ended the sign-in: refreshing failed for good. Connecting again fixes it.
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
+    }
+
+    /// Renew the token by asking `f` (Moomu) instead of the platform. Set once, right after
+    /// [`Self::new`]. An `Unauthorized` answer from `f` ends the sign-in.
+    pub fn lend_with(&self, f: impl Fn() -> LendFuture + Send + Sync + 'static) {
+        let _ = self.lender.set(Box::new(f));
+    }
+
+    /// Moomu lends this sign-in's token.
+    pub fn is_lent(&self) -> bool {
+        self.lender.get().is_some()
     }
 
     /// Runs `f` once the sign-in is lost. Set once.
@@ -368,6 +385,20 @@ impl Session {
         let mut t = self.tokens.lock().await;
         if t.access_token != failed {
             return Ok(());
+        }
+        if let Some(lend) = self.lender.get() {
+            return match lend().await {
+                Ok(new) => {
+                    *t = new;
+                    Ok(())
+                }
+                Err(e) if e.is_unauthorized() => {
+                    drop(t);
+                    self.mark_lost();
+                    Err(e)
+                }
+                Err(e) => Err(e),
+            };
         }
         let Some(rt) = t.refresh_token.clone() else {
             drop(t);

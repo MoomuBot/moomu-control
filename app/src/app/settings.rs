@@ -388,6 +388,16 @@ impl App {
             }
             Row::Twitch => match &self.auth.twitch {
                 None => ("Not connected".into(), Some("Twitch".into()), false),
+                Some(t) if t.moomu && t.health == Health::Lost => (
+                    "Needs your OK on Twitch".into(),
+                    Some("Kept signed in by Moomu".into()),
+                    false,
+                ),
+                Some(t) if t.moomu => (
+                    format!("Connected as {}", t.login),
+                    Some("Kept signed in by Moomu".into()),
+                    false,
+                ),
                 Some(t) if t.health == Health::Lost => (
                     format!("Sign-in ended for {}", t.login),
                     Some(if t.needs_public_client {
@@ -414,7 +424,11 @@ impl App {
                     Some(a) if a.lost => format!("Sign-in ended for {}", a.name),
                     Some(a) => format!("Connected as {}", a.name),
                 };
-                (label, Some(p.name().into()), false)
+                let desc = match self.auth.platform(p) {
+                    Some(a) if a.moomu => "Kept signed in by Moomu".into(),
+                    _ => p.name().into(),
+                };
+                (label, Some(desc), false)
             }
             Row::Theme => (
                 "Theme".into(),
@@ -480,6 +494,11 @@ impl App {
             Row::Twitch => Some(match &self.auth.twitch {
                 None if self.twitch_dialog => return None,
                 None => (Key::new("Connect").small(), "tw-connect"),
+                Some(t) if t.moomu && t.health == Health::Lost && self.allow_url.is_some() => {
+                    (Key::new("Allow on Twitch").small().primary(), "tw-allow")
+                }
+                // Moomu keeps it: signing out of Moomu ends it.
+                Some(t) if t.moomu && t.health != Health::Lost => return None,
                 Some(t)
                     if t.health == Health::Lost || matches!(t.health, Health::MissingScopes(_)) =>
                 {
@@ -501,6 +520,8 @@ impl App {
                     _ if open => None,
                     None => Some((Key::new("Connect").small(), connect)),
                     Some(a) if a.lost => Some((Key::new("Reconnect").small().primary(), connect)),
+                    // Moomu's link reads the channel; the app's own sign-in can also edit it.
+                    Some(a) if a.moomu => Some((Key::new("Allow edits").small(), connect)),
                     Some(_) => Some((Key::new("Disconnect").small().quiet(), out)),
                 }
             }
@@ -654,6 +675,7 @@ impl App {
                 self.run(b.moomu_sign_out());
             }
             "tw-connect" => self.open_twitch_dialog(),
+            "tw-allow" => self.allow_on_twitch(),
             "tw-out" => self.run(b.twitch_sign_out()),
             "kick-connect" => self.open_platform_dialog(Platform::Kick),
             "yt-connect" => self.open_platform_dialog(Platform::YouTube),
@@ -684,6 +706,7 @@ impl App {
         };
         match self.pane {
             Pane::Accounts => {
+                note(&mut y, "While you are signed in to Moomu, Moomu keeps the Twitch and Kick sign-ins and renews them, so they stay signed in here for good.", pl.muted);
                 note(&mut y, "Twitch lets Moomu Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted);
                 note(&mut y, "Kick and YouTube add their live status, viewers and counts to Home, and Stream info can change their title and category too. TikTok has no public LIVE API yet, so it can't be connected.", pl.muted);
             }

@@ -270,6 +270,78 @@ impl MoomuClient {
     }
 }
 
+/// A Twitch or Kick token Moomu lends the streamer's own app. Moomu keeps the sign-in and
+/// renews it, so the app never holds a refresh token.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lent {
+    pub access_token: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub login: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// When the token runs out, as Unix seconds.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+/// Why Moomu lent no token.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LendError {
+    /// The streamer has a step to take on Moomu, at `url`: allow the apps on Twitch
+    /// (`needs_permission`), or link the platform (`not_linked`, `needs_relink`).
+    Needs { code: String, url: String, message: String },
+    /// Moomu no longer accepts this app's sign-in.
+    SignedOut,
+    /// Anything else, such as no network. Worth trying again later.
+    Other(String),
+}
+
+impl std::fmt::Display for LendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LendError::Needs { message, .. } => f.write_str(message),
+            LendError::SignedOut => f.write_str("Moomu signed this app out"),
+            LendError::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+impl MoomuClient {
+    /// Moomu's address this client talks to.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// A token for `platform` (`twitch` or `kick`) from the streamer's Moomu sign-in. With
+    /// `fresh`, Moomu checks it with the platform first and renews it if it stopped working.
+    pub async fn lend(&self, key: &str, platform: &str, fresh: bool) -> std::result::Result<Lent, LendError> {
+        let mut req = self
+            .http
+            .get(format!("{}/v1/channels/{}/platforms/{platform}/token", self.base, enc(key)))
+            .bearer_auth(&self.token);
+        if fresh {
+            req = req.query(&[("fresh", "1")]);
+        }
+        let resp = req.send().await.map_err(|e| LendError::Other(e.to_string()))?;
+        let status = resp.status().as_u16();
+        match status {
+            200 => resp.json().await.map_err(|e| LendError::Other(e.to_string())),
+            401 | 403 => Err(LendError::SignedOut),
+            409 => {
+                let v: Value = resp.json().await.unwrap_or(Value::Null);
+                let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+                Err(LendError::Needs { code: text("error"), url: text("url"), message: text("message") })
+            }
+            _ => Err(LendError::Other(format!("Moomu answered HTTP {status}"))),
+        }
+    }
+}
+
 /// Channel keys look like `twitch:12826`; the dashboard puts them in paths as they are.
 fn enc(key: &str) -> String {
     key.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_')).collect()
@@ -472,6 +544,35 @@ async fn session(
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn lends_tokens_and_says_what_it_needs() {
+        let base = crate::testutil::mock(|head, _| {
+            let auth = head.to_ascii_lowercase().contains("authorization: bearer moomu_a.b");
+            if !auth {
+                return (401, "{}".into());
+            }
+            if head.starts_with("GET /v1/channels/twitch:1/platforms/twitch/token?fresh=1 ") {
+                (200, r#"{"platform":"twitch","accessToken":"tw","clientId":"cid","userId":"1","expiresAt":99}"#.into())
+            } else if head.starts_with("GET /v1/channels/twitch:1/platforms/kick/token ") {
+                (409, r#"{"error":"not_linked","url":"https://moomu.live/app/platforms","message":"Link Kick"}"#.into())
+            } else {
+                (500, "{}".into())
+            }
+        })
+        .await;
+        let c = MoomuClient::with_base("moomu_a.b", base.clone()).unwrap();
+        let t = c.lend("twitch:1", "twitch", true).await.unwrap();
+        assert_eq!((t.access_token.as_str(), t.client_id.as_deref(), t.expires_at), ("tw", Some("cid"), Some(99)));
+        match c.lend("twitch:1", "kick", false).await {
+            Err(LendError::Needs { code, url, .. }) => {
+                assert_eq!((code.as_str(), url.as_str()), ("not_linked", "https://moomu.live/app/platforms"))
+            }
+            other => panic!("{other:?}"),
+        }
+        let gone = MoomuClient::with_base("moomu_x.y", base).unwrap();
+        assert_eq!(gone.lend("twitch:1", "twitch", false).await.unwrap_err(), LendError::SignedOut);
+    }
     use super::*;
 
     #[test]

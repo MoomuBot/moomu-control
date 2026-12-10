@@ -284,6 +284,9 @@ const RACE_TRIES: u32 = 4;
 
 type RefreshHook = Box<dyn Fn(&TwitchTokens) + Send + Sync>;
 type LoadHook = Box<dyn Fn() -> Option<TwitchTokens> + Send + Sync>;
+/// Fetches a fresh token from Moomu, which keeps the sign-in and renews it.
+pub type LendFuture = futures_util::future::BoxFuture<'static, Result<TwitchTokens>>;
+type LendHook = Box<dyn Fn() -> LendFuture + Send + Sync>;
 
 /// Helix client. It refreshes the token before it runs out and once on a 401, with one
 /// refresh at a time however many requests failed together, and saves new tokens through
@@ -297,6 +300,8 @@ pub struct TwitchClient {
     on_save: Option<RefreshHook>,
     on_load: std::sync::OnceLock<LoadHook>,
     on_change: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Set when Moomu lends the token: renewing asks Moomu instead of Twitch.
+    lender: std::sync::OnceLock<LendHook>,
     lost: AtomicBool,
     /// Twitch refused a refresh because the Client ID is not a Public client.
     needs_public: AtomicBool,
@@ -323,6 +328,7 @@ impl TwitchClient {
             on_save,
             on_load: std::sync::OnceLock::new(),
             on_change: std::sync::OnceLock::new(),
+            lender: std::sync::OnceLock::new(),
             lost: AtomicBool::new(false),
             needs_public: AtomicBool::new(false),
             missing: std::sync::Mutex::new(BTreeSet::new()),
@@ -339,6 +345,17 @@ impl TwitchClient {
     /// replaced. Set once.
     pub fn on_load(&self, f: impl Fn() -> Option<TwitchTokens> + Send + Sync + 'static) {
         let _ = self.on_load.set(Box::new(f));
+    }
+
+    /// Renew the token by asking `f` (Moomu) instead of Twitch. Set once, right after
+    /// [`Self::new`]. An `Unauthorized` answer from `f` ends the sign-in.
+    pub fn lend_with(&self, f: impl Fn() -> LendFuture + Send + Sync + 'static) {
+        let _ = self.lender.set(Box::new(f));
+    }
+
+    /// Moomu lends this sign-in's token.
+    pub fn is_lent(&self) -> bool {
+        self.lender.get().is_some()
     }
 
     /// True when Twitch ended the sign-in because its Client ID is not a Public client:
@@ -454,6 +471,15 @@ impl TwitchClient {
             // tokens for public clients work once, so use the new token instead of refreshing again.
             return Ok(());
         }
+        if let Some(lend) = self.lender.get() {
+            let mut new = lend().await?;
+            if new.login.is_empty() {
+                new.login = t.login.clone();
+            }
+            log::info!("Twitch: Moomu renewed the sign-in");
+            *t = new;
+            return Ok(());
+        }
         if let Some(saved) = self.newer_saved(&t, true) {
             log::info!("Twitch: using the tokens another copy of Moomu Control saved");
             *t = saved;
@@ -508,7 +534,7 @@ impl TwitchClient {
     /// The access token runs out within [`REFRESH_BEFORE_S`], by the saved expiry.
     async fn expiring(&self) -> bool {
         let t = self.tokens.lock().await;
-        t.refresh_token.is_some() && t.expires_at.is_some_and(|at| at - unix_now() <= REFRESH_BEFORE_S as i64)
+        (t.refresh_token.is_some() || self.is_lent()) && t.expires_at.is_some_and(|at| at - unix_now() <= REFRESH_BEFORE_S as i64)
     }
 
     /// Asks Twitch whether the sign-in still works, as Twitch asks apps to do at start and
@@ -534,7 +560,7 @@ impl TwitchClient {
             r => r?,
         };
         let t = self.tokens().await;
-        if v.expires_in.is_some_and(|s| s > 0 && s <= REFRESH_BEFORE_S) && t.refresh_token.is_some() {
+        if v.expires_in.is_some_and(|s| s > 0 && s <= REFRESH_BEFORE_S) && (t.refresh_token.is_some() || self.is_lent()) {
             self.refresh_after(&t.access_token).await?;
             let token = self.tokens().await.access_token;
             v = validate_token(&self.http, &self.id_base, &token).await?;
@@ -1018,6 +1044,51 @@ mod tests {
                 snooze_refresh_at: Some(1_700_003_600),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_lent_sign_in_asks_moomu_and_never_twitch() {
+        let base = mock(|head, _| {
+            let first = head.lines().next().unwrap();
+            assert!(!first.starts_with("POST /oauth2/token"), "a lent sign-in must not refresh with Twitch");
+            if first.starts_with("GET /helix/streams?user_id=42") {
+                if head.contains("Bearer old") {
+                    return (401, r#"{"status":401,"message":"invalid access token"}"#.into());
+                }
+                return (200, r#"{"data":[],"pagination":{}}"#.into());
+            }
+            (404, "{}".into())
+        })
+        .await;
+        let mut t = tokens();
+        t.refresh_token = None;
+        let c = TwitchClient::with_bases(t, None, &base, &format!("{base}/helix")).unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = asked.clone();
+        c.lend_with(move || {
+            a.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(TwitchTokens {
+                    client_id: "cid".into(),
+                    access_token: "lent".into(),
+                    refresh_token: None,
+                    user_id: "42".into(),
+                    login: String::new(),
+                    expires_at: None,
+                })
+            })
+        });
+        assert!(c.is_lent());
+        assert_eq!(c.viewer_count().await.unwrap(), None);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let now = c.tokens().await;
+        assert_eq!((now.access_token.as_str(), now.login.as_str()), ("lent", "streamer"));
+
+        // Moomu turning the app away ends the sign-in, as Twitch refusing would.
+        let gone = TwitchClient::with_bases(tokens(), None, &base, &format!("{base}/helix")).unwrap();
+        gone.lend_with(|| Box::pin(async { Err(Error::Unauthorized { status: 409, body: "allow".into() }) }));
+        assert!(gone.viewer_count().await.is_err());
+        assert!(gone.is_lost());
     }
 
     #[tokio::test]
