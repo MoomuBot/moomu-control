@@ -92,7 +92,11 @@ struct KickCategory {
 }
 
 impl KickCategory {
+    /// Offline, Kick sends a placeholder category with no name: that counts as none.
     fn into_category(self) -> Option<Category> {
+        if self.name.trim().is_empty() {
+            return None;
+        }
         let id = id_text(&self.id)?;
         Some(Category { id, name: self.name, box_art_url: self.thumbnail.unwrap_or_default() })
     }
@@ -364,5 +368,18 @@ mod tests {
         let s = c.status().await.unwrap();
         assert!(!s.live);
         assert_eq!((s.viewers, s.started_at, s.subscribers), (None, None, None));
+    }
+
+    #[tokio::test]
+    async fn offline_reads_back_blank() {
+        // Kick's answer while offline: no title, and a category with no name.
+        let base = mock(|_, _| {
+            (200, r#"{"data":[{"broadcaster_user_id":77,"slug":"x","stream_title":"","category":{"id":0,"name":""},
+                "stream":{"is_live":false}}]}"#.into())
+        })
+        .await;
+        let c = KickClient::with_bases(tokens(), None, &base, &format!("{base}/public/v1")).unwrap();
+        let info = c.status().await.unwrap().info.unwrap();
+        assert_eq!((info.title.as_str(), info.game_id.as_str(), info.game_name.as_str()), ("", "", ""));
     }
 }
