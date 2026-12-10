@@ -834,6 +834,10 @@ pub struct ChannelInfo {
     pub game_id: String,
     #[serde(default)]
     pub game_name: String,
+    /// The category's cover, where the platform sends one with the channel (Kick). Twitch's
+    /// covers are built from the id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub game_art: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

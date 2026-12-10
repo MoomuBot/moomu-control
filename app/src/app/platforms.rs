@@ -53,11 +53,6 @@ pub(super) fn mark_square(p: &egui::Painter, icons: &Icons, r: Rect, platform: P
 }
 
 impl App {
-    /// Kick or YouTube is connected and still accepts the sign-in.
-    pub(super) fn platform_usable(&self, p: Platform) -> bool {
-        self.auth.platform(p).is_some_and(|a| !a.lost)
-    }
-
     fn platform_status_of(&self, p: Platform) -> Option<&PlatformStatus> {
         self.streams.get(&p).and_then(|v| v.status.as_ref())
     }
@@ -109,42 +104,6 @@ impl App {
         v
     }
 
-    /// Keeps Stream info on a platform that is still connected.
-    pub(super) fn fix_info_platform(&mut self) {
-        let opts = self.info_platforms();
-        if !opts.contains(&self.info_platform) {
-            self.pick_info_platform(opts.first().copied().unwrap_or(Platform::Twitch));
-        }
-    }
-
-    /// Shows `p`'s title and category in Stream info.
-    pub(super) fn pick_info_platform(&mut self, p: Platform) {
-        if p == self.info_platform {
-            return;
-        }
-        self.info_platform = p;
-        self.cat_open = false;
-        self.cat_due = None;
-        self.cat_req += 1;
-        self.cat_results.clear();
-        self.cat_had_focus = false;
-        let info = match p {
-            Platform::Twitch => self.twitch_info.clone(),
-            p => self.platform_status_of(p).and_then(|s| s.info.clone()),
-        };
-        match info {
-            Some(i) => self.show_channel_info(i),
-            None => self.clear_channel_info(),
-        }
-    }
-
-    pub(super) fn clear_channel_info(&mut self) {
-        self.channel = None;
-        self.title_edit.clear();
-        self.cat_edit.clear();
-        self.picked = None;
-    }
-
     /// Settles which platforms are read after a sign-in changed: a new or reconnected one is
     /// read at once, a disconnected one is forgotten, and a lost one is said once.
     pub(super) fn platforms_changed(&mut self, ctx: &egui::Context, before: &[PlatformAuth]) {
@@ -174,7 +133,6 @@ impl App {
                 self.notices.dismiss(&format!("lost-{}", a.platform.key()));
             }
         }
-        self.fix_info_platform();
     }
 
     /// Reads Kick and YouTube when due. Returns when the next read is due.
@@ -208,29 +166,10 @@ impl App {
         match r {
             Ok(s) => {
                 v.failed = None;
-                let info = s.info.clone();
                 let live = s.live;
                 v.status = Some(s);
                 if live != was_live {
                     self.stats_soon = Some(now);
-                }
-                if self.info_platform == p {
-                    match info {
-                        Some(info) => {
-                            let searching = self.cat_had_focus && self.picked.is_none();
-                            if searching || self.info_changed() {
-                                self.channel = Some(info);
-                            } else {
-                                self.show_channel_info(info);
-                            }
-                        }
-                        // YouTube with no live or scheduled stream: nothing to edit yet.
-                        None => {
-                            if !self.info_changed() {
-                                self.clear_channel_info();
-                            }
-                        }
-                    }
                 }
             }
             Err(e) => {
@@ -241,20 +180,10 @@ impl App {
     }
 
     pub(super) fn on_platform_saved(&mut self, ctx: &egui::Context, p: Platform, r: Result<PlatformStatus, String>) {
-        self.saving = false;
-        match r {
-            Ok(s) => {
-                let info = s.info.clone();
-                self.streams.entry(p).or_default().status = Some(s);
-                if self.info_platform == p {
-                    if let Some(info) = info {
-                        self.show_channel_info(info);
-                    }
-                }
-                self.note(ctx, format!("Stream info updated on {}", p.name()));
-            }
-            Err(e) => self.error(ctx, e),
-        }
+        let r = r.map(|s| {
+            self.streams.entry(p).or_default().status = Some(s);
+        });
+        self.on_info_saved(ctx, p, r);
     }
 
     pub(super) fn on_platform_sign_in(&mut self, ctx: &egui::Context, p: Platform, r: Result<String, String>) {
@@ -282,15 +211,6 @@ impl App {
             Err(e) if open => self.error(ctx, format!("{} sign-in failed: {e}", p.name())),
             Err(_) => {}
         }
-    }
-
-    /// Saves the title and category on the platform Stream info shows.
-    pub(super) fn save_platform_info(&mut self, title: Option<String>, cat: Option<String>) {
-        let p = self.info_platform;
-        let target = self.platform_status_of(p).and_then(|s| s.target.clone());
-        self.saving = true;
-        let b = self.backend.clone();
-        self.run(b.platform_update(p, target, title, cat));
     }
 
     // ---------- Home ----------

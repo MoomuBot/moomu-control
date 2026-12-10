@@ -224,6 +224,7 @@ impl YoutubeClient {
                     title: snip["title"].as_str().unwrap_or_default().to_string(),
                     game_id: cat_id,
                     game_name: cat_name,
+                    game_art: String::new(),
                 });
                 s.target = Some(video);
             }

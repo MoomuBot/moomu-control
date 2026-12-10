@@ -141,6 +141,7 @@ impl KickChannel {
             title: self.stream_title.unwrap_or_default(),
             game_id: category.as_ref().map(|c| c.id.clone()).unwrap_or_default(),
             game_name: category.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+            game_art: category.as_ref().map(|c| c.box_art_url.clone()).unwrap_or_default(),
         };
         let user = id_text(&self.broadcaster_user_id).unwrap_or_default();
         let status = PlatformStatus {

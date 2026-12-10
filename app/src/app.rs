@@ -11,6 +11,7 @@ mod feed;
 mod home;
 mod platforms;
 mod settings;
+mod stream_info;
 
 use crate::activity;
 use crate::backend::{lost_text, AuthState, Backend, Ev, TwitchAuth, UpdateInfo, ViewerSource};
@@ -208,17 +209,8 @@ pub struct App {
     /// "Skipped" shows on the dock's key until then (egui time).
     skipped_until: f64,
 
-    channel: Option<ChannelInfo>,
-    title_edit: String,
-    cat_edit: String,
-    picked: Option<Category>,
-    saving: bool,
-    cat_results: Vec<Category>,
-    cat_open: bool,
-    cat_active: usize,
-    cat_req: u64,
-    cat_due: Option<f64>,
-    cat_had_focus: bool,
+    /// Stream info: what is being typed, searched and saved.
+    info: stream_info::InfoEdit,
 
     ads: Option<AdSchedule>,
     ad_lengths: Vec<(i64, u64)>,
@@ -235,9 +227,7 @@ pub struct App {
     tw_busy: bool,
     /// Kick and YouTube, as last read.
     streams: HashMap<Platform, platforms::PlatformView>,
-    /// The platform Stream info shows and edits.
-    info_platform: Platform,
-    /// Twitch's title and category, kept while Stream info shows another platform.
+    /// Twitch's title and category, as last read.
     twitch_info: Option<ChannelInfo>,
     /// Kick's or YouTube's connect steps are open in Settings.
     plat_dialog: Option<Platform>,
@@ -274,6 +264,8 @@ const K_PAGE: &str = "page";
 const K_PREFS: &str = "prefs";
 const K_SHOW: &str = "activityShow";
 const K_LAYOUT: &str = "layout";
+/// The platforms Stream info leaves out, by key.
+const K_INFO_OFF: &str = "infoOff";
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Handle) -> Self {
@@ -347,17 +339,11 @@ impl App {
             paused: false,
             busy: HashSet::new(),
             skipped_until: 0.0,
-            channel: None,
-            title_edit: String::new(),
-            cat_edit: String::new(),
-            picked: None,
-            saving: false,
-            cat_results: Vec::new(),
-            cat_open: false,
-            cat_active: 0,
-            cat_req: 0,
-            cat_due: None,
-            cat_had_focus: false,
+            info: stream_info::InfoEdit::with_off(
+                get(K_INFO_OFF)
+                    .map(|s| s.split(',').filter_map(Platform::from_key).collect())
+                    .unwrap_or_default(),
+            ),
             ads: None,
             ad_lengths: Vec::new(),
             sr: None,
@@ -369,7 +355,6 @@ impl App {
             tw_code: None,
             tw_busy: false,
             streams: HashMap::new(),
-            info_platform: Platform::Twitch,
             twitch_info: None,
             plat_dialog: None,
             plat_edits: false,
@@ -550,8 +535,9 @@ impl App {
                             subscribers: subs,
                             info: Some(ChannelInfo {
                                 title: "SUSSY SATURDAY 🎮 ranked w/ chat".into(),
-                                game_id: "1".into(),
-                                game_name: "Minecraft".into(),
+                                game_id: if p == Platform::YouTube { "20" } else { "1" }.into(),
+                                game_name: if p == Platform::YouTube { "Gaming" } else { "Minecraft" }.into(),
+                                game_art: String::new(),
                             }),
                             target: Some("demo".into()),
                         }),
@@ -588,12 +574,12 @@ impl App {
                 },
             );
         }
-        self.show_channel_info(ChannelInfo {
+        self.twitch_info = Some(ChannelInfo {
             title: "SUSSY SATURDAY 🎮 lowkey cracking ranked w/ chat 🔥".into(),
-            game_id: "1".into(),
+            game_id: "27471".into(),
             game_name: "Minecraft".into(),
+            game_art: String::new(),
         });
-        self.twitch_info = self.channel.clone();
         if live {
             self.ads = Some(AdSchedule {
                 next_ad_at: Some(wall + 200),
@@ -750,52 +736,19 @@ impl App {
                     self.started_at = started_at.or(self.started_at);
                     self.last_end = last_end.or(self.last_end);
                 }
-                Ev::ChannelInfo { info, quiet } => {
-                    // Twitch's info is kept while Stream info shows Kick or YouTube.
-                    let shown = self.info_platform == Platform::Twitch;
-                    match info {
-                        Ok(Some(info)) => {
-                            self.twitch_info = Some(info.clone());
-                            if !shown {
-                                continue;
-                            }
-                            let searching = self.cat_had_focus && self.picked.is_none();
-                            if searching || self.info_changed() {
-                                self.channel = Some(info);
-                            } else {
-                                self.show_channel_info(info);
-                            }
-                        }
-                        Ok(None) => {
-                            self.twitch_info = None;
-                            if shown {
-                                self.channel = None;
-                            }
-                        }
-                        Err(e) => {
-                            if !quiet && shown {
-                                self.error(ctx, format!("Could not read your stream info: {e}"));
-                            }
+                Ev::ChannelInfo { info, quiet } => match info {
+                    Ok(info) => self.twitch_info = info,
+                    Err(e) => {
+                        if !quiet {
+                            self.error(ctx, format!("Could not read your stream info: {e}"));
                         }
                     }
-                }
+                },
                 Ev::ChannelSaved(r) => {
-                    self.saving = false;
-                    match r {
-                        Ok(info) => {
-                            self.twitch_info = Some(info.clone());
-                            if self.info_platform == Platform::Twitch {
-                                self.show_channel_info(info);
-                            }
-                            let note = if self.auth.platforms.is_empty() {
-                                "Stream info updated"
-                            } else {
-                                "Stream info updated on Twitch"
-                            };
-                            self.note(ctx, note);
-                        }
-                        Err(e) => self.error(ctx, e),
-                    }
+                    let r = r.map(|info| {
+                        self.twitch_info = Some(info);
+                    });
+                    self.on_info_saved(ctx, Platform::Twitch, r);
                 }
                 Ev::PlatformStatus { platform, result } => {
                     self.on_platform_status(ctx, platform, result)
@@ -835,19 +788,16 @@ impl App {
                     }
                     self.next_ads = now + next;
                 }
-                Ev::Categories { req, result } => {
-                    if req != self.cat_req {
-                        continue;
-                    }
-                    match result {
-                        Ok(r) => {
-                            self.cat_results = r;
-                            self.cat_active = 0;
-                            self.cat_open = true;
-                        }
-                        Err(e) => self.error(ctx, e),
-                    }
-                }
+                Ev::Categories {
+                    req,
+                    platform,
+                    result,
+                } => self.on_categories(ctx, req, platform, result),
+                Ev::CategoryFallback {
+                    req,
+                    platform,
+                    result,
+                } => self.on_category_fallback(req, platform, result),
                 Ev::AlertState(s) => {
                     self.muted = s.muted;
                     self.paused = s.paused;
@@ -1052,9 +1002,6 @@ impl App {
             self.times_for = None;
             if self.auth.twitch.is_none() {
                 self.twitch_info = None;
-                if self.info_platform == Platform::Twitch {
-                    self.channel = None;
-                }
             }
             if !self.twitch_allows(SCOPE_ADS) {
                 self.ads = None;
@@ -1124,7 +1071,7 @@ impl App {
         if now >= self.next_info {
             self.next_info = now + 30.0;
             if self.twitch_usable() && !hidden {
-                let quiet = self.channel.is_some();
+                let quiet = self.twitch_info.is_some();
                 self.run(b().channel_info(quiet));
             }
         }
@@ -1142,14 +1089,7 @@ impl App {
                 self.run(updater::check(self.backend.notify.clone(), false));
             }
         }
-        if let Some(due) = self.cat_due {
-            if now >= due {
-                self.cat_due = None;
-                self.cat_req += 1;
-                let (req, q) = (self.cat_req, self.cat_edit.trim().to_string());
-                self.run(b().search_categories(req, self.info_platform, q));
-            }
-        }
+        let info_due = self.info_timers(now);
         let platforms = self.platform_timers(now);
         let soonest = [
             self.next_viewers,
@@ -1158,7 +1098,7 @@ impl App {
             self.next_info,
             self.next_ads,
             self.next_update,
-            self.cat_due.unwrap_or(f64::MAX),
+            info_due,
             self.stats_soon.unwrap_or(f64::MAX),
             platforms,
         ]
@@ -1246,58 +1186,6 @@ impl App {
             self.update_dialog = Some(("fetch", "Starting".into()));
             updater::apply(self.backend.notify.clone());
         }
-    }
-
-    // ---------- Stream info helpers ----------
-
-    fn show_channel_info(&mut self, info: ChannelInfo) {
-        self.title_edit = info.title.clone();
-        self.cat_edit = info.game_name.clone();
-        self.picked = (!info.game_id.is_empty()).then(|| Category {
-            id: info.game_id.clone(),
-            name: info.game_name.clone(),
-            box_art_url: String::new(),
-        });
-        self.channel = Some(info);
-    }
-
-    fn info_changed(&self) -> bool {
-        let Some(c) = &self.channel else { return false };
-        let t = self.title_edit.trim();
-        let title_changed = !t.is_empty() && t != c.title;
-        title_changed || self.category_changed()
-    }
-
-    fn category_changed(&self) -> bool {
-        let Some(c) = &self.channel else { return false };
-        self.picked.as_ref().is_some_and(|p| p.id != c.game_id)
-    }
-
-    fn save_info(&mut self) {
-        let allowed = match self.info_platform {
-            Platform::Twitch => self.twitch_allows(SCOPE_EDIT),
-            p => self.platform_usable(p),
-        };
-        if !self.info_changed() || self.saving || !allowed {
-            return;
-        }
-        let Some(c) = self.channel.clone() else {
-            return;
-        };
-        let t = self.title_edit.trim().to_string();
-        let title = (t != c.title).then_some(t);
-        let cat = self
-            .picked
-            .as_ref()
-            .filter(|p| p.id != c.game_id)
-            .map(|p| p.id.clone());
-        if self.info_platform != Platform::Twitch {
-            self.save_platform_info(title, cat);
-            return;
-        }
-        self.saving = true;
-        let b = self.backend.clone();
-        self.run(b.update_channel(title, cat));
     }
 
     /// The ad break running now, if any: when it started and how long it is (Unix seconds).
@@ -1737,6 +1625,9 @@ impl eframe::App for App {
         storage.set_string(K_PREFS, serde_json::json!({ "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.compact, "theme": self.prefs.theme.key() }).to_string());
         storage.set_string(K_SHOW, self.show.clone());
         storage.set_string(K_LAYOUT, "2".into());
+        let mut off: Vec<&str> = self.info.off.iter().map(|p| p.key()).collect();
+        off.sort_unstable();
+        storage.set_string(K_INFO_OFF, off.join(","));
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

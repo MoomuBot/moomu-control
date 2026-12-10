@@ -5,6 +5,7 @@
 
 mod streams;
 
+use crate::catmatch;
 use crate::secrets;
 pub use streams::{lost_text, lost_text_for, PlatformAuth};
 use pine_core::public::{PublicViewers, SiteViewers};
@@ -145,7 +146,10 @@ pub enum Ev {
     ChannelSaved(Result<ChannelInfo, String>),
     /// The ad schedule, or `None` when it cannot be read (no Twitch, or no permission).
     Ads(Result<Option<AdSchedule>, String>),
-    Categories { req: u64, result: Result<Vec<Category>, String> },
+    /// Category search results from one platform, for search `req`.
+    Categories { req: u64, platform: Platform, result: Result<Vec<Category>, String> },
+    /// The category picked for the other platforms, found on `platform` (search `req`).
+    CategoryFallback { req: u64, platform: Platform, result: Result<Fallback, String> },
     /// When the stream started, and when the last saved broadcast ended (Unix seconds).
     StreamTimes {
         started_at: Option<i64>,
@@ -174,6 +178,17 @@ pub enum Ev {
     PlatformSignIn { platform: Platform, result: Result<String, String> },
     /// Title and category saved on Kick or YouTube, and the stream as it now stands.
     PlatformSaved { platform: Platform, result: Result<PlatformStatus, String> },
+}
+
+/// Where a category picked on one platform lands on another.
+#[derive(Debug, Clone, Default)]
+pub struct Fallback {
+    /// The same category there, or the closest one. `None` when nothing comes close.
+    pub pick: Option<Category>,
+    /// `pick` has the same name.
+    pub exact: bool,
+    /// What else that platform offers, for choosing another.
+    pub others: Vec<Category>,
 }
 
 pub type Notify = Arc<dyn Fn(Ev) + Send + Sync>;
@@ -750,16 +765,70 @@ impl Backend {
         self.ads().await;
     }
 
-    pub async fn search_categories(self: Arc<Self>, req: u64, platform: Platform, query: String) {
-        if platform != Platform::Twitch {
-            let result = self.platform_categories(platform, query.trim()).await;
-            return self.send(Ev::Categories { req, result });
+    /// Categories matching `query` on `p`, best first.
+    async fn categories_on(&self, p: Platform, query: &str) -> Result<Vec<Category>, String> {
+        if std::env::var_os("MOOMU_CONTROL_DEMO").is_some() {
+            return Ok(demo_categories(p, query));
         }
-        let result = match self.twitch_client().await {
+        if p != Platform::Twitch {
+            return self.platform_categories(p, query).await;
+        }
+        match self.twitch_client().await {
             None => Err(CONNECT_TWITCH.to_string()),
-            Some(c) => c.search_categories(query.trim()).await.map_err(|e| twitch_err(&c, e)),
-        };
-        self.send(Ev::Categories { req, result });
+            Some(c) => c.search_categories(query).await.map_err(|e| twitch_err(&c, e)),
+        }
+    }
+
+    pub async fn search_categories(self: Arc<Self>, req: u64, platform: Platform, query: String) {
+        let result = self.categories_on(platform, query.trim()).await;
+        self.send(Ev::Categories { req, platform, result });
+    }
+
+    /// Finds the category called `name` (picked on another platform) on `platform`: the same
+    /// one where it exists, otherwise the closest. YouTube has a short fixed list of kinds, so
+    /// a game there is Gaming.
+    pub async fn category_fallback(self: Arc<Self>, req: u64, platform: Platform, name: String) {
+        let result = async {
+            if platform == Platform::YouTube {
+                let all = self.categories_on(platform, "").await?;
+                if let Some((c, true)) = catmatch::closest(&name, &all) {
+                    return Ok(Fallback { pick: Some(c.clone()), exact: true, others: all.clone() });
+                }
+                let kind = catmatch::norm(catmatch::youtube_kind(&name));
+                let pick = all.iter().find(|c| catmatch::norm(&c.name) == kind).cloned();
+                return Ok(Fallback { pick, exact: false, others: all });
+            }
+            let mut list = self.categories_on(platform, &name).await?;
+            if let Some((c, exact)) = catmatch::closest(&name, &list) {
+                return Ok(Fallback { pick: Some(c.clone()), exact, others: list });
+            }
+            // A sequel or edition the platform lacks: look for the series by a shorter name
+            // ("Hollow Knight" for "Hollow Knight: Silksong").
+            for q in catmatch::shorter(&name) {
+                let more = self.categories_on(platform, &q).await?;
+                for c in more {
+                    if !list.iter().any(|l| l.id == c.id) {
+                        list.push(c);
+                    }
+                }
+                if let Some((c, _)) = catmatch::closest(&name, &list) {
+                    return Ok(Fallback { pick: Some(c.clone()), exact: false, others: list });
+                }
+            }
+            // One of YouTube's kinds: look for what stands for it here.
+            if let Some(alias) = catmatch::from_youtube(&name) {
+                let more = self.categories_on(platform, alias).await?;
+                if let Some((c, _)) = catmatch::closest(alias, &more) {
+                    return Ok(Fallback { pick: Some(c.clone()), exact: false, others: more });
+                }
+                if list.is_empty() {
+                    list = more;
+                }
+            }
+            Ok(Fallback { pick: None, exact: false, others: list })
+        }
+        .await;
+        self.send(Ev::CategoryFallback { req, platform, result });
     }
 
     pub async fn update_channel(self: Arc<Self>, title: Option<String>, category_id: Option<String>) {
@@ -992,4 +1061,41 @@ fn lend_failed(told: Option<&Backend>, e: LendError) -> Error {
         }
         LendError::Other(m) => Error::Other(m),
     }
+}
+
+/// The categories the demo window (MOOMU_CONTROL_DEMO) finds, so search and closest matches
+/// can be seen without signing in.
+fn demo_categories(p: Platform, query: &str) -> Vec<Category> {
+    let names: &[(&str, &str)] = match p {
+        Platform::Twitch => &[
+            ("27471", "Minecraft"),
+            ("509658", "Just Chatting"),
+            ("490422", "Minecraft Dungeons"),
+            ("1229", "Minecraft Legends"),
+            ("33214", "Fortnite"),
+            ("1490216418", "Hollow Knight: Silksong"),
+            ("1469308723", "Software and Game Development"),
+        ],
+        Platform::Kick => &[
+            ("1", "Minecraft"),
+            ("15", "Just Chatting"),
+            ("7", "Fortnite"),
+            ("611", "Hollow Knight"),
+            ("98", "Software Development"),
+        ],
+        Platform::YouTube => &[
+            ("20", "Gaming"),
+            ("22", "People & Blogs"),
+            ("24", "Entertainment"),
+            ("28", "Science & Technology"),
+            ("10", "Music"),
+            ("27", "Education"),
+        ],
+    };
+    let q = catmatch::norm(query);
+    names
+        .iter()
+        .filter(|(_, n)| catmatch::norm(n).contains(&q))
+        .map(|(id, n)| Category { id: (*id).into(), name: (*n).into(), box_art_url: String::new() })
+        .collect()
 }
