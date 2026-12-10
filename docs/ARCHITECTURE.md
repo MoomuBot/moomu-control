@@ -115,9 +115,10 @@ screenshots; `=open` also opens the bell.
   approval page opens with the code filled in. The API token is stored in the OS credential
   store and sent as `Authorization: Bearer`. A 401 means the streamer removed Moomu Control, so it
   asks to sign in again. A StreamElements token saved by older versions is deleted on start.
-* **Twitch:** the token Moomu lends (`GET /v1/channels/{key}/platforms/twitch/token`), or the
-  device code flow with Moomu's own Public client (`TWITCH_CLIENT_ID` in `backend.rs`), so no
-  client secret ships in the app. Sign-ins made earlier with another client keep renewing with it. `TwitchClient` in pine-core holds the
+* **Twitch:** the token Moomu lends (`GET /v1/channels/{key}/platforms/twitch/token`). The app
+  has no Twitch sign-in of its own; when Moomu answers `needs_permission`, Settings and the bell
+  show **Allow on Twitch**, which opens Moomu's page. A Twitch sign-in saved by an older version
+  keeps renewing with its own client until it is disconnected. `TwitchClient` in pine-core holds the
   one sign-in and its health (`Health::Ok`, `MissingScopes` or `Lost`); the window reads only that.
   * The token is checked with `/oauth2/validate` at start, then hourly or five minutes before it
     expires, which refreshes it early, learns which permissions Twitch granted and follows a

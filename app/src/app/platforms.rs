@@ -126,7 +126,7 @@ impl App {
                     key.clone(),
                     text.clone(),
                     Weight::NeedsYou,
-                    Some(("Reconnect", &key)),
+                    Some(("Link again", &key)),
                 );
                 self.notices.say(ctx, text, true);
             } else if !a.lost {
@@ -325,7 +325,6 @@ impl App {
             self.close_platform_dialog();
         }
         self.plat_edits = edits;
-        self.close_twitch_dialog();
         self.settings_open = true;
         self.pane = Pane::Accounts;
         self.set_query.clear();

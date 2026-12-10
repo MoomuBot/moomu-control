@@ -146,12 +146,13 @@ under Connected apps in Moomu's settings.
 already keeps for your channel. Moomu renews it on its server, so it stays signed in for good and
 no refresh token is kept on this computer. The first time, the bell may ask you to **Allow on
 Twitch**: Moomu's page opens, Twitch asks once for the permissions Moomu Chat and Moomu Control
-use, and Moomu Control switches over by itself. You can also press **Sign in with Twitch** in
-Settings and enter the code it shows on the Twitch page that opens. Without any Twitch sign-in,
+use, and Moomu Control switches over by itself. Moomu is the only sign-in Moomu Control asks
+for. A Twitch sign-in saved on this computer by an older version keeps working until you press
+**Disconnect** on the Twitch row. Without any Twitch sign-in,
 Moomu Control still shows your viewer count from [DecAPI](https://decapi.me), a free public
 service.
 
-**Kick and YouTube.** Press **Sign in** on the Kick or YouTube row in Settings. If Moomu already
+**Kick and YouTube.** Press **Link** on the Kick or YouTube row in Settings. If Moomu already
 has the platform linked, Moomu Control is signed in at once; otherwise Moomu's Platforms page
 opens, you link it there once, and Moomu Control picks it up by itself. Moomu keeps both signed
 in for Moomu Chat and Moomu Control. To change your Kick title and category from here, press

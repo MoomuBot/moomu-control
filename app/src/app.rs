@@ -23,7 +23,7 @@ use moomu_look::theme::{self, *};
 use moomu_look::widgets::{self as w, Key, Notices, Weight};
 use moomu_look::{Icons, Images};
 use pine_core::sr::Songs;
-use pine_core::twitch::{AdSchedule, Category, ChannelInfo, DeviceCode, Health};
+use pine_core::twitch::{AdSchedule, Category, ChannelInfo, Health};
 use pine_core::{Activity, Platform};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -221,10 +221,6 @@ pub struct App {
     settings_open: bool,
     pane: Pane,
     set_query: String,
-    /// The Twitch connect steps are open in Settings, under Accounts.
-    twitch_dialog: bool,
-    tw_code: Option<DeviceCode>,
-    tw_busy: bool,
     /// Kick and YouTube, as last read.
     streams: HashMap<Platform, platforms::PlatformView>,
     /// Twitch's title and category, as last read.
@@ -351,9 +347,6 @@ impl App {
             settings_open: false,
             pane: Pane::Accounts,
             set_query: String::new(),
-            twitch_dialog: false,
-            tw_code: None,
-            tw_busy: false,
             streams: HashMap::new(),
             twitch_info: None,
             plat_dialog: None,
@@ -821,20 +814,6 @@ impl App {
                         Err(e) => self.signin_error = Some(format!("Sign-in failed: {e}")),
                     }
                 }
-                Ev::TwitchCode(c) => self.tw_code = Some(c),
-                Ev::TwitchSignIn(r) => {
-                    self.tw_code = None;
-                    self.tw_busy = false;
-                    match r {
-                        Ok(login) => {
-                            self.twitch_dialog = false;
-                            self.note(ctx, format!("Twitch connected as {login}"));
-                            self.next_viewers = now;
-                            self.next_stats = now;
-                        }
-                        Err(e) => self.error(ctx, format!("Twitch sign-in failed: {e}")),
-                    }
-                }
                 Ev::Sr(s) => self.sr = s.map(|v| Songs::update(self.sr.as_ref(), v)),
                 Ev::Allow(url) => match url {
                     Some(u) => {
@@ -1114,13 +1093,14 @@ impl App {
     /// The notice about Twitch permissions: under the bell while Twitch is missing one a
     /// feature needs, until cleared. Every way to reconnect leads to Settings, under Accounts.
     fn problem_notices(&mut self) {
-        let missing = !self.missing_features().is_empty();
+        // With Moomu's page for allowing Twitch, the "allow" notice says it instead.
+        let missing = !self.missing_features().is_empty() && self.allow_url.is_none();
         if missing && !self.scope_note_dismissed {
             self.notices.post(
                 "scopes",
-                "Twitch needs you to reconnect once",
+                "Twitch is missing a permission Moomu Control uses",
                 Weight::NeedsYou,
-                Some(("Reconnect", "reconnect")),
+                Some(("Open Accounts", "reconnect")),
             );
         } else if self.notices.has("scopes") {
             self.notices.dismiss("scopes");
@@ -1147,7 +1127,7 @@ impl App {
             "lost-kick",
             lost_text(Platform::Kick),
             Weight::NeedsYou,
-            Some(("Reconnect", "lost-kick")),
+            Some(("Link again", "lost-kick")),
         );
         self.note(ctx, "Title and category saved");
         self.notices.open = v == "open";
@@ -1207,22 +1187,17 @@ impl App {
         (now < last + length).then_some((last, length))
     }
 
-    /// Opens Settings at Accounts with the Twitch connect steps showing.
+    /// Where Twitch needs the streamer's OK: Moomu's page for allowing it when Moomu has one,
+    /// otherwise Settings at Accounts. Moomu is the only sign-in Moomu Control asks for.
     fn open_twitch_dialog(&mut self) {
+        if self.allow_url.is_some() {
+            self.allow_on_twitch();
+            return;
+        }
         self.close_platform_dialog();
         self.settings_open = true;
         self.pane = Pane::Accounts;
         self.set_query.clear();
-        self.twitch_dialog = true;
-    }
-
-    fn close_twitch_dialog(&mut self) {
-        self.twitch_dialog = false;
-        if self.tw_code.take().is_some() {
-            let b = self.backend.clone();
-            self.run(b.twitch_cancel());
-        }
-        self.tw_busy = false;
     }
 
     /// The name on the channel tag.

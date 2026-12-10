@@ -11,7 +11,7 @@ pub use streams::{lost_text, lost_text_for, PlatformAuth};
 use pine_core::public::{PublicViewers, SiteViewers};
 use pine_core::sr::{SongSettings, SongsView};
 use pine_core::moomu::{self, AlertState, LendError, Lent, LiveEvent, LiveStatus, MoomuChannel, MoomuClient};
-use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, DeviceCode, Health, TwitchClient, TwitchTokens};
+use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, Health, TwitchClient, TwitchTokens};
 use pine_core::{Activity, Error, Platform, PlatformStatus};
 use std::collections::HashMap;
 use serde_json::Value;
@@ -20,10 +20,6 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
-
-/// Moomu's own Twitch app. It is Public, so signing in needs nothing from the streamer but
-/// their approval on Twitch. Sign-ins made earlier with another app keep renewing with it.
-pub const TWITCH_CLIENT_ID: &str = "zkv57b65ecp9kuftahzss8btpeh9hb";
 
 pub const MOOMU_GONE: &str = "Moomu no longer accepts Moomu Control. Sign in again.";
 
@@ -158,8 +154,6 @@ pub enum Ev {
     AlertState(AlertState),
     MoomuCode(String),
     MoomuSignIn(Result<Option<String>, String>),
-    TwitchCode(DeviceCode),
-    TwitchSignIn(Result<String, String>),
     /// Song requests: what Spotify plays and the requests waiting. `None` when signed out.
     Sr(Option<SongsView>),
     MoomuUnauthorized,
@@ -211,7 +205,6 @@ pub struct Backend {
     moomu: RwLock<Option<MoomuSession>>,
     moomu_login: Mutex<Option<CancellationToken>>,
     twitch: RwLock<Option<TwitchSession>>,
-    twitch_login: Mutex<Option<CancellationToken>>,
     public_viewers: std::sync::OnceLock<PublicViewers>,
     site_viewers: std::sync::OnceLock<SiteViewers>,
     streams: RwLock<HashMap<Platform, streams::StreamSession>>,
@@ -231,7 +224,6 @@ impl Backend {
             moomu: RwLock::new(None),
             moomu_login: Mutex::new(None),
             twitch: RwLock::new(None),
-            twitch_login: Mutex::new(None),
             public_viewers: std::sync::OnceLock::new(),
             site_viewers: std::sync::OnceLock::new(),
             streams: RwLock::new(HashMap::new()),
@@ -896,50 +888,6 @@ impl Backend {
         }
         .await;
         self.send(Ev::Done { key: format!("replay:{id}"), result: r, ok_text: Some("Alert replayed".into()) });
-    }
-
-    pub async fn twitch_sign_in(self: Arc<Self>) {
-        let client_id = TWITCH_CLIENT_ID.to_string();
-        let http = match twitch::http_client() {
-            Ok(h) => h,
-            Err(e) => return self.send(Ev::TwitchSignIn(Err(e.to_string()))),
-        };
-        let code = match twitch::start_device_flow(&http, twitch::ID_BASE, &client_id).await {
-            Ok(c) => c,
-            Err(e) => return self.send(Ev::TwitchSignIn(Err(e.to_string()))),
-        };
-        let cancel = CancellationToken::new();
-        if let Some(old) = self.twitch_login.lock().await.replace(cancel.clone()) {
-            old.cancel();
-        }
-        if let Err(e) = open::that_detached(&code.verification_uri) {
-            log::warn!("could not open the browser: {e}");
-        }
-        self.send(Ev::TwitchCode(code.clone()));
-        let result = match twitch::finish_device_flow(&http, twitch::ID_BASE, &client_id, &code, &cancel).await {
-            Ok(tokens) => {
-                let login = tokens.login.clone();
-                match (secrets::save_twitch(&tokens), self.new_twitch_session(tokens)) {
-                    (Ok(()), Ok(s)) => {
-                        self.set_twitch(Some(s)).await;
-                        Ok(login)
-                    }
-                    (Err(e), _) | (_, Err(e)) => Err(e),
-                }
-            }
-            Err(e) => Err(e.to_string()),
-        };
-        let ok = result.is_ok();
-        self.send(Ev::TwitchSignIn(result));
-        if ok {
-            self.send_auth(None).await;
-        }
-    }
-
-    pub async fn twitch_cancel(self: Arc<Self>) {
-        if let Some(c) = self.twitch_login.lock().await.take() {
-            c.cancel();
-        }
     }
 
     pub async fn twitch_sign_out(self: Arc<Self>) {

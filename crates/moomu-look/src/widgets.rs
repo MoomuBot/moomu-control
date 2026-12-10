@@ -283,12 +283,13 @@ impl<'a> Key<'a> {
         self.pad = p;
         self
     }
-    /// A 32 tall key with a 16 icon and 14 type, as in Settings panels.
+    /// A 32 tall key with a 16 icon, 14 type and 12 each side, as in Settings panels and menus.
+    /// Moomu Chat's small keys and the site's `.btn.sm` keep the same proportions.
     pub fn small(mut self) -> Self {
         self.height = 32.0;
         self.icon_size = 16.0;
         self.font = tx(14.0, 400);
-        self.pad = 8.0;
+        self.pad = 12.0;
         self
     }
     pub fn width(mut self, w: f32) -> Self {
