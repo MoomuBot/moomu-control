@@ -270,7 +270,7 @@ impl MoomuClient {
     }
 }
 
-/// A Twitch or Kick token Moomu lends the streamer's own app. Moomu keeps the sign-in and
+/// A Twitch, Kick or YouTube token Moomu lends the streamer's own app. Moomu keeps the sign-in and
 /// renews it, so the app never holds a refresh token.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,6 +287,9 @@ pub struct Lent {
     /// When the token runs out, as Unix seconds.
     #[serde(default)]
     pub expires_at: Option<i64>,
+    /// What the platform allowed the token to do, when Moomu says.
+    #[serde(default)]
+    pub scopes: Vec<String>,
 }
 
 /// Why Moomu lent no token.

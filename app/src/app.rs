@@ -180,7 +180,6 @@ pub struct App {
     page: Page,
     prefs: Prefs,
     show: String,
-    twitch_client_id: String,
 
     auth: AuthState,
     restored: bool,
@@ -242,8 +241,8 @@ pub struct App {
     twitch_info: Option<ChannelInfo>,
     /// Kick's or YouTube's connect steps are open in Settings.
     plat_dialog: Option<Platform>,
-    plat_id: String,
-    plat_secret: String,
+    /// The open Kick sign-in asks Kick to allow title edits.
+    plat_edits: bool,
     /// The sign-in page that is waiting in the browser.
     plat_wait: Option<String>,
     plat_busy: bool,
@@ -274,7 +273,6 @@ pub struct App {
 const K_PAGE: &str = "page";
 const K_PREFS: &str = "prefs";
 const K_SHOW: &str = "activityShow";
-const K_CLIENT: &str = "twitchClientId";
 const K_LAYOUT: &str = "layout";
 
 impl App {
@@ -329,7 +327,6 @@ impl App {
                 theme: theme::Choice::from_key(&theme_key),
             },
             show,
-            twitch_client_id: get(K_CLIENT).unwrap_or_default(),
             auth: AuthState::default(),
             restored: false,
             signin_busy: false,
@@ -375,8 +372,7 @@ impl App {
             info_platform: Platform::Twitch,
             twitch_info: None,
             plat_dialog: None,
-            plat_id: String::new(),
-            plat_secret: String::new(),
+            plat_edits: false,
             plat_wait: None,
             plat_busy: false,
             moomu_lost: false,
@@ -410,8 +406,8 @@ impl App {
             login: Some("haruxee".into()),
             avatar: None,
         });
-        // MOOMU_CONTROL_DEMO_PROBLEM=1 shows an ended Twitch sign-in, =client one ended for
-        // a Client ID that is not Public, =scopes a missing permission, =offline an offline stream,
+        // MOOMU_CONTROL_DEMO_PROBLEM=1 shows an ended Twitch sign-in, =scopes a missing
+        // permission, =offline an offline stream,
         // =allow a sign-in Moomu keeps that waits for the streamer's OK on Twitch.
         let problem = std::env::var("MOOMU_CONTROL_DEMO_PROBLEM").ok();
         let health = match problem.as_deref() {
@@ -424,9 +420,7 @@ impl App {
         let live = problem.as_deref() != Some("offline");
         self.auth.twitch = Some(TwitchAuth {
             login: "haruxee".into(),
-            client_id: String::new(),
             health,
-            needs_public_client: problem.as_deref() == Some("client"),
             moomu: matches!(problem.as_deref(), None | Some("offline") | Some("allow")),
         });
         if problem.as_deref() == Some("allow") {
@@ -541,8 +535,8 @@ impl App {
                     platform: p,
                     name: name.into(),
                     lost: false,
-                    has_app: true,
                     moomu: p == Platform::Kick,
+                    can_edit: true,
                 });
                 self.streams.insert(
                     p,
@@ -1013,7 +1007,7 @@ impl App {
             .auth
             .twitch
             .as_ref()
-            .map(|t| (t.login.clone(), t.client_id.clone()));
+            .map(|t| t.login.clone());
         let platforms_before = std::mem::take(&mut self.auth.platforms);
         self.auth = a;
         self.restored = true;
@@ -1023,7 +1017,7 @@ impl App {
             .auth
             .twitch
             .as_ref()
-            .map(|t| (t.login.clone(), t.client_id.clone()));
+            .map(|t| t.login.clone());
         if account_before != account_after || features_before != self.missing_features() {
             self.scope_note_dismissed = false;
         }
@@ -1328,18 +1322,6 @@ impl App {
     /// Opens Settings at Accounts with the Twitch connect steps showing.
     fn open_twitch_dialog(&mut self) {
         self.close_platform_dialog();
-        if self.twitch_client_id.trim().is_empty() {
-            // Reconnecting uses the Client ID the sign-in was made with.
-            let current = self
-                .auth
-                .twitch
-                .as_ref()
-                .map(|t| t.client_id.clone())
-                .filter(|c| !c.is_empty());
-            self.twitch_client_id = current
-                .or_else(|| self.auth.default_twitch_client_id.clone())
-                .unwrap_or_default();
-        }
         self.settings_open = true;
         self.pane = Pane::Accounts;
         self.set_query.clear();
@@ -1754,7 +1736,6 @@ impl eframe::App for App {
         storage.set_string(K_PAGE, self.page.key().into());
         storage.set_string(K_PREFS, serde_json::json!({ "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.compact, "theme": self.prefs.theme.key() }).to_string());
         storage.set_string(K_SHOW, self.show.clone());
-        storage.set_string(K_CLIENT, self.twitch_client_id.clone());
         storage.set_string(K_LAYOUT, "2".into());
     }
 

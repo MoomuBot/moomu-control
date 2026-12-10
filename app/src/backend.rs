@@ -6,7 +6,7 @@
 mod streams;
 
 use crate::secrets;
-pub use streams::{built_in_app, lost_text, lost_text_for, PlatformAuth};
+pub use streams::{lost_text, lost_text_for, PlatformAuth};
 use pine_core::public::{PublicViewers, SiteViewers};
 use pine_core::sr::{SongSettings, SongsView};
 use pine_core::moomu::{self, AlertState, LendError, Lent, LiveEvent, LiveStatus, MoomuChannel, MoomuClient};
@@ -20,11 +20,9 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
-/// A Twitch Client ID baked in at build time, if any.
-const DEFAULT_TWITCH_CLIENT_ID: Option<&str> = match option_env!("CORTEX_TWITCH_CLIENT_ID") {
-    Some(id) => Some(id),
-    None => option_env!("PINE_TWITCH_CLIENT_ID"),
-};
+/// Moomu's own Twitch app. It is Public, so signing in needs nothing from the streamer but
+/// their approval on Twitch. Sign-ins made earlier with another app keep renewing with it.
+pub const TWITCH_CLIENT_ID: &str = "zkv57b65ecp9kuftahzss8btpeh9hb";
 
 pub const MOOMU_GONE: &str = "Moomu no longer accepts Moomu Control. Sign in again.";
 
@@ -79,7 +77,6 @@ pub struct AuthState {
     pub moomu: Option<MoomuChannel>,
     /// The Twitch sign-in, when there is one. This is the one place the window reads it from.
     pub twitch: Option<TwitchAuth>,
-    pub default_twitch_client_id: Option<String>,
     /// Kick and YouTube sign-ins, in that order, only those connected.
     pub platforms: Vec<PlatformAuth>,
 }
@@ -93,12 +90,7 @@ impl AuthState {
 #[derive(Clone, PartialEq)]
 pub struct TwitchAuth {
     pub login: String,
-    /// The Client ID it was made with, so reconnecting does not ask for it again.
-    pub client_id: String,
     pub health: Health,
-    /// Twitch ended the sign-in because the Client ID's type is not Public, so reconnecting
-    /// needs a new Client ID.
-    pub needs_public_client: bool,
     /// Moomu keeps this sign-in and renews it: nothing to reconnect here.
     pub moomu: bool,
 }
@@ -211,9 +203,10 @@ pub struct Backend {
     stream_login: Mutex<HashMap<Platform, CancellationToken>>,
     /// Waiting for the streamer's OK on Twitch, so Moomu can lend the token.
     allowing: Mutex<Option<CancellationToken>>,
-    /// The streamer disconnected the Kick sign-in Moomu lends, so it is not lent again
-    /// until the app starts again.
+    /// The streamer disconnected the Kick or YouTube sign-in Moomu lends, so it is not lent
+    /// again until the app starts again or they sign in to it here.
     kick_unlent: AtomicBool,
+    yt_unlent: AtomicBool,
 }
 
 impl Backend {
@@ -230,6 +223,7 @@ impl Backend {
             stream_login: Mutex::new(HashMap::new()),
             allowing: Mutex::new(None),
             kick_unlent: AtomicBool::new(false),
+            yt_unlent: AtomicBool::new(false),
         })
     }
 
@@ -244,16 +238,14 @@ impl Backend {
                 let t = c.tokens().await;
                 Some(TwitchAuth {
                     login: t.login,
-                    client_id: t.client_id,
                     health: c.health(),
-                    needs_public_client: c.needs_public_client(),
                     moomu: c.is_lent(),
                 })
             }
             None => None,
         };
         let platforms = self.platform_auths().await;
-        AuthState { moomu, twitch, default_twitch_client_id: DEFAULT_TWITCH_CLIENT_ID.map(str::to_string), platforms }
+        AuthState { moomu, twitch, platforms }
     }
 
     async fn send_auth(&self, notice: Option<String>) {
@@ -371,7 +363,7 @@ impl Backend {
             Err(LendError::Needs { code, url, .. }) if code == "needs_permission" => self.send(Ev::Allow(Some(url))),
             Err(e) => log::info!("Moomu lent no Twitch token: {e}"),
         }
-        self.lend_kick().await;
+        self.lend_platforms().await;
     }
 
     /// Opens Moomu's page for allowing the apps on Twitch, then waits for the OK and switches
@@ -412,7 +404,7 @@ impl Backend {
                         result: Ok(()),
                         ok_text: Some("Twitch stays signed in through Moomu now".into()),
                     });
-                    self.lend_kick().await;
+                    self.lend_platforms().await;
                     return;
                 }
                 Err(LendError::SignedOut) => return,
@@ -589,7 +581,7 @@ impl Backend {
             let own = secrets::load_twitch().ok().flatten().and_then(|t| self.new_twitch_session(t).ok());
             self.set_twitch(own).await;
         }
-        self.drop_lent_kick().await;
+        self.drop_lent_platforms().await;
         self.send(Ev::Sr(None));
         let notice = secrets::clear_moomu().err();
         self.send_auth(notice).await;
@@ -837,20 +829,14 @@ impl Backend {
         self.send(Ev::Done { key: format!("replay:{id}"), result: r, ok_text: Some("Alert replayed".into()) });
     }
 
-    pub async fn twitch_sign_in(self: Arc<Self>, client_id: String) {
-        let client_id = client_id.trim().to_string();
-        if client_id.is_empty() {
-            return self.send(Ev::TwitchSignIn(Err("Enter your Twitch application's Client ID first.".into())));
-        }
+    pub async fn twitch_sign_in(self: Arc<Self>) {
+        let client_id = TWITCH_CLIENT_ID.to_string();
         let http = match twitch::http_client() {
             Ok(h) => h,
             Err(e) => return self.send(Ev::TwitchSignIn(Err(e.to_string()))),
         };
         let code = match twitch::start_device_flow(&http, twitch::ID_BASE, &client_id).await {
             Ok(c) => c,
-            Err(Error::Http { status: 400, .. }) => {
-                return self.send(Ev::TwitchSignIn(Err("Twitch did not accept that Client ID. Check that the app's Client Type is Public.".into())))
-            }
             Err(e) => return self.send(Ev::TwitchSignIn(Err(e.to_string()))),
         };
         let cancel = CancellationToken::new();

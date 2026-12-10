@@ -2,9 +2,8 @@
 //! search across all of them.
 
 use super::*;
-use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align2, CornerRadius, Sense, Stroke, ViewportBuilder, ViewportClass, ViewportId,
+    CornerRadius, Sense, Stroke, ViewportBuilder, ViewportClass, ViewportId,
 };
 
 /// One row in Settings. Search runs over every row's label and description.
@@ -400,11 +399,7 @@ impl App {
                 ),
                 Some(t) if t.health == Health::Lost => (
                     format!("Sign-in ended for {}", t.login),
-                    Some(if t.needs_public_client {
-                        "Needs a Client ID of type Public".into()
-                    } else {
-                        "Twitch".into()
-                    }),
+                    Some("Twitch".into()),
                     false,
                 ),
                 Some(t) => {
@@ -518,10 +513,10 @@ impl App {
                 };
                 match self.auth.platform(p) {
                     _ if open => None,
-                    None => Some((Key::new("Connect").small(), connect)),
-                    Some(a) if a.lost => Some((Key::new("Reconnect").small().primary(), connect)),
-                    // Moomu's link reads the channel; the app's own sign-in can also edit it.
-                    Some(a) if a.moomu => Some((Key::new("Allow edits").small(), connect)),
+                    None => Some((Key::new("Sign in").small(), connect)),
+                    Some(a) if a.lost => Some((Key::new("Sign in again").small().primary(), connect)),
+                    // Kick asks once before Moomu may change the title and category.
+                    Some(a) if !a.can_edit => Some((Key::new("Allow title edits").small(), "kick-edits")),
                     Some(_) => Some((Key::new("Disconnect").small().quiet(), out)),
                 }
             }
@@ -679,6 +674,7 @@ impl App {
             "tw-out" => self.run(b.twitch_sign_out()),
             "kick-connect" => self.open_platform_dialog(Platform::Kick),
             "yt-connect" => self.open_platform_dialog(Platform::YouTube),
+            "kick-edits" => self.open_platform_ask(Platform::Kick, true),
             "kick-out" => self.run(b.platform_sign_out(Platform::Kick)),
             "yt-out" => self.run(b.platform_sign_out(Platform::YouTube)),
             "reload" => {
@@ -706,7 +702,7 @@ impl App {
         };
         match self.pane {
             Pane::Accounts => {
-                note(&mut y, "While you are signed in to Moomu, Moomu keeps the Twitch and Kick sign-ins and renews them, so they stay signed in here for good.", pl.muted);
+                note(&mut y, "While you are signed in to Moomu, Moomu keeps the Twitch, Kick and YouTube sign-ins and renews them, so they stay signed in here for good.", pl.muted);
                 note(&mut y, "Twitch lets Moomu Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted);
                 note(&mut y, "Kick and YouTube add their live status, viewers and counts to Home, and Stream info can change their title and category too. TikTok has no public LIVE API yet, so it can't be connected.", pl.muted);
             }
@@ -745,137 +741,41 @@ impl App {
 
     // ---------- Connecting Twitch ----------
 
-    /// The parts of the connect steps, laid out once for measuring and painting.
-    fn connect_parts(
-        &self,
-        p: &egui::Painter,
-        w: f32,
-    ) -> (Arc<egui::Galley>, Vec<Arc<egui::Galley>>, bool) {
-        let pl = *pal();
-        // Reconnecting an existing sign-in keeps its Client ID, so the setup steps are left out,
-        // unless Twitch refused that Client ID's type: then a new, Public one is needed.
-        let wrong_type = self.auth.twitch.as_ref().is_some_and(|t| t.needs_public_client);
-        let reconnect = self.auth.twitch.is_some() && !wrong_type && !self.twitch_client_id.trim().is_empty();
-        let intro = if reconnect {
-            "Approve Moomu Control on Twitch again. Your Client ID is filled in below."
-        } else if wrong_type {
-            "Twitch only keeps Moomu Control signed in with a Public app. Make a new one and use its Client ID."
+    /// The line above the sign-in key.
+    fn connect_intro(&self, p: &egui::Painter, w: f32) -> Arc<egui::Galley> {
+        let text = if self.auth.twitch.is_some() {
+            "Approve Moomu Control on Twitch again. It stays signed in after that."
         } else {
-            "Connect once with a free Twitch app Client ID."
+            "Sign in with Twitch once. Moomu Control stays signed in after that."
         };
-        let intro = w::para(p, intro, tx(14.0, 400), pl.ink2, w, 0);
-        let steps: Vec<Vec<(&str, bool, bool)>> = if reconnect {
-            Vec::new()
-        } else {
-            vec![
-                vec![
-                    ("Register an app at ", false, false),
-                    ("dev.twitch.tv/console/apps", false, true),
-                    (".", false, false),
-                ],
-                vec![
-                    ("Set Client Type to ", false, false),
-                    ("Public", true, false),
-                    (
-                        ". For the redirect URL, use http://localhost.",
-                        false,
-                        false,
-                    ),
-                ],
-                vec![("Paste the Client ID below.", false, false)],
-            ]
-        };
-        let steps = steps
-            .into_iter()
-            .map(|parts| {
-                let mut job = LayoutJob::default();
-                for (t, bold, link) in parts {
-                    let color = if link || bold { pl.ink } else { pl.ink2 };
-                    job.append(
-                        t,
-                        0.0,
-                        w::fmt(tx(14.0, if bold || link { 500 } else { 400 }), color),
-                    );
-                }
-                job.wrap.max_width = w - 32.0;
-                p.layout_job(job)
-            })
-            .collect();
-        (intro, steps, reconnect)
+        w::para(p, text, tx(14.0, 400), pal().ink2, w, 0)
     }
 
     fn connect_height(&self, ui: &egui::Ui, w: f32) -> f32 {
-        let (intro, steps, _) = self.connect_parts(ui.painter(), w - 32.0);
-        let steps_h: f32 = steps.iter().map(|g| g.size().y.max(20.0) + 8.0).sum();
+        let intro = self.connect_intro(ui.painter(), w - 32.0);
         let code_h = if self.tw_code.is_some() {
             16.0 + 20.0 + 8.0 + 40.0 + 8.0 + 44.0
         } else {
             0.0
         };
-        intro.size().y + 16.0 + steps_h + 20.0 + 8.0 + 44.0 + 16.0 + 44.0 + code_h + 16.0
+        intro.size().y + 16.0 + 44.0 + code_h + 16.0
     }
 
     fn connect_flow(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32) {
         let pl = *pal();
         let p = ui.painter().clone();
-        let (intro, steps, _) = self.connect_parts(&p, w);
+        let intro = self.connect_intro(&p, w);
         let mut y = y0;
         let ih = intro.size().y;
         p.galley(pos2(x, y), intro, pl.ink2);
         y += ih + 16.0;
-        for (i, g) in steps.into_iter().enumerate() {
-            let n = Rect::from_min_size(pos2(x, y), vec2(20.0, 20.0));
-            p.rect_filled(n, R_SM, pl.barh);
-            p.text(
-                n.center(),
-                Align2::CENTER_CENTER,
-                (i + 1).to_string(),
-                mo(13.0, 500),
-                pl.ink,
-            );
-            let gh = g.size().y.max(20.0);
-            let gr = Rect::from_min_size(pos2(x + 32.0, y), g.size());
-            p.galley(gr.min, g, pl.ink);
-            if i == 0 {
-                let resp = ui
-                    .interact(gr, Id::unique("tw-console-link"), Sense::click())
-                    .on_hover_text("Opens in your browser");
-                w::hand(ui, &resp);
-                if resp.clicked() {
-                    let _ = open::that_detached("https://dev.twitch.tv/console/apps");
-                }
-            }
-            y += gh + 8.0;
-        }
-        w::galley_in(
-            &p,
-            x,
-            y,
-            20.0,
-            w::line(&p, "Client ID", tx(13.0, 400), pl.muted, w),
-        );
-        y += 20.0 + 8.0;
-        w::field(
-            ui,
-            &self.icons,
-            Rect::from_min_size(pos2(x, y), vec2(w, 44.0)),
-            Id::unique("tw-client-id"),
-            &mut self.twitch_client_id,
-            w::FieldOpts {
-                hint: "a1b2c3d4…",
-                mono: true,
-                enabled: !self.tw_busy,
-                ..Default::default()
-            },
-        );
-        y += 44.0 + 16.0;
         let go = Key::new(if self.tw_busy {
             "Waiting for Twitch…"
         } else {
-            "Continue on Twitch"
+            "Sign in with Twitch"
         })
         .primary()
-        .enabled(!self.tw_busy && !self.twitch_client_id.trim().is_empty());
+        .enabled(!self.tw_busy);
         let gw = go.measure(ui).x;
         if go
             .show_at(
@@ -888,8 +788,7 @@ impl App {
         {
             self.tw_busy = true;
             let b = self.backend.clone();
-            let id = self.twitch_client_id.trim().to_string();
-            self.run(b.twitch_sign_in(id));
+            self.run(b.twitch_sign_in());
         }
         let cancel = Key::new("Cancel").quiet();
         let cw = cancel.measure(ui).x;
