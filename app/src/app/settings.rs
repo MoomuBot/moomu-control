@@ -21,10 +21,11 @@ enum Row {
     Version,
 }
 
+// The platforms in alphabetical order: none of them is the main one.
 const ROWS: [Row; 10] = [
     Row::Moomu,
-    Row::Twitch,
     Row::Kick,
+    Row::Twitch,
     Row::YouTube,
     Row::Theme,
     Row::AdBar,
@@ -74,7 +75,7 @@ const PANES: [(Pane, &str, &str, &str); 3] = [
         Pane::Accounts,
         "Accounts",
         "user",
-        "The Moomu, Twitch, Kick and YouTube sign-ins this app uses.",
+        "The Moomu, Kick, Twitch and YouTube sign-ins this app uses.",
     ),
     (
         Pane::Display,
@@ -374,6 +375,7 @@ impl App {
                 )
             }
             Row::Twitch => match &self.auth.twitch {
+                None if self.auth.moomu.is_some() && self.twitch_link.is_some() => ("Twitch".into(), Some("Not linked".into()), false),
                 None if self.auth.moomu.is_some() => ("Twitch".into(), Some("Waiting for Moomu".into()), false),
                 None => ("Twitch".into(), Some("Not linked".into()), false),
                 Some(t) if t.moomu && (t.health == Health::Lost || self.allow_url.is_some()) => (
@@ -483,6 +485,7 @@ impl App {
             // Moomu keeps Twitch: the only step left to the streamer is Twitch's OK.
             Row::Twitch => match &self.auth.twitch {
                 _ if self.allow_url.is_some() => Some((Key::new("Allow on Twitch").small().primary(), "tw-allow")),
+                None if self.auth.moomu.is_some() && self.twitch_link.is_some() => Some((Key::new("Link").small(), "tw-link")),
                 // A sign-in from before Moomu kept them, on this computer alone.
                 Some(t) if !t.moomu => Some((Key::new("Sign out").small().quiet(), "tw-out")),
                 _ => None,
@@ -653,6 +656,7 @@ impl App {
                 self.run(b.moomu_sign_in());
             }
             "tw-allow" => self.allow_on_twitch(),
+            "tw-link" => self.link_twitch(),
             "tw-out" => self.run(b.twitch_sign_out()),
             "kick-connect" => self.open_platform_dialog(Platform::Kick),
             "yt-connect" => self.open_platform_dialog(Platform::YouTube),
@@ -684,9 +688,8 @@ impl App {
         };
         match self.pane {
             Pane::Accounts => {
-                note(&mut y, "Moomu keeps the Twitch, Kick and YouTube sign-ins and renews them, for Moomu Control and Moomu Chat. Link a platform once and it stays signed in here for good.", pl.muted);
-                note(&mut y, "Twitch lets Moomu Control change your title and category, read your viewer count straight from Twitch, and count down to and snooze ad breaks.", pl.muted);
-                note(&mut y, "Kick and YouTube add their live status, viewers and counts to Home, and Stream info can change their title and category too. TikTok has no public LIVE API yet, so it can't be connected.", pl.muted);
+                note(&mut y, "Moomu keeps the Kick, Twitch and YouTube sign-ins and renews them, for Moomu Control and Moomu Chat. Link a platform once and it stays signed in here for good. None of them is required.", pl.muted);
+                note(&mut y, "Each linked platform adds its live status, viewers and counts to Home, and Stream info can change its title and category. Twitch also counts down to and snoozes ad breaks. TikTok has no public LIVE API yet, so it can't be connected.", pl.muted);
             }
             Pane::Display => {
                 y += 16.0;

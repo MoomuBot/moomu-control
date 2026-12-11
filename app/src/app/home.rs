@@ -29,7 +29,9 @@ impl App {
     pub(super) fn home(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32, vis: Rect) -> f32 {
         let mut y = y0;
         y += self.stats(ui, x, y, w);
-        if self.prefs.adbar {
+        // Ad breaks are Twitch's alone: a channel without Twitch has no bar for them.
+        let twitch_gone = self.auth.moomu.is_some() && self.auth.twitch.is_none();
+        if self.prefs.adbar && !twitch_gone {
             y += 16.0;
             y += self.adbar(ui, x, y, w);
         }
@@ -98,7 +100,7 @@ impl App {
             let text = if (!v.loaded || v.failed.is_some()) && !others_on {
                 "Checking…".to_string()
             } else if v.no_channel && !others_on {
-                "No Twitch channel on this account".to_string()
+                "No platform linked yet".to_string()
             } else {
                 match self.last_end.or_else(|| self.feed_time("stream.offline")) {
                     Some(t) => format!("Last live {}", format::ago_words(now - t)),

@@ -160,6 +160,9 @@ pub enum Ev {
     /// Moomu can keep Twitch signed in for good once the streamer allows it, at this page.
     /// `None` once that is done or no longer asked.
     Allow(Option<String>),
+    /// Twitch is not linked to this Moomu channel: Moomu's page for linking it, or `None`
+    /// once it is linked or no longer offered. No platform is required.
+    TwitchLink(Option<String>),
     /// A button's work finished: its key, and the error if any.
     Done { key: String, result: Result<(), String>, ok_text: Option<String> },
     Update(Result<UpdateInfo, String>, bool),
@@ -322,7 +325,8 @@ impl Backend {
         });
     }
 
-    /// The Moomu sign-in's client, channel key and Twitch login, when signed in.
+    /// The Moomu sign-in's client, channel key and Twitch login, when signed in. The login is
+    /// known here only for a channel made with Twitch; Moomu sends it with the token otherwise.
     async fn moomu_parts(&self) -> Option<(MoomuClient, String, String)> {
         let guard = self.moomu.read().await;
         let s = guard.as_ref()?;
@@ -359,23 +363,30 @@ impl Backend {
         Ok(TwitchSession { client, watch })
     }
 
-    /// Use the Twitch and Kick tokens Moomu lends, when it does. Called once Moomu is signed in.
+    /// Use the Kick, Twitch and YouTube tokens Moomu lends, for whichever the channel has
+    /// linked. None is required. Called once Moomu is signed in.
     async fn use_moomu(self: &Arc<Self>) {
         let Some((moomu, key, login)) = self.moomu_parts().await else { return };
-        match self.lent_twitch_session(moomu, key, login).await {
-            Ok(s) => {
-                self.set_twitch(Some(s)).await;
-                self.send(Ev::Allow(None));
+        let twitch = async {
+            match self.lent_twitch_session(moomu, key, login).await {
+                Ok(s) => {
+                    self.set_twitch(Some(s)).await;
+                    self.send(Ev::Allow(None));
+                    self.send(Ev::TwitchLink(None));
+                }
+                // Keep the app's own sign-in, if any, until the streamer allows it.
+                Err(LendError::Needs { code, url, .. }) if code == "needs_permission" => self.send(Ev::Allow(Some(url))),
+                // The channel was made with another platform and has no Twitch: offer the link.
+                Err(LendError::Needs { code, url, .. }) if code == "not_linked" => self.send(Ev::TwitchLink(Some(url))),
+                Err(e) => log::info!("Moomu lent no Twitch token: {e}"),
             }
-            // Keep the app's own sign-in, if any, until the streamer allows it.
-            Err(LendError::Needs { code, url, .. }) if code == "needs_permission" => self.send(Ev::Allow(Some(url))),
-            Err(e) => log::info!("Moomu lent no Twitch token: {e}"),
-        }
-        self.lend_platforms().await;
+        };
+        tokio::join!(twitch, self.lend_platforms());
     }
 
-    /// Opens Moomu's page for allowing the apps on Twitch, then waits for the OK and switches
-    /// to the token Moomu lends. Only pages on Moomu are opened.
+    /// Opens Moomu's page for allowing the apps on Twitch, or for linking Twitch to the
+    /// channel, then waits for the OK and switches to the token Moomu lends. Only pages on
+    /// Moomu are opened.
     pub async fn allow_on_twitch(self: Arc<Self>, url: String) {
         let ours = [moomu::BASE, moomu::OLD_BASE].iter().any(|b| url.starts_with(&format!("{b}/")));
         if !ours {
@@ -406,6 +417,7 @@ impl Backend {
                     }
                     self.set_twitch(Some(s)).await;
                     self.send(Ev::Allow(None));
+                    self.send(Ev::TwitchLink(None));
                     self.send_auth(None).await;
                     self.send(Ev::Done {
                         key: "allow".into(),
