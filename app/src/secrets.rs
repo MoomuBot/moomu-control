@@ -1,14 +1,13 @@
 //! Tokens live in the operating system's credential store (Windows Credential Manager,
 //! macOS Keychain, Secret Service on Linux), never in plain files.
-
-use pine_core::oauth::OAuthTokens;
-use pine_core::twitch::TwitchTokens;
-use pine_core::Platform;
+//! Moomu Control keeps only its Moomu sign-in here: Moomu keeps the Kick, Twitch and YouTube
+//! sign-ins and lends them.
 
 // Kept from when the app was called Pine, so saved sign-ins survive the rename.
 const SERVICE: &str = "app.pine.desktop";
 /// Saved by older versions that signed in to StreamElements; removed on start.
 const SE_JWT: &str = "streamelements-jwt";
+/// Where older versions kept their own Twitch sign-in.
 const TWITCH: &str = "twitch-tokens";
 const MOOMU: &str = "sylva-token";
 
@@ -41,19 +40,6 @@ pub fn clear_se_jwt() -> Result<(), String> {
     delete(SE_JWT)
 }
 
-pub fn load_twitch() -> Result<Option<TwitchTokens>, String> {
-    Ok(read(TWITCH)?.and_then(|s| serde_json::from_str(&s).ok()))
-}
-
-pub fn save_twitch(t: &TwitchTokens) -> Result<(), String> {
-    let s = serde_json::to_string(t).map_err(|e| e.to_string())?;
-    write(TWITCH, &s)
-}
-
-pub fn clear_twitch() -> Result<(), String> {
-    delete(TWITCH)
-}
-
 pub fn load_moomu() -> Result<Option<String>, String> {
     read(MOOMU)
 }
@@ -66,20 +52,17 @@ pub fn clear_moomu() -> Result<(), String> {
     delete(MOOMU)
 }
 
-/// Where a Kick or YouTube sign-in is kept: `kick-tokens` or `youtube-tokens`.
-fn platform_entry(p: Platform) -> String {
-    format!("{}-tokens", p.key())
-}
+/// Kick, Twitch and YouTube sign-ins that older versions made on this computer, before Moomu
+/// kept them. Moomu Control now uses only the sign-ins Moomu lends.
+const OLD_SIGN_INS: [&str; 3] = [TWITCH, "kick-tokens", "youtube-tokens"];
 
-pub fn load_platform(p: Platform) -> Result<Option<OAuthTokens>, String> {
-    Ok(read(&platform_entry(p))?.and_then(|s| serde_json::from_str(&s).ok()))
-}
-
-pub fn save_platform(p: Platform, t: &OAuthTokens) -> Result<(), String> {
-    let s = serde_json::to_string(t).map_err(|e| e.to_string())?;
-    write(&platform_entry(p), &s)
-}
-
-pub fn clear_platform(p: Platform) -> Result<(), String> {
-    delete(&platform_entry(p))
+/// Removes the sign-ins older versions made on this computer, so a platform that ended one
+/// can't warn about it again. Moomu's own sign-in stays. Quiet: an entry that can't be removed
+/// is only logged, and is never read again.
+pub fn forget_old_sign_ins() {
+    for name in OLD_SIGN_INS {
+        if let Err(e) = delete(name) {
+            log::warn!("{name}: {e}");
+        }
+    }
 }

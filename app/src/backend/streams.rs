@@ -1,12 +1,11 @@
 //! Kick and YouTube: their sign-ins, where each stream stands, and the title and category.
-//! Moomu keeps the Kick and YouTube sign-ins and lends their tokens; sign-ins this computer
-//! made itself before keep working until the platform ends them. Twitch is in `backend.rs`.
+//! Moomu keeps the Kick and YouTube sign-ins and lends their tokens; this computer keeps none
+//! of its own. Twitch is in `backend.rs`.
 
 use super::{Backend, Ev};
 use pine_core::moomu::{self, LendError, Lent, MoomuClient};
 use std::sync::atomic::Ordering;
-use crate::secrets;
-use pine_core::oauth::{self, AppCreds, OAuthTokens, SaveHook};
+use pine_core::oauth::{self, AppCreds, OAuthTokens};
 use pine_core::twitch::Category;
 use pine_core::youtube::YoutubeClient;
 use pine_core::kick::KickClient;
@@ -84,15 +83,11 @@ fn platform_err(p: Platform, c: Option<&Client>, e: Error) -> String {
 
 /// Why a sign-in ended, as the bell says it.
 pub fn lost_text_for(a: &PlatformAuth) -> String {
-    if a.moomu {
-        format!("{} stopped accepting Moomu's sign-in. Link {} again in Settings > Accounts.", a.platform.name(), a.platform.name())
-    } else {
-        lost_text(a.platform)
-    }
+    lost_text(a.platform)
 }
 
 pub fn lost_text(p: Platform) -> String {
-    format!("{} ended Moomu Control's sign-in. Link {} again in Settings > Accounts.", p.name(), p.name())
+    format!("{} stopped accepting Moomu's sign-in. Link {} again in Settings > Accounts.", p.name(), p.name())
 }
 
 fn connect_first(p: Platform) -> String {
@@ -122,39 +117,6 @@ impl Backend {
         self.streams.read().await.get(&p).map(|s| s.client.clone())
     }
 
-    fn new_stream_session(self: &Arc<Self>, p: Platform, tokens: OAuthTokens) -> Result<StreamSession, String> {
-        let current = CancellationToken::new();
-        let gate = current.clone();
-        let on_save: SaveHook = Box::new(move |t: &OAuthTokens| {
-            if gate.is_cancelled() {
-                return;
-            }
-            if let Err(e) = secrets::save_platform(p, t) {
-                log::warn!("{}: {e}", p.name());
-            }
-        });
-        let client = match p {
-            Platform::Kick => Client::Kick(KickClient::new(tokens, Some(on_save)).map_err(|e| e.to_string())?),
-            Platform::YouTube => Client::YouTube(YoutubeClient::new(tokens, Some(on_save)).map_err(|e| e.to_string())?),
-            Platform::Twitch => return Err("Twitch has its own sign-in.".into()),
-        };
-        let me = Arc::downgrade(self);
-        let gate = current.clone();
-        client.session().on_change(move || {
-            if gate.is_cancelled() {
-                return;
-            }
-            if let Some(b) = Weak::upgrade(&me) {
-                tokio::spawn(async move {
-                    // The platform ended this computer's own sign-in: Moomu's keeps it working.
-                    let _ = b.lend_platform(p, false).await;
-                    b.send_auth(None).await
-                });
-            }
-        });
-        Ok(StreamSession { client: Arc::new(client), current, kick_edits: false })
-    }
-
     fn unlent(&self, p: Platform) -> &std::sync::atomic::AtomicBool {
         match p {
             Platform::YouTube => &self.yt_unlent,
@@ -162,8 +124,7 @@ impl Backend {
         }
     }
 
-    /// Use the Kick and YouTube tokens Moomu lends, where this computer has no working
-    /// sign-in of its own.
+    /// Use the Kick and YouTube tokens Moomu lends, where none is in use yet.
     pub(super) async fn lend_platforms(self: &Arc<Self>) {
         for p in [Platform::Kick, Platform::YouTube] {
             if let Err(e) = self.lend_platform(p, false).await {
@@ -172,8 +133,8 @@ impl Backend {
         }
     }
 
-    /// Use the token Moomu lends for `p`. Unless `replace`, a working sign-in already here
-    /// stays, and a platform signed out on this computer stays signed out.
+    /// Use the token Moomu lends for `p`. Unless `replace`, one already working here stays,
+    /// and a platform signed out on this computer stays signed out.
     async fn lend_platform(self: &Arc<Self>, p: Platform, replace: bool) -> Result<String, LendError> {
         if !replace {
             if self.unlent(p).load(Ordering::SeqCst) {
@@ -225,31 +186,24 @@ impl Backend {
         Ok(name)
     }
 
-    /// Stop using the tokens Moomu lends, and go back to this computer's own sign-ins, if any.
+    /// Stop using the tokens Moomu lends.
     pub(super) async fn drop_lent_platforms(self: &Arc<Self>) {
         for p in [Platform::Kick, Platform::YouTube] {
             self.drop_lent(p).await;
         }
     }
 
-    /// Stop using the token Moomu lends for `p`, going back to this computer's own sign-in, if
-    /// any. Returns whether it was in use.
+    /// Stop using the token Moomu lends for `p`. Returns whether it was in use.
     async fn drop_lent(self: &Arc<Self>, p: Platform) -> bool {
         let lent = self.stream_client(p).await.is_some_and(|c| c.session().is_lent());
-        if !lent {
-            return false;
+        if lent {
+            self.set_stream(p, None).await;
         }
-        let own = secrets::load_platform(p)
-            .ok()
-            .flatten()
-            .and_then(|t| self.new_stream_session(p, t).ok());
-        self.set_stream(p, own).await;
-        true
+        lent
     }
 
     /// Moomu says `key` (kick, youtube) was linked or unlinked on moomu.live: Settings, Home and
-    /// Stream info follow at once. A working sign-in of this computer's own stays, and a platform
-    /// signed out here stays signed out.
+    /// Stream info follow at once. A platform signed out here stays signed out.
     pub(super) async fn platform_changed(self: &Arc<Self>, key: &str, linked: bool) {
         let p = match key {
             "kick" => Platform::Kick,
@@ -261,8 +215,7 @@ impl Backend {
             if self.unlent(p).load(Ordering::SeqCst) || self.stream_login.lock().await.get(&p).is_some_and(|c| !c.is_cancelled()) {
                 return;
             }
-            let own = self.stream_client(p).await.is_some_and(|c| !c.session().is_lent() && !c.session().is_lost());
-            if let Err(e) = self.lend_platform(p, !own).await {
+            if let Err(e) = self.lend_platform(p, true).await {
                 log::info!("Moomu lent no {} token after linking: {e}", p.name());
             }
         } else if self.drop_lent(p).await {
@@ -293,25 +246,6 @@ impl Backend {
         if let Some(s) = session {
             map.insert(p, s);
         }
-    }
-
-    /// Restores the saved Kick and YouTube sign-ins. A notice if one could not be read.
-    pub(super) async fn restore_streams(self: &Arc<Self>) -> Option<String> {
-        let mut notice = None;
-        for p in [Platform::Kick, Platform::YouTube] {
-            if self.streams.read().await.contains_key(&p) {
-                continue;
-            }
-            match secrets::load_platform(p) {
-                Ok(Some(t)) => match self.new_stream_session(p, t) {
-                    Ok(s) => self.set_stream(p, Some(s)).await,
-                    Err(e) => notice = notice.or(Some(e)),
-                },
-                Ok(None) => {}
-                Err(e) => notice = notice.or(Some(e)),
-            }
-        }
-        notice
     }
 
     /// Reads where the stream stands on `p`. Quietly nothing when it is not connected.
@@ -348,7 +282,7 @@ impl Backend {
         let ready = |l: &Lent| !edits || l.scopes.iter().any(|s| s == KICK_EDIT_SCOPE);
         let edits_page = format!("{}/app/platforms?connect=kick-edits", moomu.base());
         let url = match moomu.lend(&key, p.key(), false).await {
-            Ok(l) if ready(&l) => return self.use_lent_here(p, moomu, key, l).await,
+            Ok(l) if ready(&l) => return self.use_lent(p, moomu, key, l).await,
             Ok(_) => edits_page,
             Err(LendError::Needs { url, .. }) if edits => {
                 if url.is_empty() { edits_page } else { url }
@@ -385,21 +319,12 @@ impl Backend {
                         return Err("Stopped.".into());
                     }
                     self.stream_login.lock().await.remove(&p);
-                    return self.use_lent_here(p, moomu, key, l).await;
+                    return self.use_lent(p, moomu, key, l).await;
                 }
                 Err(LendError::SignedOut) => return Err(super::MOOMU_GONE.into()),
                 _ => {}
             }
         }
-    }
-
-    /// Use what Moomu lent from now on, in place of any sign-in this computer made itself.
-    async fn use_lent_here(self: &Arc<Self>, p: Platform, moomu: MoomuClient, key: String, lent: Lent) -> Result<String, String> {
-        let name = self.use_lent(p, moomu, key, lent).await?;
-        if let Err(e) = secrets::clear_platform(p) {
-            log::warn!("{}: {e}", p.name());
-        }
-        Ok(name)
     }
 
     pub async fn platform_cancel(self: Arc<Self>, p: Platform) {
@@ -408,23 +333,15 @@ impl Backend {
         }
     }
 
-    /// Disconnects `p`, ending the sign-in on the platform's side too.
+    /// Stops using `p` on this computer until it is signed in again. Moomu keeps the link.
     pub async fn platform_sign_out(self: Arc<Self>, p: Platform) {
         let old = self.streams.write().await.remove(&p);
         if let Some(s) = old {
             s.current.cancel();
-            if s.client.session().is_lent() {
-                // Moomu's link stays; this computer just stops using it.
-                self.unlent(p).store(true, Ordering::SeqCst);
-                return self.send_auth(None).await;
-            }
-            match s.client.as_ref() {
-                Client::Kick(k) => k.revoke().await,
-                Client::YouTube(y) => y.revoke().await,
-            }
+            // Moomu's link stays; this computer just stops using it.
+            self.unlent(p).store(true, Ordering::SeqCst);
         }
-        let notice = secrets::clear_platform(p).err();
-        self.send_auth(notice).await;
+        self.send_auth(None).await;
     }
 
     pub(super) async fn platform_categories(&self, p: Platform, query: &str) -> Result<Vec<Category>, String> {
