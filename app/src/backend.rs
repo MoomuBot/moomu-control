@@ -33,18 +33,20 @@ fn moomu_err(e: Error) -> String {
 
 /// How often song requests are read again while Moomu's feed is up.
 const SONGS_REFRESH: Duration = Duration::from_secs(10);
-pub const TWITCH_LOST: &str = "Twitch ended Moomu Control's sign-in. Sign in to Moomu again in Settings > Accounts.";
 const CONNECT_TWITCH: &str = "Sign in to Moomu first, in Settings > Accounts.";
 /// A sign-in Moomu keeps stopped because Twitch needs the streamer's OK for the apps.
 pub const TWITCH_ALLOW: &str = "Twitch needs your OK once. Open the bell and press Allow on Twitch.";
 /// How long Moomu Control looks for the streamer's OK after opening the page for it.
 const ALLOW_WAIT: Duration = Duration::from_secs(10 * 60);
 const ALLOW_EVERY: Duration = Duration::from_secs(4);
+/// How long, and how often, Moomu Control tries Moomu again when it can't be reached at start.
+const MOOMU_RETRY_FOR: Duration = Duration::from_secs(30 * 60);
+const MOOMU_RETRY_EVERY: Duration = Duration::from_secs(20);
 
 /// A plain message for a failed Twitch request.
 fn twitch_err(c: &TwitchClient, e: Error) -> String {
     if c.is_lost() {
-        return if c.is_lent() { TWITCH_ALLOW.into() } else { TWITCH_LOST.into() };
+        return TWITCH_ALLOW.into();
     }
     if twitch::is_missing_scope(&e) {
         return "Twitch has not allowed this yet. Allow it on Twitch from Settings > Accounts.".into();
@@ -276,43 +278,6 @@ impl Backend {
         self.twitch_client().await.filter(|c| !c.is_lost())
     }
 
-    /// A Twitch session whose client saves refreshed tokens and tells the window when its
-    /// health changes, both only while it is the current session: a replaced or disconnected
-    /// client finishing a request late must not write its old tokens back.
-    fn new_twitch_session(self: &Arc<Self>, tokens: TwitchTokens) -> Result<TwitchSession, String> {
-        let watch = CancellationToken::new();
-        let current = watch.clone();
-        let client = TwitchClient::new(
-            tokens,
-            Some(Box::new(move |t: &TwitchTokens| {
-                if current.is_cancelled() {
-                    return;
-                }
-                if let Err(e) = secrets::save_twitch(t) {
-                    log::warn!("Twitch: {e}");
-                }
-            })),
-        )
-        .map_err(|e| e.to_string())?;
-        // Refresh tokens work once: read what is saved now before refreshing, in case another
-        // copy of Moomu Control used the saved one first.
-        let current = watch.clone();
-        client.on_load(move || {
-            if current.is_cancelled() {
-                return None;
-            }
-            match secrets::load_twitch() {
-                Ok(t) => t,
-                Err(e) => {
-                    log::warn!("Twitch: {e}");
-                    None
-                }
-            }
-        });
-        self.tell_changes(&client, &watch);
-        Ok(TwitchSession { client, watch })
-    }
-
     /// Tell the window when `client`'s health or login changes, while it is current.
     fn tell_changes(self: &Arc<Self>, client: &TwitchClient, watch: &CancellationToken) {
         let me = Arc::downgrade(self);
@@ -376,7 +341,6 @@ impl Backend {
                     self.send(Ev::Allow(None));
                     self.send(Ev::TwitchLink(None));
                 }
-                // Keep the app's own sign-in, if any, until the streamer allows it.
                 Err(LendError::Needs { code, url, .. }) if code == "needs_permission" => self.send(Ev::Allow(Some(url))),
                 // The channel was made with another platform and has no Twitch: offer the link.
                 Err(LendError::Needs { code, url, .. }) if code == "not_linked" => self.send(Ev::TwitchLink(Some(url))),
@@ -387,7 +351,7 @@ impl Backend {
     }
 
     /// Twitch was switched off or on on moomu.live: let go of the Twitch sign-in Moomu lends,
-    /// or ask for it again. An own sign-in from Settings stays.
+    /// or ask for it again.
     async fn twitch_switched(self: &Arc<Self>, on: bool) {
         if !on {
             let lent = self.twitch.read().await.as_ref().is_some_and(|s| s.client.is_lent());
@@ -548,20 +512,26 @@ impl Backend {
         Ok(())
     }
 
-    /// Restores saved sign-ins. Called once at start.
+    /// Restores the Moomu sign-in and uses what it lends. Called once at start.
     pub async fn restore(self: Arc<Self>) {
         let mut notice = None;
         let _ = secrets::clear_se_jwt();
+        // Moomu keeps the platform sign-ins now. Ones an older version made here are dropped
+        // unread: when a platform ended one, it only ever brought a "signed out" warning.
+        secrets::forget_old_sign_ins();
         if self.moomu.read().await.is_none() {
             match secrets::load_moomu() {
-                Ok(Some(token)) => match MoomuClient::connect(token).await {
+                Ok(Some(token)) => match MoomuClient::connect(token.clone()).await {
                     Ok(client) => match self.open_moomu(client).await {
                         Ok(()) => {}
                         Err(e) if e.is_unauthorized() => {
                             let _ = secrets::clear_moomu();
                             notice = Some(MOOMU_GONE.to_string());
                         }
-                        Err(e) => notice = Some(format!("Could not reach Moomu: {e}")),
+                        Err(e) => {
+                            notice = Some(format!("Could not reach Moomu: {e}"));
+                            tokio::spawn(Arc::clone(&self).reach_moomu_later(token));
+                        }
                     },
                     Err(e) => notice = Some(e.to_string()),
                 },
@@ -569,19 +539,32 @@ impl Backend {
                 Err(e) => notice = Some(e),
             }
         }
-        if self.twitch.read().await.is_none() {
-            match secrets::load_twitch() {
-                Ok(Some(tokens)) => match self.new_twitch_session(tokens) {
-                    Ok(s) => self.set_twitch(Some(s)).await,
-                    Err(e) => notice = notice.or(Some(e)),
-                },
-                Ok(None) => {}
-                Err(e) => notice = notice.or(Some(e)),
+        self.use_moomu().await;
+        self.send_auth(notice).await;
+    }
+
+    /// Moomu could not be reached at start: try again every little while, for half an hour,
+    /// and sign in with the saved token once it answers. Signing in or out meanwhile stops it.
+    async fn reach_moomu_later(self: Arc<Self>, token: String) {
+        let deadline = tokio::time::Instant::now() + MOOMU_RETRY_FOR;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(MOOMU_RETRY_EVERY).await;
+            if self.moomu.read().await.is_some() || !matches!(secrets::load_moomu(), Ok(Some(t)) if t == token) {
+                return;
+            }
+            let Ok(client) = MoomuClient::connect(token.clone()).await else { continue };
+            match self.open_moomu(client).await {
+                Ok(()) => {
+                    self.use_moomu().await;
+                    return self.send_auth(None).await;
+                }
+                Err(e) if e.is_unauthorized() => {
+                    let _ = secrets::clear_moomu();
+                    return self.send_auth(Some(MOOMU_GONE.to_string())).await;
+                }
+                Err(e) => log::info!("Moomu still unreachable: {e}"),
             }
         }
-        let streams = self.restore_streams().await;
-        self.use_moomu().await;
-        self.send_auth(notice.or(streams)).await;
     }
 
     pub async fn moomu_sign_in(self: Arc<Self>) {
@@ -631,11 +614,8 @@ impl Backend {
             c.cancel();
         }
         self.send(Ev::Allow(None));
-        // Without Moomu, go back to the app's own sign-ins, if it has any.
-        if self.twitch_client().await.is_some_and(|c| c.is_lent()) {
-            let own = secrets::load_twitch().ok().flatten().and_then(|t| self.new_twitch_session(t).ok());
-            self.set_twitch(own).await;
-        }
+        // Every platform sign-in comes from Moomu, so they all go with it.
+        self.set_twitch(None).await;
         self.drop_lent_platforms().await;
         self.send(Ev::Sr(None));
         let notice = secrets::clear_moomu().err();
@@ -940,8 +920,7 @@ impl Backend {
 
     pub async fn twitch_sign_out(self: Arc<Self>) {
         self.set_twitch(None).await;
-        let notice = secrets::clear_twitch().err();
-        self.send_auth(notice).await;
+        self.send_auth(None).await;
     }
 
     /// Act on song requests through Moomu: `skip` what Spotify plays (`id` is the request
