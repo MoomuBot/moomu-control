@@ -241,6 +241,8 @@ pub struct App {
     moomu_lost: bool,
     /// Moomu's page for allowing the apps on Twitch, while Moomu asks for that once.
     allow_url: Option<String>,
+    /// Moomu's page for linking Twitch, when the channel has none linked.
+    twitch_link: Option<String>,
     /// The notice about Twitch permissions was cleared, until the Twitch sign-in changes.
     scope_note_dismissed: bool,
     /// The demo's notices went up (MOOMU_CONTROL_DEMO_NOTICES).
@@ -362,6 +364,7 @@ impl App {
             plat_busy: false,
             moomu_lost: false,
             allow_url: None,
+            twitch_link: None,
             demo_noticed: false,
             scope_note_dismissed: false,
             update: None,
@@ -835,6 +838,7 @@ impl App {
                         self.notices.dismiss("allow");
                     }
                 },
+                Ev::TwitchLink(url) => self.twitch_link = url,
                 Ev::MoomuUnauthorized => {
                     if !self.moomu_lost {
                         self.moomu_lost = true;
@@ -1206,16 +1210,22 @@ impl App {
         self.set_query.clear();
     }
 
-    /// The name on the channel tag.
+    /// The name on the channel tag: the Moomu channel's, whichever platform it was made with.
     fn channel_name(&self) -> String {
         let moomu = self.auth.moomu.as_ref();
-        self.auth
-            .twitch
-            .as_ref()
-            .map(|t| t.login.clone())
-            .or_else(|| moomu.and_then(|s| s.login.clone()))
+        moomu
+            .and_then(|s| s.login.clone())
             .or_else(|| moomu.and_then(|s| s.name.clone()))
+            .or_else(|| self.auth.twitch.as_ref().map(|t| t.login.clone()))
             .unwrap_or_else(|| "Your channel".into())
+    }
+
+    /// Opens Moomu's page for linking Twitch, and switches to it once it is linked.
+    pub(super) fn link_twitch(&mut self) {
+        if let Some(url) = self.twitch_link.clone() {
+            let b = self.backend.clone();
+            self.run(b.allow_on_twitch(url));
+        }
     }
 
     // ---------- Frame ----------
