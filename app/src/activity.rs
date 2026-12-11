@@ -193,6 +193,95 @@ fn secs(n: u64) -> String {
     }
 }
 
+/// A title or category update: Twitch's, Kick's (its own webhook name or Moomu's), or the
+/// one Moomu notes for YouTube.
+fn is_info_change(ty: &str) -> bool {
+    matches!(
+        ty,
+        "channel.update" | "livestream.metadata.updated" | "kick.livestream.metadata.updated" | "youtube.channel.update"
+    )
+}
+
+/// "Twitch, Kick and YouTube".
+fn list_of(xs: &[&str]) -> String {
+    match xs {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// A stream info change as the feed says it.
+pub struct StreamChange {
+    /// "Title", "Category", "Title and category" or "Stream info".
+    pub subject: String,
+    /// The new words: the title, the category, or both.
+    pub message: Option<String>,
+    /// Every platform the same change was made on, Twitch first.
+    pub platforms: Vec<Platform>,
+}
+
+/// What changed, from what Moomu worked out (`raw.moomuInfo`), else from the platform's own
+/// fields.
+pub fn stream_change(a: &Activity) -> StreamChange {
+    let null = Value::Null;
+    let raw = a.raw.as_ref().unwrap_or(&null);
+    let note = &raw["moomuInfo"];
+    let s = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let title = s(&note["title"]).or(s(&raw["title"])).or(s(&raw["metadata"]["title"])).unwrap_or_default();
+    let category = s(&note["category"])
+        .or(s(&raw["category_name"]))
+        .or(s(&raw["category"]))
+        .or(s(&raw["metadata"]["category"]["name"]))
+        .unwrap_or_default();
+    let changed: Vec<&str> = note["changed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|f| matches!(*f, "title" | "category" | "language" | "labels"))
+        .collect();
+    let words: Vec<&str> = changed.iter().map(|f| if *f == "labels" { "content labels" } else { f }).collect();
+    let subject = if words.is_empty() {
+        "Stream info".to_string()
+    } else {
+        let w = list_of(&words);
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or(w)
+    };
+    let mut platforms: Vec<Platform> = note["platforms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(Platform::from_key)
+        .collect();
+    if platforms.is_empty() {
+        platforms.push(platform_of(a));
+    }
+    // Platforms that name the same game differently show each name.
+    let per: Vec<String> = note["categories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let p = Platform::from_key(c["platform"].as_str()?)?;
+            Some(format!("{} on {}", s(&c["name"])?, p.name()))
+        })
+        .collect();
+    let category = if per.is_empty() { category } else { per.join(", ") };
+    let all = changed.is_empty();
+    let m: Vec<String> = [
+        (all || changed.contains(&"title")).then_some(title),
+        (all || changed.contains(&"category")).then_some(category),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|x| !x.is_empty())
+    .collect();
+    StreamChange { subject, message: (!m.is_empty()).then(|| m.join(" · ")), platforms }
+}
+
 /// Words for Twitch events that are not follows, subs and the like, from the payload Moomu
 /// passes along.
 fn other_words(a: &Activity) -> Desc {
@@ -241,27 +330,14 @@ fn other_words(a: &Activity) -> Desc {
             b("Stream", &mut parts);
             t(" ended", &mut parts);
         }
-        "channel.update" => {
-            b("Stream info", &mut parts);
+        _ if is_info_change(ty) => {
+            let c = stream_change(a);
+            b(&c.subject, &mut parts);
             t(" changed", &mut parts);
-            let m: Vec<String> = [str_("title"), str_("category_name")]
-                .into_iter()
-                .flatten()
-                .collect();
-            message = (!m.is_empty()).then(|| m.join(" · "));
-        }
-        // Kick's own webhook names.
-        "livestream.metadata.updated" => {
-            b("Stream info", &mut parts);
-            t(" changed", &mut parts);
-            let meta = &raw["metadata"];
-            let m: Vec<String> = [meta["title"].as_str(), meta["category"]["name"].as_str()]
-                .into_iter()
-                .flatten()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-            message = (!m.is_empty()).then(|| m.join(" · "));
+            message = c.message;
+            if c.platforms.len() > 1 {
+                pills.push(list_of(&c.platforms.iter().map(|p| p.name()).collect::<Vec<_>>()));
+            }
         }
         "livestream.status.updated" => {
             if raw["is_live"].as_bool() == Some(false) {
@@ -450,6 +526,7 @@ pub fn filter_of(a: &Activity) -> &'static str {
         Other => match a.raw_type.as_str() {
             "channel.update" | "channel.raid" | "stream.online" | "stream.offline" => "stream",
             "livestream.metadata.updated" | "livestream.status.updated" => "stream",
+            "kick.livestream.metadata.updated" | "youtube.channel.update" => "stream",
             t if t.starts_with("channel.ad_break") => "stream",
             _ => "bot",
         },
@@ -616,11 +693,17 @@ pub fn row_of(a: &Activity) -> Row {
             let d = other_words(a);
             let who: String = d.parts.iter().map(|p| p.0.as_str()).collect();
             let what = join(std::iter::once(d.message).chain(d.pills.into_iter().map(Some)));
+            // One change made on several platforms takes Moomu's own colour.
+            let icon = if is_info_change(&a.raw_type) && stream_change(a).platforms.len() > 1 {
+                ("spencil", Hue::Accent)
+            } else {
+                other_icon(&a.raw_type)
+            };
             Row {
                 who,
                 what,
                 amount: None,
-                icon: other_icon(&a.raw_type),
+                icon,
             }
         }
     }
@@ -631,7 +714,7 @@ fn other_icon(ty: &str) -> (&'static str, Hue) {
     let is = |family: &str| ty == family || ty.starts_with(&format!("{family}."));
     if is("stream.online") || is("stream.offline") || is("livestream.status.updated") {
         ("screen", Hue::Platform)
-    } else if is("channel.update") || is("livestream.metadata.updated") {
+    } else if is_info_change(ty) || is("channel.update") || is("livestream.metadata.updated") {
         ("spencil", Hue::Platform)
     } else if is("channel.raid") {
         ("sraid", Hue::Platform)
@@ -898,6 +981,25 @@ mod tests {
         assert_eq!(row_of(&bits).amount.as_deref(), Some("100 bits"));
         bits.provider = Some("twitch".into());
         assert_eq!(row_of(&bits).what, "cheered");
+    }
+
+    #[test]
+    fn one_title_change_on_several_platforms_reads_as_one_row() {
+        let mut a = act(ActivityKind::Other);
+        a.provider = Some("twitch".into());
+        a.raw_type = "channel.update".into();
+        a.raw = Some(serde_json::json!({"title": "Late night", "category_name": "Minecraft",
+            "moomuInfo": {"changed": ["title"], "title": "Late night", "category": "Minecraft",
+                          "platforms": ["twitch", "kick", "youtube"]}}));
+        let r = row_of(&a);
+        assert_eq!((r.who.as_str(), r.what.as_str()), ("Title changed", "Late night · Twitch, Kick and YouTube"));
+        assert_eq!(r.icon, ("spencil", Hue::Accent));
+        a.raw = Some(serde_json::json!({"moomuInfo": {"changed": ["title", "category"], "title": "Hi",
+            "category": "Just Chatting", "platforms": ["kick"]}}));
+        a.raw_type = "kick.livestream.metadata.updated".into();
+        let r = row_of(&a);
+        assert_eq!((r.who.as_str(), r.what.as_str()), ("Title and category changed", "Hi · Just Chatting"));
+        assert_eq!(filter_of(&a), "stream");
     }
 
     #[test]

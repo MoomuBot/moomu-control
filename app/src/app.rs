@@ -687,6 +687,11 @@ impl App {
                     self.feed.truncate(MAX_ITEMS);
                     self.stats_soon = Some(now + 3.0);
                 }
+                Ev::LiveUpdated(a) => {
+                    if let Some(f) = self.feed.iter_mut().find(|f| f.a.id == a.id) {
+                        f.a = *a;
+                    }
+                }
                 Ev::TipsChanged => self.load_tips(),
                 Ev::HeldTips(t) => self.tips = t,
                 Ev::Stats {

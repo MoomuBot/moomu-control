@@ -485,6 +485,19 @@ impl Backend {
             .map_err(|e| platform_err(p, Some(&c), e))
         }
         .await;
+        // YouTube sends Moomu no event for a title or category change: say it, so the
+        // activity feed shows it with any other platform changed at the same time.
+        if let (Platform::YouTube, Ok(Some(info))) = (p, r.as_ref().map(|s| s.info.as_ref())) {
+            if let Some((moomu, key, _)) = self.moomu_parts().await {
+                let said_title = title.as_ref().map(|_| info.title.clone());
+                let said_category = category_id.as_ref().map(|_| info.game_name.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = moomu.note_youtube_info(&key, said_title.as_deref(), said_category.as_deref()).await {
+                        log::info!("could not tell Moomu about the YouTube change: {e}");
+                    }
+                });
+            }
+        }
         self.send(Ev::PlatformSaved { platform: p, result: r, held });
     }
 }
