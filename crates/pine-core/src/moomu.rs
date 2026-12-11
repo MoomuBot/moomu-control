@@ -257,6 +257,23 @@ impl MoomuClient {
         Ok(check(resp).await?.json().await?)
     }
 
+    /// Tell Moomu the YouTube title or category was changed here, which YouTube sends no
+    /// event for, so it shows in the activity feed.
+    pub async fn note_youtube_info(&self, key: &str, title: Option<&str>, category: Option<&str>) -> Result<()> {
+        if title.is_none() && category.is_none() {
+            return Ok(());
+        }
+        let resp = self
+            .http
+            .post(format!("{}/v1/channels/{}/platforms/youtube/info", self.base, enc(key)))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "title": title, "category": category }))
+            .send()
+            .await?;
+        check(resp).await?;
+        Ok(())
+    }
+
     /// Play an old event's alert next.
     pub async fn replay(&self, key: &str, seq: u64) -> Result<()> {
         let resp = self
@@ -424,8 +441,12 @@ pub enum LiveEvent {
     Tips(u32),
     /// The song requests, or what Spotify plays, changed.
     Songs(Box<crate::sr::SongsView>),
-    /// A platform was linked or unlinked on moomu.live (`kick`, `youtube`).
+    /// A platform was linked or unlinked on moomu.live (`kick`, `youtube`), or
+    /// switched on or off there (`twitch` too).
     Platforms { platform: String, linked: bool },
+    /// An activity already sent changed: the same title or category change reached
+    /// another platform. Replace the one with the same id.
+    Updated(Box<Activity>),
 }
 
 /// Live activity until `cancel` fires. Reconnects on its own and asks for
@@ -536,6 +557,11 @@ async fn session(
                         let platform = frame.get("platform").and_then(Value::as_str).unwrap_or_default().to_string();
                         let linked = frame.get("linked").and_then(Value::as_bool).unwrap_or(false);
                         let _ = tx.send(LiveEvent::Platforms { platform, linked }).await;
+                    }
+                    Some("updated") => {
+                        if let Some(a) = from_moomu(&frame) {
+                            let _ = tx.send(LiveEvent::Updated(Box::new(a))).await;
+                        }
                     }
                     Some("event") => {
                         if let Some(seq) = frame.get("seq").and_then(Value::as_u64) {

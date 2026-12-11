@@ -134,6 +134,8 @@ pub enum Ev {
     Auth { auth: AuthState, notice: Option<String> },
     Feed(Result<Vec<Activity>, String>),
     Live(Box<Activity>),
+    /// An activity on the feed changed (one stream info change reached another platform).
+    LiveUpdated(Box<Activity>),
     TipsChanged,
     HeldTips(Vec<Value>),
     Stats { followers: Option<u64>, subscribers: Option<u64> },
@@ -384,6 +386,23 @@ impl Backend {
         tokio::join!(twitch, self.lend_platforms());
     }
 
+    /// Twitch was switched off or on on moomu.live: let go of the Twitch sign-in Moomu lends,
+    /// or ask for it again. An own sign-in from Settings stays.
+    async fn twitch_switched(self: &Arc<Self>, on: bool) {
+        if !on {
+            let lent = self.twitch.read().await.as_ref().is_some_and(|s| s.client.is_lent());
+            if lent {
+                self.set_twitch(None).await;
+            }
+            return;
+        }
+        let Some((moomu, key, login)) = self.moomu_parts().await else { return };
+        match self.lent_twitch_session(moomu, key, login).await {
+            Ok(s) => self.set_twitch(Some(s)).await,
+            Err(e) => log::info!("Moomu lent no Twitch token after switching it on: {e}"),
+        }
+    }
+
     /// Opens Moomu's page for allowing the apps on Twitch, or for linking Twitch to the
     /// channel, then waits for the OK and switches to the token Moomu lends. Only pages on
     /// Moomu are opened.
@@ -489,10 +508,15 @@ impl Backend {
                         // Linked or unlinked on moomu.live: follow it at once.
                         LiveEvent::Platforms { platform, linked } => {
                             if let Some(b) = me.upgrade() {
-                                tokio::spawn(async move { b.platform_changed(&platform, linked).await });
+                                if platform == "twitch" {
+                                    tokio::spawn(async move { b.twitch_switched(linked).await });
+                                } else {
+                                    tokio::spawn(async move { b.platform_changed(&platform, linked).await });
+                                }
                             }
                         }
                         LiveEvent::Activity(a) => notify(Ev::Live(a)),
+                        LiveEvent::Updated(a) => notify(Ev::LiveUpdated(a)),
                         LiveEvent::Status(LiveStatus::Unauthorized) => notify(Ev::MoomuUnauthorized),
                         // Frames only come on changes, so read song requests
                         // whenever the feed (re)connects.
