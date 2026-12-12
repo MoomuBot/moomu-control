@@ -1,5 +1,5 @@
 //! Moomu's tokens for native apps, from the design guide: paper, bars and ink in a light and a
-//! dark set, one royal blue accent and the platforms' own colours as bright fills with deep ink,
+//! dark set, one forest green accent and the platforms' own colours as bright fills with deep ink,
 //! and the Stack Sans type with Geist Mono for times and counts.
 //!
 //! The look follows Moomu's dashboard: white paper or near-black, cool neutral greys, ink text.
@@ -43,7 +43,7 @@ pub struct Palette {
     pub pane: Color32,
     pub panel: Color32,
     pub shade: Color32,
-    /// Royal blue, Moomu's one accent: what is on, live, connected or yours.
+    /// Forest green, Moomu's one accent: what is on, live, connected or yours.
     pub accent: Hue,
     /// A quiet grey for states that need no colour.
     pub grey: Hue,
@@ -73,37 +73,37 @@ impl Palette {
     pub const fn dark() -> Self {
         Self {
             dark: true,
-            paper: rgb(0x141516),
-            surface: rgb(0x141516),
-            sunk: rgb(0x0f1011),
-            raised: rgb(0x1c1d1f),
-            bar: rgb(0x222427),
-            barh: rgb(0x2c2f32),
-            barp: rgb(0x373a3e),
-            line: rgb(0x2a2d30),
+            paper: rgb(0x0e0f11),
+            surface: rgb(0x0e0f11),
+            sunk: rgb(0x111214),
+            raised: rgb(0x191a1d),
+            bar: rgb(0x242529),
+            barh: rgb(0x303137),
+            barp: rgb(0x383a40),
+            line: rgb(0x25262a),
             edge: rgb(0x7d838a),
-            ink: rgb(0xececed),
-            ink2: rgb(0xc7cacd),
-            muted: rgb(0x9b9fa5),
-            steel: rgb(0x232a34),
+            ink: rgb(0xf4f4f6),
+            ink2: rgb(0xc7c9d1),
+            muted: rgb(0xa8aab4),
+            steel: rgb(0x192f25),
             red: rgb(0x8f1f33),
             onred: rgb(0xfaf8f3),
             danger: rgb(0xff8577),
-            focusbar: rgb(0x7d9bff),
-            side: rgb(0x141516),
-            pane: rgb(0x141516),
-            panel: rgb(0x1c1d1f),
+            focusbar: rgb(0x86d4a7),
+            side: rgb(0x141517),
+            pane: rgb(0x0e0f11),
+            panel: rgb(0x191a1d),
             // rgba(0,0,0,.48), premultiplied.
             shade: Color32::from_rgba_premultiplied(0, 0, 0, 122),
             accent: Hue {
-                bright: rgb(0x3a5fd9),
+                bright: rgb(0x267752),
                 deep: rgb(0xffffff),
-                text: rgb(0x7d9bff),
+                text: rgb(0x86d4a7),
             },
             grey: Hue {
-                bright: rgb(0x373a3e),
-                deep: rgb(0xececed),
-                text: rgb(0xc7cacd),
+                bright: rgb(0x383a40),
+                deep: rgb(0xf4f4f6),
+                text: rgb(0xc7c9d1),
             },
             twitch: Hue {
                 bright: rgb(0x9146ff),
@@ -139,20 +139,20 @@ impl Palette {
             ink: rgb(0x191a1c),
             ink2: rgb(0x3c3f44),
             muted: rgb(0x5f646a),
-            steel: rgb(0xe7ebf1),
+            steel: rgb(0xdcefe4),
             red: rgb(0x6b1424),
             onred: rgb(0xfaf8f3),
             danger: rgb(0x6b1424),
-            focusbar: rgb(0x2f56d6),
+            focusbar: rgb(0x216c49),
             side: rgb(0xffffff),
             pane: rgb(0xffffff),
             panel: rgb(0xf6f7f8),
             // rgba(25,26,28,.12), premultiplied.
             shade: Color32::from_rgba_premultiplied(3, 3, 3, 31),
             accent: Hue {
-                bright: rgb(0x2f56d6),
+                bright: rgb(0x216c49),
                 deep: rgb(0xffffff),
-                text: rgb(0x2f56d6),
+                text: rgb(0x216c49),
             },
             grey: Hue {
                 bright: rgb(0xdcdee1),
@@ -203,8 +203,8 @@ pub fn set_reduced_motion(on: bool) {
 
 /// Radii: none for window-edge things, 4 for keys, tags, fields and squares, 8 for
 /// menus and windows, full for dots, switches and progress.
-pub const R_SM: CornerRadius = CornerRadius::same(4);
-pub const R_MD: CornerRadius = CornerRadius::same(8);
+pub const R_SM: CornerRadius = CornerRadius::same(7);
+pub const R_MD: CornerRadius = CornerRadius::same(10);
 
 pub const TITLEBAR: f32 = 48.0;
 

@@ -60,20 +60,27 @@ pub(super) fn put_line(
 
 /// The event square: the platform's colour (the accent for a tip), the icon in its ink. Every
 /// row has one; an event Moomu Control has no word for gets a neutral square with ink.
-fn square(p: &egui::Painter, icons: &Icons, r: Rect, icon: (&str, Hue), from: Platform, compact: bool) {
+fn square(
+    p: &egui::Painter,
+    icons: &Icons,
+    r: Rect,
+    icon: (&str, Hue),
+    from: Platform,
+    compact: bool,
+) {
     let (name, hue) = icon;
     let pl = pal();
     let (fill, ink) = match hue {
         Hue::Platform => {
             let h = platforms::hue(from, pl);
-            (h.bright, h.deep)
+            (w::lerp(pl.panel, h.text, 0.12), h.text)
         }
-        Hue::Accent => (pl.accent.bright, pl.accent.deep),
+        Hue::Accent => (pl.steel, pl.accent.text),
         Hue::Neutral => (pl.barh, pl.ink),
     };
     p.rect_filled(r, R_SM, fill);
     match (Icons::is_solid(name), compact) {
-        (true, false) => icons.paint(p, name, r.center(), 30.0, ink),
+        (true, false) => icons.paint(p, name, r.center(), 24.0, ink),
         (true, true) => icons.paint(p, name, r.center(), 20.0, ink),
         (false, false) => icons.paint_with(p, name, r.center(), 24.0, 2.0, ink),
         (false, true) => icons.paint_with(p, name, r.center(), 16.0, 2.0, ink),

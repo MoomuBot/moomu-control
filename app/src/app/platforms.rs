@@ -308,32 +308,25 @@ impl App {
                 Id::unique(("platform-chip", platform.key())),
                 if lost { Sense::click() } else { Sense::hover() },
             );
-            let fill = if lost && resp.hovered() { pl.barh } else { pl.bar };
+            let fill = if lost && resp.hovered() {
+                pl.barh
+            } else {
+                pl.panel
+            };
             p.rect_filled(r, R_SM, fill);
             let badge = Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(24.0, 24.0));
             let h = hue(platform, &pl);
-            p.rect_filled(badge, CornerRadius::same(2), h.bright);
-            self.icons.paint(&p, mark(platform), badge.center(), 16.0, h.deep);
+            p.rect_filled(badge, CornerRadius::same(5), h.bright);
+            self.icons
+                .paint(&p, mark(platform), badge.center(), 16.0, h.deep);
             let lx = badge.right() + 8.0;
             let room = r.right() - 8.0 - lx;
             let cy = r.center().y;
             match say {
                 Say::Live(count) => {
-                    // The live dot, the count, and the word when it fits.
-                    p.circle_filled(pos2(lx + 3.0, cy), 3.0, pl.accent.text);
-                    let tx0 = lx + 6.0 + 6.0;
                     let n = count.map_or("Live".to_string(), |c| num(Some(c as _)));
-                    let g = p.layout_no_wrap(n, mo(13.0, 500), pl.ink);
-                    let gw = g.size().x;
-                    let gh = g.size().y;
-                    p.galley(pos2(tx0, cy - gh / 2.0), g, pl.ink);
-                    if count.is_some() {
-                        let word = p.layout_no_wrap("watching".into(), tx(13.0, 400), pl.muted);
-                        if tx0 + gw + 4.0 + word.size().x <= lx + room {
-                            let wh = word.size().y;
-                            p.galley(pos2(tx0 + gw + 4.0, cy - wh / 2.0), word, pl.muted);
-                        }
-                    }
+                    let g = w::line(&p, &n, tx(14.0, 500), pl.ink, room);
+                    w::galley_in(&p, lx, top, 32.0, g);
                 }
                 Say::Word(t) => {
                     let g = w::line(&p, t, tx(13.0, 400), pl.ink2, room);

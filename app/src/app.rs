@@ -1343,6 +1343,7 @@ impl App {
 
     /// The quick actions: four keys in two columns, always in the same place.
     fn dock(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        ui.painter().rect_filled(rect, 0.0, pal().side);
         let now = ui.input(|i| i.time);
         let gap = 8.0;
         let col_w = ((rect.width() - 32.0 - gap) / 2.0).floor();
@@ -1366,7 +1367,7 @@ impl App {
             (
                 "mute",
                 Key::new(if self.muted {
-                    "Alerts muted"
+                    "Unmute alerts"
                 } else {
                     "Mute alerts"
                 })
@@ -1376,7 +1377,7 @@ impl App {
             (
                 "pause",
                 Key::new(if self.paused {
-                    "Alerts paused"
+                    "Resume alerts"
                 } else {
                     "Pause alerts"
                 })

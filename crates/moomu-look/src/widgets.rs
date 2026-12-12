@@ -358,7 +358,14 @@ impl<'a> Key<'a> {
                 p.muted,
             )
         } else if self.on && self.tog {
-            (if hover || down { p.ink2 } else { p.ink }, p.paper)
+            (
+                if hover || down {
+                    lerp(p.steel, p.accent.text, 0.09)
+                } else {
+                    p.steel
+                },
+                p.accent.text,
+            )
         } else if self.on {
             (
                 match self.kind {
@@ -480,23 +487,28 @@ impl<'a> Key<'a> {
     }
 }
 
-/// A text link: Text 500 14/20, underlined, 44 tall to press.
+/// Keep the full 44 pt target around a compact navigation button.
 pub fn link(ui: &mut egui::Ui, rect: Rect, id: Id, text: &str) -> Response {
     let p = *pal();
     let resp = ui.interact(rect, id, Sense::click());
-    let ink = if resp.hovered() { p.ink2 } else { p.ink };
+    let t = anim(ui.ctx(), id.with("arrow"), resp.hovered(), 0.12);
     let painter = ui.painter();
+    let ink = p.accent.text;
+    painter.rect_filled(
+        rect.shrink2(vec2(0.0, 6.0)),
+        R_SM,
+        lerp(p.steel, ink, 0.08 * t),
+    );
     let g = painter.layout_no_wrap(text.to_string(), tx(14.0, 500), ink);
-    let gp = pos2(
-        rect.center().x - g.size().x / 2.0,
-        rect.center().y - g.size().y / 2.0,
+    painter.galley(
+        pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
+        g,
+        ink,
     );
-    let under = gp.y + g.size().y + 1.0;
-    painter.line_segment(
-        [pos2(gp.x, under), pos2(gp.x + g.size().x, under)],
-        Stroke::new(1.0, ink),
-    );
-    painter.galley(gp, g, ink);
+    let tip = pos2(rect.right() - 12.0 + 2.0 * t, rect.center().y);
+    for dy in [-4.0, 4.0] {
+        painter.line_segment([tip + vec2(-4.0, dy), tip], Stroke::new(1.5, ink));
+    }
     focus_ring(ui, &resp, rect, R_SM);
     hand(ui, &resp);
     resp
@@ -532,25 +544,19 @@ pub fn switch(
     let t = anim(ui.ctx(), id.with("anim"), on, 0.12);
     let painter = ui.painter();
     let track = Rect::from_min_size(track.min, vec2(48.0, 24.0));
-    // Off: a grey track with an outline. On: an ink track with a paper knob.
-    painter.rect_filled(track, CornerRadius::same(12), lerp(p.barh, p.ink, t));
-    if t < 1.0 {
-        painter.rect_stroke(
-            track,
-            CornerRadius::same(12),
-            Stroke::new(1.0, p.edge.gamma_multiply(1.0 - t)),
-            StrokeKind::Inside,
-        );
-    }
+    painter.rect_filled(
+        track,
+        CornerRadius::same(12),
+        lerp(p.barp, p.accent.bright, t),
+    );
     let knob = pos2(track.left() + 4.0 + 8.0 + 24.0 * t, track.center().y);
-    painter.circle_filled(knob, 8.0, lerp(p.ink2, p.paper, t));
+    painter.circle_filled(knob, 8.0, lerp(p.ink2, p.accent.deep, t));
     focus_ring(ui, &resp, track, CornerRadius::same(12));
     hand(ui, &resp);
     resp
 }
 
-/// A row of choices, one picked, as in Settings' Theme row. 32 tall on a grey track; the picked
-/// one is a paper chip with a hairline and medium-weight ink. Returns the newly picked index.
+/// A row of choices with one selected value.
 pub fn segmented(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -578,16 +584,15 @@ pub fn segmented(
         let hit = Rect::from_center_size(r.center(), vec2(w + 4.0, 44.0));
         let resp = ui.interact(hit, id.with(i), Sense::click());
         let on = i == picked;
-        // The picked choice is filled with ink, as on moomu.live, so it reads at a glance.
         if on {
-            painter.rect_filled(r, R_SM, if resp.hovered() { p.ink2 } else { p.ink });
+            painter.rect_filled(r, R_SM, p.steel);
         } else if resp.is_pointer_button_down_on() {
             painter.rect_filled(r, R_SM, p.barp);
         } else if resp.hovered() {
             painter.rect_filled(r, R_SM, p.barh);
         }
         let (font, ink) = if on {
-            (tx(14.0, 500), p.paper)
+            (tx(14.0, 500), p.accent.text)
         } else {
             (tx(14.0, 400), p.ink2)
         };
@@ -649,8 +654,7 @@ impl Default for FieldOpts<'_> {
     }
 }
 
-/// A one-line text field: a 1px edge, paper fill, and while typing a raised fill with a 2px
-/// bar along the bottom. Never a ring.
+/// Inset field with a focus bar while typing.
 pub fn field(
     ui: &mut egui::Ui,
     icons: &Icons,
@@ -662,15 +666,14 @@ pub fn field(
     let p = *pal();
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     let painter = ui.painter().clone();
-    let (fill, border) = if !o.enabled {
-        (p.sunk, p.sunk)
+    let fill = if !o.enabled {
+        p.sunk
     } else if focused {
-        (p.raised, p.edge)
+        p.barh
     } else {
-        (o.fill.unwrap_or(p.paper), p.edge)
+        o.fill.unwrap_or(p.bar)
     };
     painter.rect_filled(rect, R_SM, fill);
-    painter.rect_stroke(rect, R_SM, Stroke::new(1.0, border), StrokeKind::Inside);
     if focused {
         let bar = Rect::from_min_max(
             pos2(rect.left() + 1.0, rect.bottom() - 3.0),
@@ -1281,15 +1284,14 @@ pub fn cover(painter: &egui::Painter, tex: &egui::TextureHandle, size: egui::Vec
     painter.with_clip_rect(slot).add(mesh);
 }
 
-/// The primary key's fill: Moomu's royal blue, a step darker in light and lighter in dark on
-/// hover, as on moomu.live.
 fn accent_key(down: bool, hover: bool) -> Color32 {
-    let dark = pal().dark;
-    match (dark, down || hover) {
-        (true, false) => Color32::from_rgb(0x3a, 0x5f, 0xd9),
-        (true, true) => Color32::from_rgb(0x4a, 0x6d, 0xe3),
-        (false, false) => Color32::from_rgb(0x2f, 0x56, 0xd6),
-        (false, true) => Color32::from_rgb(0x27, 0x49, 0xbf),
+    let fill = pal().accent.bright;
+    if down {
+        lerp(fill, Color32::BLACK, 0.16)
+    } else if hover {
+        lerp(fill, Color32::WHITE, 0.05)
+    } else {
+        fill
     }
 }
 

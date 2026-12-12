@@ -4,10 +4,10 @@
 use super::feed::{one_line, put_line, row_h};
 use super::*;
 use crate::format;
-use eframe::egui::{Align2, CornerRadius, Popup, Sense, Stroke};
+use eframe::egui::{Align2, Popup, Sense, Stroke};
 
 /// Room between sections.
-const GAP: f32 = 32.0;
+const GAP: f32 = 16.0;
 
 /// How many rows the recent activity list holds.
 const RECENT: usize = 8;
@@ -35,7 +35,7 @@ impl App {
             y += 16.0;
             y += self.adbar(ui, x, y, w);
         }
-        y += GAP;
+        y += GAP + 16.0;
         y += self.recent(ui, x, y, w, vis);
         y += GAP;
         y += self.songs(ui, x, y, w);
@@ -66,89 +66,81 @@ impl App {
         // Kick and YouTube add their viewers to Twitch's.
         let (others, others_count, _) = self.others_live();
         let live = twitch_live || others;
-        let count = match (twitch_live.then_some(v.count).flatten(), others_count) {
+        let viewers = match (twitch_live.then_some(v.count).flatten(), others_count) {
             (None, None) => None,
             (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
         };
         let others_on = !self.auth.platforms.is_empty();
-        // The 56 tall row: the slot on the left, followers and subs on the right. Where the
-        // stream stands and its uptime are on the channel row above.
-        let y = y0;
-        let stack_w = self.totals(ui, x, y, w);
-        let slot_w = (w - stack_w - 16.0).max(80.0);
-        if self.moomu_lost {
-            let k = Key::new("Sign in again").primary();
-            let kw = k.measure(ui).x;
-            if k.show_at(
-                ui,
-                &self.icons,
-                Rect::from_min_size(pos2(x, y + 6.0), vec2(kw, 44.0)),
-                Id::unique("stats-reconnect"),
-            )
-            .clicked()
-            {
-                self.notice_action("moomu");
-            }
-        } else if live {
-            let n = count.map_or("—".to_string(), |c| num(Some(c)));
-            let nw = w::tabular(&p, x, y, 56.0, &n, nt(56.0), pl.ink);
-            let g = p.layout_no_wrap("viewers".into(), tx(16.0, 400), pl.muted);
-            // Sits on the number's baseline.
-            let gh = g.size().y;
-            p.galley(pos2(x + nw + 8.0, y + 56.0 - gh - 8.0), g, pl.muted);
-        } else {
-            let text = if (!v.loaded || v.failed.is_some()) && !others_on {
-                "Checking…".to_string()
-            } else if v.no_channel && !others_on {
-                "No platform linked yet".to_string()
-            } else {
-                match self.last_end.or_else(|| self.feed_time("stream.offline")) {
-                    Some(t) => format!("Last live {}", format::ago_words(now - t)),
-                    None => "Offline".to_string(),
-                }
-            };
-            w::galley_in(
-                &p,
-                x,
-                y,
-                56.0,
-                w::line(&p, text, hd(22.0, 500), pl.muted, slot_w),
-            );
-        }
-        56.0 + self.platform_strip(ui, x, y + 56.0, w)
-    }
-
-    /// Followers and subs, stacked at the right of the stats row. Returns their width.
-    fn totals(&self, ui: &egui::Ui, x: f32, y: f32, w: f32) -> f32 {
-        let pl = *pal();
-        let p = ui.painter();
-        let mut widest: f32 = 0.0;
+        // Keep the three columns aligned with the platform cells. Live state never
+        // moves the rows below. Reserve both totals' space even during reconnect.
+        let cell = ((w - 16.0) / 3.0).floor();
         let (followers, subs) = self.all_totals();
-        for (i, (label, n)) in [("Followers", followers), ("Subs", subs)]
+        let offline = if (!v.loaded || v.failed.is_some()) && !others_on {
+            "Checking…".to_string()
+        } else if v.no_channel && !others_on {
+            "No platform linked yet".to_string()
+        } else {
+            match self.last_end.or_else(|| self.feed_time("stream.offline")) {
+                Some(t) => format!("Last live {}", format::ago_words(now - t)),
+                None => "Offline".to_string(),
+            }
+        };
+        for (i, (label, n)) in [("Viewers", viewers), ("Followers", followers), ("Subs", subs)]
             .into_iter()
             .enumerate()
         {
-            let top = y + i as f32 * (24.0 + 8.0);
-            let text = count(n);
-            let nw = w::tabular(
-                p,
-                x + w - w::tabular_width(p, &text, &hd(20.0, 500)),
-                top,
-                24.0,
-                &text,
-                hd(20.0, 500),
-                pl.ink,
+            let left = x + (cell + 8.0) * i as f32;
+            if i == 0 && self.moomu_lost {
+                if Key::new("Sign in again")
+                    .primary()
+                    .show_at(
+                        ui,
+                        &self.icons,
+                        Rect::from_min_size(pos2(left, y0 + 6.0), vec2(cell, 44.0)),
+                        Id::unique("stats-reconnect"),
+                    )
+                    .clicked()
+                {
+                    self.notice_action("moomu");
+                }
+                continue;
+            }
+            w::galley_in(
+                &p,
+                left,
+                y0,
+                20.0,
+                w::line(&p, label, tx(14.0, 400), pl.muted, cell),
             );
-            let g = p.layout_no_wrap(label.to_string(), tx(13.0, 400), pl.muted);
-            let gw = g.size().x;
-            p.galley(
-                pos2(x + w - nw - 8.0 - gw, top + (24.0 - g.size().y) / 2.0 + 1.0),
-                g,
-                pl.muted,
-            );
-            widest = widest.max(nw + 8.0 + gw);
+            let slot = Rect::from_min_size(pos2(left, y0 + 20.0), vec2(cell, 36.0));
+            let value = if i == 0 && !live {
+                offline.clone()
+            } else {
+                count(n)
+            };
+            let ink = if i == 0 && live {
+                pl.accent.text
+            } else {
+                pl.ink
+            };
+            let size = if i == 0 && !live { 16.0 } else { 30.0 };
+            let width = w::tabular_width(&p, &value, &hd(size, 500));
+            let font = hd((size * cell / width.max(1.0)).clamp(14.0, size), 500);
+            if width > cell && w::tabular_width(&p, &value, &font) > cell {
+                w::galley_in(
+                    &p,
+                    left,
+                    slot.top(),
+                    36.0,
+                    w::line(&p, &value, font, ink, cell),
+                );
+                ui.interact(slot, Id::unique(("metric", i)), Sense::hover())
+                    .on_hover_text(value);
+            } else {
+                w::tabular(&p, left, slot.top(), 36.0, &value, font, ink);
+            }
         }
-        widest
+        56.0 + self.platform_strip(ui, x, y0 + 56.0, w)
     }
 
     /// When the newest feed event of `raw_type` happened (Unix seconds).
@@ -220,7 +212,7 @@ impl App {
             }
         };
         let r = Rect::from_min_size(pos2(x, y), vec2(w, 44.0));
-        p.rect_filled(r, CornerRadius::ZERO, pl.bar);
+        p.rect_filled(r, R_SM, pl.panel);
         let (label, time, frac, hue) = match state {
             AdBar::Idle(text) => {
                 w::galley_in(
@@ -232,41 +224,37 @@ impl App {
                 );
                 return 44.0;
             }
-            AdBar::Counting { left, frac } => ("Next ad break", format::clock(left), frac, pl.accent),
-            AdBar::Running { left, frac } => (
-                "Ads running",
-                format!("back in {}", format::clock(left)),
-                frac,
-                pl.grey,
-            ),
+            AdBar::Counting { left, frac } => {
+                ("Next ad break", format::clock(left), frac, pl.accent)
+            }
+            AdBar::Running { left, frac } => ("Ads running", format::clock(left), frac, pl.grey),
         };
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(
                 1000 - (chrono::Utc::now().timestamp_subsec_millis() as u64).min(999),
             ));
-        let fill = Rect::from_min_size(r.min, vec2((w * frac).round(), 44.0));
-        p.rect_filled(fill, CornerRadius::ZERO, hue.bright);
-        // The words, in ink, then again in the fill's deep colour where the fill covers them.
-        let tw = w::tabular_width(&p, &time, &hd(20.0, 500));
-        for (painter, ink) in [
-            (p.clone(), pl.ink),
-            (p.with_clip_rect(fill.intersect(p.clip_rect())), hue.deep),
-        ] {
-            w::galley_in(
-                &painter,
-                x + 16.0,
-                y,
-                44.0,
-                w::line(&painter, label, hd(16.0, 400), ink, w - 48.0 - tw),
-            );
-            w::tabular(
-                &painter,
-                x + w - 16.0 - tw,
-                y + 10.0,
-                24.0,
-                &time,
-                hd(20.0, 500),
-                ink,
+        let font = hd(16.0, 500);
+        let tw = w::tabular_width(&p, &time, &font);
+        w::galley_in(
+            &p,
+            x + 12.0,
+            y,
+            32.0,
+            w::line(&p, label, tx(14.0, 500), pl.ink, (w - 32.0 - tw).max(1.0)),
+        );
+        w::tabular(&p, x + w - 12.0 - tw, y, 32.0, &time, font, hue.text);
+        let cells = ((w - 24.0) / 6.0).floor().max(1.0);
+        for i in 0..cells as usize {
+            let cx = x + 14.0 + i as f32 * (w - 28.0) / (cells - 1.0).max(1.0);
+            let color = if (i as f32) < (frac * cells).round() {
+                hue.text
+            } else {
+                pl.barp
+            };
+            p.rect_filled(
+                Rect::from_center_size(pos2(cx, y + 34.0), vec2(4.0, 4.0)),
+                1.0,
+                color,
             );
         }
         44.0
@@ -332,10 +320,10 @@ impl App {
     fn recent(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32, vis: Rect) -> f32 {
         let pl = *pal();
         let mut y = y0 + self.title(ui, x, y0, w, "Recent activity");
-        let lw = w::link_width(ui, "See all");
+        let lw = w::link_width(ui, "See all") + 36.0;
         if w::link(
             ui,
-            Rect::from_min_size(pos2(x + w - lw - 8.0, y0), vec2(lw + 16.0, 44.0)),
+            Rect::from_min_size(pos2(x + w - lw, y0), vec2(lw, 44.0)),
             Id::unique("see-all"),
             "See all",
         )
