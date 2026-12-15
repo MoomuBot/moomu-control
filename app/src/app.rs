@@ -588,6 +588,7 @@ impl App {
             ] {
                 self.auth.platforms.push(PlatformAuth {
                     platform: p,
+                    session: 0,
                     name: name.into(),
                     lost: false,
                     moomu: p == Platform::Kick,
@@ -623,6 +624,8 @@ impl App {
                             target: Some("demo".into()),
                         }),
                         failed: None,
+                        limit: None,
+                        rediscover: false,
                         next: f64::MAX,
                     },
                 );
@@ -700,6 +703,14 @@ impl App {
     fn go(&mut self, p: Page) {
         if p != self.page {
             self.scroll_top = true;
+            // Pick up broadcasts scheduled since the last idle check before editing.
+            if p == Page::StreamInfo {
+                if let Some(view) = self.streams.get_mut(&Platform::YouTube) {
+                    if view.status.as_ref().is_some_and(|s| !s.live) && view.next != f64::MAX {
+                        view.next = 0.0;
+                    }
+                }
+            }
         }
         self.page = p;
         self.confirm_ad = None;
@@ -756,12 +767,20 @@ impl App {
                         continue;
                     }
                     // Going live or offline is news for the stats too.
-                    if matches!(
-                        a.raw_type.as_str(),
-                        "stream.online" | "stream.offline" | "livestream.status.updated"
-                    ) {
+                    if !a.test
+                        && matches!(
+                            a.raw_type.as_str(),
+                            "stream.online" | "stream.offline" | "livestream.status.updated"
+                        )
+                    {
                         match activity::platform_of(&a) {
                             Platform::Twitch => self.next_viewers = now,
+                            Platform::YouTube => {
+                                if let Some(v) = self.streams.get_mut(&Platform::YouTube) {
+                                    v.transition();
+                                    self.target_changed(Platform::YouTube);
+                                }
+                            }
                             p => {
                                 if let Some(v) = self.streams.get_mut(&p) {
                                     v.next = v.next.min(now);
@@ -900,6 +919,13 @@ impl App {
                         false
                     });
                     self.on_info_saved(ctx, Platform::Twitch, r);
+                }
+                Ev::YouTubeLimited(limit) => {
+                    if let Some(view) = self.streams.get_mut(&Platform::YouTube) {
+                        view.failed = Some(limit.to_string());
+                        view.limit = Some(limit);
+                        view.next = 0.0;
+                    }
                 }
                 Ev::PlatformStatus { platform, result } => {
                     self.on_platform_status(ctx, platform, result)
@@ -1310,7 +1336,7 @@ impl App {
             }
         }
         let info_due = self.info_timers(now);
-        let platforms = self.platform_timers(now);
+        let platforms = self.platform_timers(now, hidden);
         let soonest = [
             self.next_viewers,
             self.next_stats,
@@ -2067,6 +2093,7 @@ mod tests {
         ] {
             app.auth.platforms.push(crate::backend::PlatformAuth {
                 platform,
+                session: 0,
                 name: "Maple".into(),
                 lost: false,
                 moomu: true,
@@ -2085,6 +2112,8 @@ mod tests {
                         ..Default::default()
                     }),
                     failed: None,
+                    limit: None,
+                    rediscover: false,
                     next: f64::MAX,
                 },
             );
@@ -2115,6 +2144,38 @@ mod tests {
         assert!(!after
             .iter()
             .any(|s| s == "212" || s.contains("41 active subs") || s.starts_with("0:10:")));
+    }
+
+    #[tokio::test]
+    async fn youtube_transition_and_same_name_relink_discard_stale_counts() {
+        let (mut app, ctx) = fixture();
+        let p = Platform::YouTube;
+        let auth = crate::backend::PlatformAuth {
+            platform: p,
+            session: 1,
+            name: "Maple".into(),
+            lost: false,
+            moomu: true,
+            can_edit: true,
+        };
+        app.auth.platforms.push(auth.clone());
+        let status = pine_core::PlatformStatus {
+            live: true,
+            viewers: Some(42),
+            target: Some("old-video".into()),
+            ..Default::default()
+        };
+        let view = app.streams.entry(p).or_default();
+        view.next = f64::MAX;
+        view.transition();
+        app.on_platform_status(&ctx, p, Ok(status.clone()));
+        assert!(app.streams[&p].status.is_none());
+        assert_eq!(app.streams[&p].next, 0.0);
+        assert!(app.streams[&p].rediscover);
+        app.streams.get_mut(&p).unwrap().status = Some(status);
+        app.auth.platforms[0].session = 2;
+        app.platforms_changed(&ctx, &[auth]);
+        assert!(app.streams[&p].status.is_none());
     }
 
     #[tokio::test]

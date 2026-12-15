@@ -7,6 +7,10 @@ pub enum Error {
     #[error("the token was rejected ({status}): {body}")]
     Unauthorized { status: u16, body: String },
 
+    /// A YouTube quota or request-rate limit is not a sign-in failure.
+    #[error("{0}")]
+    YouTubeLimit(crate::youtube::Limit),
+
     /// Any other non-success HTTP status.
     #[error("request failed with HTTP {status}: {body}")]
     Http { status: u16, body: String },

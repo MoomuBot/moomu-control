@@ -4,7 +4,7 @@
 
 use super::{Backend, Ev};
 use pine_core::moomu::{self, LendError, Lent, MoomuClient};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use pine_core::oauth::{self, AppCreds, OAuthTokens};
 use pine_core::twitch::Category;
 use pine_core::youtube::YoutubeClient;
@@ -25,6 +25,8 @@ pub const KICK_EDIT_SCOPE: &str = "channel:write";
 #[derive(Clone, PartialEq)]
 pub struct PlatformAuth {
     pub platform: Platform,
+    /// A new link can have the same display name but a different channel.
+    pub session: u64,
     /// The channel's name on the platform.
     pub name: String,
     /// The platform ended the sign-in. Connecting again fixes it.
@@ -50,6 +52,7 @@ impl Client {
 }
 
 pub(super) struct StreamSession {
+    id: u64,
     client: Arc<Client>,
     /// Cancelled when the session is replaced or disconnected, so a late refresh from the old
     /// one never writes its tokens back.
@@ -65,6 +68,10 @@ fn platform_err(p: Platform, c: Option<&Client>, e: Error) -> String {
         return lost_text(p);
     }
     match e {
+        Error::YouTubeLimit(limit) => limit.to_string(),
+        Error::Unauthorized { status: 403, body } if p == Platform::YouTube && body.contains("liveStreamingNotEnabled") => {
+            "Enable live streaming for this channel on YouTube.".into()
+        }
         Error::Unauthorized { status: 403, .. } => format!("{name} did not allow this for your channel."),
         Error::Unauthorized { .. } => format!("{name} turned the request down. Try again in a moment."),
         Error::Http { status: 429, .. } => format!("{name} asked Moomu Control to slow down. Try again in a minute."),
@@ -103,6 +110,7 @@ impl Backend {
                 let t = s.client.session().tokens().await;
                 out.push(PlatformAuth {
                     platform: p,
+                    session: s.id,
                     name: t.name,
                     lost: s.client.session().is_lost(),
                     moomu: s.client.session().is_lent(),
@@ -180,9 +188,11 @@ impl Backend {
                 tokio::spawn(async move { b.send_auth(None).await });
             }
         });
-        self.set_stream(p, Some(StreamSession { client: Arc::new(client), current, kick_edits })).await;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.set_stream(p, Some(StreamSession { id, client: Arc::new(client), current, kick_edits })).await;
+        // The window schedules the first read when it receives this auth change.
         self.send_auth(None).await;
-        self.platform_status_inner(p).await;
         Ok(name)
     }
 
@@ -220,7 +230,6 @@ impl Backend {
             }
         } else if self.drop_lent(p).await {
             self.send_auth(None).await;
-            self.platform_status_inner(p).await;
         }
     }
 
@@ -259,19 +268,23 @@ impl Backend {
     }
 
     /// Reads where the stream stands on `p`. Quietly nothing when it is not connected.
-    pub async fn platform_status(self: Arc<Self>, p: Platform) {
-        self.platform_status_inner(p).await
-    }
-
-    async fn platform_status_inner(&self, p: Platform) {
+    pub async fn platform_status(self: Arc<Self>, p: Platform, rediscover: bool) {
         let Some(c) = self.stream_client(p).await else { return };
         if c.session().is_lost() {
             return;
         }
         let r = match c.as_ref() {
             Client::Kick(k) => k.status().await,
+            Client::YouTube(y) if rediscover => y.rediscover().await,
             Client::YouTube(y) => y.status().await,
         };
+        let active = self.streams.read().await;
+        if !active.get(&p).is_some_and(|s| Arc::ptr_eq(&s.client, &c)) {
+            return;
+        }
+        if let Err(Error::YouTubeLimit(limit)) = r {
+            return self.send(Ev::YouTubeLimited(limit));
+        }
         let result = r.map_err(|e| platform_err(p, Some(&c), e));
         self.send(Ev::PlatformStatus { platform: p, result });
     }
@@ -360,7 +373,18 @@ impl Backend {
             Client::Kick(k) => k.search_categories(query).await,
             Client::YouTube(y) => y.search_categories(query).await,
         };
-        r.map_err(|e| platform_err(p, Some(&c), e))
+        let active = self.streams.read().await;
+        if !active.get(&p).is_some_and(|s| Arc::ptr_eq(&s.client, &c)) {
+            return Err(format!("The {} connection changed. Search again.", p.name()));
+        }
+        r.map_err(|e| self.operation_error(p, &c, e))
+    }
+
+    fn operation_error(&self, p: Platform, c: &Client, e: Error) -> String {
+        if let Error::YouTubeLimit(limit) = &e {
+            self.send(Ev::YouTubeLimited(*limit));
+        }
+        platform_err(p, Some(c), e)
     }
 
     /// Saves the title and category on `p`, then reads the stream again.
@@ -368,9 +392,14 @@ impl Backend {
     /// Kick reads the title back blank while the channel is offline, and may turn a change
     /// down until it is live. A change Kick turns down while offline is held, not failed:
     /// the window keeps it and puts it on Kick as the stream goes live.
-    pub async fn platform_update(self: Arc<Self>, p: Platform, target: Option<String>, title: Option<String>, category_id: Option<String>) {
+    pub async fn platform_update(self: Arc<Self>, p: Platform, session: u64, target: Option<String>, title: Option<String>, category_id: Option<String>) {
+        let (c, current, kick_edits) = {
+            let sessions = self.streams.read().await;
+            let Some(s) = sessions.get(&p).filter(|s| s.id == session) else { return };
+            (s.client.clone(), s.current.clone(), s.kick_edits)
+        };
         let mut held = false;
-        let r = async {
+        let save = async {
             if let Some(t) = &title {
                 if t.trim().is_empty() {
                     return Err("The title cannot be empty.".to_string());
@@ -379,14 +408,9 @@ impl Backend {
                     return Err(format!("{} titles can be at most {} characters.", p.name(), p.title_limit()));
                 }
             }
-            let c = {
-                let sessions = self.streams.read().await;
-                let s = sessions.get(&p).ok_or_else(|| connect_first(p))?;
-                if p == Platform::Kick && s.client.session().is_lent() && !s.kick_edits {
-                    return Err("Allow title edits for Kick in Settings → Accounts.".into());
-                }
-                s.client.clone()
-            };
+            if p == Platform::Kick && c.session().is_lent() && !kick_edits {
+                return Err("Allow title edits for Kick in Settings → Accounts.".into());
+            }
             let title = title.as_deref().map(str::trim);
             let r = match c.as_ref() {
                 Client::Kick(k) => match k.update_channel(title, category_id.as_deref()).await {
@@ -410,7 +434,7 @@ impl Backend {
                 Error::Unauthorized { .. } if p == Platform::Kick && c.session().is_lent() && !c.session().is_lost() => {
                     format!("To change the title on {} from here, press Allow title edits on the Kick row in Settings under Accounts.", p.name())
                 }
-                e => platform_err(p, Some(&c), e),
+                e => self.operation_error(p, &c, e),
             })?;
             // A write can succeed even if the following read fails or now
             // selects another YouTube broadcast. Never submit it twice.
@@ -422,8 +446,12 @@ impl Backend {
                 Ok(s) if p != Platform::YouTube || s.target == target => Ok(Some(s)),
                 _ => Ok(None),
             }
-        }
-        .await;
+        };
+        let r = tokio::select! {
+            biased;
+            _ = current.cancelled() => return,
+            result = save => result,
+        };
         let r = match r {
             Ok(None) => return self.send(Ev::SavedPendingRefresh(p)),
             Ok(Some(s)) => Ok(s),
@@ -433,6 +461,7 @@ impl Backend {
         // activity feed shows it with any other platform changed at the same time.
         if let (Platform::YouTube, Ok(Some(info))) = (p, r.as_ref().map(|s| s.info.as_ref())) {
             if let Some((moomu, key, _)) = self.moomu_parts().await {
+                if current.is_cancelled() { return; }
                 let said_title = title.as_ref().map(|_| info.title.clone());
                 let said_category = category_id.as_ref().map(|_| info.game_name.clone());
                 tokio::spawn(async move {
@@ -442,7 +471,9 @@ impl Backend {
                 });
             }
         }
-        self.send(Ev::PlatformSaved { platform: p, result: r, held });
+        if !current.is_cancelled() {
+            self.send(Ev::PlatformSaved { platform: p, result: r, held });
+        }
     }
 }
 

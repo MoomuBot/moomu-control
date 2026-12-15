@@ -31,7 +31,9 @@ Every count belongs to one platform. A zero is a reported value. Missing counts 
 - **Kick** shows viewers, followers and active subscriptions separately. Control uses Kick’s official channel response first. If it omits followers, Control checks the public channel profile and caches the count for five minutes. A private, unavailable or rate-limited profile may leave the count unavailable.
 - **YouTube** shows viewers and public subscribers. Channel memberships are separate from subscriptions.
 
-A failed status check shows **Retry**. A disconnected account offers **Reconnect**. The app keeps other destinations available while you fix one of them.
+Control checks YouTube on Overview and Stream info while the window is visible. It checks once a minute when live and every five minutes when offline. Opening Stream info checks for newly scheduled streams. Public subscriber counts refresh every 15 minutes.
+
+A failed status check shows **Retry**. A disconnected account offers **Reconnect**. If YouTube limits requests, Control shows the local retry time and waits automatically. The [shared daily quota](https://developers.google.com/youtube/v3/determine_quota_cost) resets at midnight Pacific. Other destinations stay available during the pause.
 
 ### Alerts and tips
 

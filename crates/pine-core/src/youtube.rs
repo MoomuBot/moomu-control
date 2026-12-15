@@ -3,17 +3,20 @@
 //! next scheduled stream's title and category.
 //!
 //! Super Chats, Super Stickers and memberships come from a live chat that has to be read
-//! all stream long, which spends most of a channel's daily quota. That belongs on Moomu's
+//! all stream long, which spends the shared project's daily quota. That belongs on Moomu's
 //! server, so they reach Moomu Control through Moomu's feed, not from here.
 //!
 //! References: developers.google.com/identity/protocols/oauth2/native-app,
 //! developers.google.com/youtube/v3/docs (channels.list, liveBroadcasts.list, videos.list,
 //! videos.update, videoCategories.list).
 
+mod limits;
+pub use limits::Limit;
+
 use crate::error::{check, Error, Result};
 use crate::oauth::{AppCreds, OAuthTokens, SaveHook, Session, TokenResponse};
 use crate::platform::PlatformStatus;
-use crate::twitch::{parse_rfc3339, Category, ChannelInfo};
+use crate::twitch::{parse_rfc3339, unix_now, Category, ChannelInfo};
 use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -141,12 +144,20 @@ pub async fn whoami(http: &reqwest::Client, api_base: &str, access_token: &str) 
     Ok((ch.id, name))
 }
 
+#[derive(Default)]
+struct Reads {
+    status: Option<(i64, PlatformStatus)>,
+    channel: Option<(i64, ChannelItem)>,
+}
+
 pub struct YoutubeClient {
     session: Session,
     oauth_base: String,
     api_base: String,
     /// Categories a video can be put in, read once.
     categories: Mutex<Option<Vec<Category>>>,
+    reads: Box<Mutex<Reads>>,
+    limits: Mutex<limits::Limits>,
 }
 
 impl YoutubeClient {
@@ -161,6 +172,8 @@ impl YoutubeClient {
             oauth_base,
             api_base: api_base.trim_end_matches('/').to_string(),
             categories: Mutex::new(None),
+            reads: Box::default(),
+            limits: Mutex::default(),
         })
     }
 
@@ -168,12 +181,29 @@ impl YoutubeClient {
         &self.session
     }
 
-    async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-        let url = format!("{}/{path}", self.api_base);
-        Ok(self.session.send(|h| h.get(&url).query(query)).await?.json().await?)
+    /// Serialize requests at the quota boundary. A status read, search and save can
+    /// coincide, but once YouTube asks us to stop, none may slip past the pause.
+    async fn send(&self, build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let mut limits = self.limits.lock().await;
+        limits.check(unix_now())?;
+        let resp = self.session.send_raw(build).await?;
+        let status = resp.status().as_u16();
+        if matches!(status, 403 | 429) {
+            let retry = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).map(str::to_owned);
+            let body = resp.text().await.unwrap_or_default();
+            return Err(limits.rejected(unix_now(), status, retry.as_deref(), body));
+        }
+        let resp = check(resp).await?;
+        limits.success();
+        Ok(resp)
     }
 
-    /// The live broadcast, or else the next one scheduled: (video id, title, started at).
+    async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+        let url = format!("{}/{path}", self.api_base);
+        Ok(self.send(|h| h.get(&url).query(query)).await?.json().await?)
+    }
+
+    /// The live broadcast, or else the next one scheduled: (video id, live, started at).
     async fn broadcast(&self) -> Result<Option<(String, bool, Option<i64>)>> {
         for status in ["active", "upcoming"] {
             let v = self
@@ -193,43 +223,103 @@ impl YoutubeClient {
         Ok(None)
     }
 
-    /// Where the stream stands, subscribers, and the title and category of the live (or
-    /// next scheduled) stream. About 4 quota units a read.
+    /// Combine simultaneous refreshes. A successful save clears this short
+    /// cache so the next read still verifies the target before publishing it.
     pub async fn status(&self) -> Result<PlatformStatus> {
-        let v = self.get("channels", &[("part", "snippet,statistics"), ("mine", "true")]).await?;
-        let l: List<ChannelItem> = serde_json::from_value(v)?;
-        let ch = l.items.into_iter().next().ok_or_else(|| Error::Other("this Google account has no YouTube channel".into()))?;
+        self.read_status(false).await
+    }
+
+    /// An online/offline event supersedes both the short snapshot and the
+    /// previous video id, even if it arrived while a status read was in flight.
+    pub async fn rediscover(&self) -> Result<PlatformStatus> {
+        self.read_status(true).await
+    }
+
+    async fn read_status(&self, rediscover: bool) -> Result<PlatformStatus> {
+        let mut reads = self.reads.lock().await;
+        if rediscover {
+            reads.status = None;
+        }
+        let now = unix_now();
+        self.limits.lock().await.check(now)?;
+        if let Some((_, status)) = reads.status.as_ref().filter(|(at, _)| (0..15).contains(&(now - at))) {
+            return Ok(status.clone());
+        }
+        // Channel name and rounded subscriber counts change much more slowly than viewers.
+        if !reads.channel.as_ref().is_some_and(|(at, _)| (0..15 * 60).contains(&(now - at))) {
+            let v = self.get("channels", &[("part", "snippet,statistics"), ("mine", "true")]).await?;
+            let l: List<ChannelItem> = serde_json::from_value(v)?;
+            let ch = l.items.into_iter().next().ok_or_else(|| Error::Other("this Google account has no YouTube channel".into()))?;
+            reads.channel = Some((unix_now(), ch));
+        }
+        let ch = &reads.channel.as_ref().unwrap().1;
         let hidden = ch.statistics["hiddenSubscriberCount"].as_bool() == Some(true);
         let mut s = PlatformStatus {
             name: ch.snippet["title"].as_str().unwrap_or_default().to_string(),
             followers: if hidden { None } else { count(&ch.statistics["subscriberCount"]) },
             ..Default::default()
         };
-        if let Some((video, live, started)) = self.broadcast().await? {
-            let v = self.get("videos", &[("part", "snippet,liveStreamingDetails"), ("id", &video)]).await?;
-            let item = v["items"].get(0).cloned().unwrap_or(Value::Null);
+        // An incomplete/error response must not leave the previous video pinned.
+        let previous = reads.status.take();
+        if let Some((video, live, started, item)) = self.current_video(previous.as_ref().map(|(_, s)| s)).await? {
             let snip = &item["snippet"];
             let details = &item["liveStreamingDetails"];
             s.live = live;
-            s.started_at = if live {
-                started.or_else(|| details["actualStartTime"].as_str().and_then(parse_rfc3339))
-            } else {
-                None
-            };
-            s.viewers = if live { count(&details["concurrentViewers"]) } else { None };
-            if !item.is_null() {
-                let cat_id = snip["categoryId"].as_str().unwrap_or_default().to_string();
-                let cat_name = self.category_name(&cat_id).await;
-                s.info = Some(ChannelInfo {
-                    title: snip["title"].as_str().unwrap_or_default().to_string(),
-                    game_id: cat_id,
-                    game_name: cat_name,
-                    game_art: String::new(),
-                });
-                s.target = Some(video);
+            if live {
+                s.started_at = details["actualStartTime"].as_str().and_then(parse_rfc3339).or(started);
+                s.viewers = count(&details["concurrentViewers"]);
             }
+            let cat_id = snip["categoryId"].as_str().unwrap_or_default().to_string();
+            let cat_name = self.category_name(&cat_id).await?;
+            s.info = Some(ChannelInfo {
+                title: snip["title"].as_str().unwrap_or_default().to_string(),
+                game_id: cat_id,
+                game_name: cat_name,
+                game_art: String::new(),
+            });
+            s.target = Some(video);
         }
+        reads.status = Some((unix_now(), s.clone()));
         Ok(s)
+    }
+
+    async fn video(&self, id: &str) -> Result<Value> {
+        let v = self.get("videos", &[("part", "snippet,liveStreamingDetails"), ("id", id)]).await?;
+        Ok(v["items"].get(0).cloned().unwrap_or(Value::Null))
+    }
+
+    /// A live video's details include its viewers, title and end state. One request
+    /// suffices until it ends or disappears. Never reuse an old broadcast as a
+    /// write target if YouTube can no longer confirm it.
+    async fn current_video(&self, previous: Option<&PlatformStatus>) -> Result<Option<(String, bool, Option<i64>, Value)>> {
+        let active = previous.filter(|s| s.live).and_then(|s| Some((s.target.as_deref()?, s.started_at)));
+        let mut previous_item = None;
+        if let Some((id, started)) = active {
+            let item = self.video(id).await?;
+            let details = &item["liveStreamingDetails"];
+            let live = item["snippet"]["liveBroadcastContent"] == "live";
+            if live && details["actualEndTime"].is_null() && item["snippet"]["title"].is_string() {
+                return Ok(Some((id.to_owned(), true, started, item)));
+            }
+            previous_item = Some((id, item));
+        }
+        let Some((id, live, started)) = self.broadcast().await? else { return Ok(None) };
+        let item = match previous_item {
+            Some((old, item)) if old == id => item,
+            _ => self.video(&id).await?,
+        };
+        let state = item["snippet"]["liveBroadcastContent"].as_str();
+        if !item["snippet"]["title"].is_string()
+            || !item["liveStreamingDetails"]["actualEndTime"].is_null()
+            || state == Some("none")
+            || (live && state == Some("upcoming"))
+        {
+            // Discovery found a broadcast, but the video details no longer
+            // describe it. Never label a partial read as a confirmed offline state.
+            return Err(Error::Other("YouTube is updating this broadcast. Check again shortly.".into()));
+        }
+        // A scheduled video can start between the active and upcoming queries.
+        Ok(Some((id, live || state == Some("live"), started, item)))
     }
 
     /// Every category a video can be put in, for the US. YouTube's list is short and fixed.
@@ -258,15 +348,16 @@ impl YoutubeClient {
         Ok(list)
     }
 
-    async fn category_name(&self, id: &str) -> String {
+    async fn category_name(&self, id: &str) -> Result<String> {
         if id.is_empty() {
-            return String::new();
+            return Ok(String::new());
         }
         match self.all_categories().await {
-            Ok(list) => list.into_iter().find(|c| c.id == id).map(|c| c.name).unwrap_or_default(),
+            Ok(list) => Ok(list.into_iter().find(|c| c.id == id).map(|c| c.name).unwrap_or_default()),
+            Err(e @ Error::YouTubeLimit(_)) => Err(e),
             Err(e) => {
                 log::debug!("YouTube categories: {e}");
-                String::new()
+                Ok(String::new())
             }
         }
     }
@@ -284,8 +375,13 @@ impl YoutubeClient {
         if title.is_none() && category_id.is_none() {
             return Ok(());
         }
-        let v = self.get("videos", &[("part", "snippet"), ("id", target)]).await?;
-        let old = v["items"].get(0).map(|i| i["snippet"].clone()).ok_or_else(|| Error::Other("that stream is no longer on YouTube".into()))?;
+        let mut reads = self.reads.lock().await;
+        let item = self.video(target).await?;
+        let old = &item["snippet"];
+        if !old["title"].is_string() || old["liveBroadcastContent"] == "none" || !item["liveStreamingDetails"]["actualEndTime"].is_null() {
+            reads.status = None;
+            return Err(Error::Other("This YouTube broadcast is no longer available for editing. Check Stream info again.".into()));
+        }
         let mut snippet = serde_json::Map::new();
         for k in ["title", "categoryId", "description", "tags", "defaultLanguage", "defaultAudioLanguage"] {
             if let Some(x) = old.get(k).filter(|x| !x.is_null()) {
@@ -300,7 +396,8 @@ impl YoutubeClient {
         }
         let body = serde_json::json!({ "id": target, "snippet": snippet });
         let url = format!("{}/videos", self.api_base);
-        self.session.send(|h| h.put(&url).query(&[("part", "snippet")]).json(&body)).await?;
+        self.send(|h| h.put(&url).query(&[("part", "snippet")]).json(&body)).await?;
+        reads.status = None;
         Ok(())
     }
 
@@ -378,11 +475,208 @@ mod tests {
         assert_eq!((s.viewers, s.started_at), (None, None));
         assert_eq!(s.target.as_deref(), Some("vid2"));
         c.update_channel("vid2", Some("New"), Some("22")).await.unwrap();
+        assert!(c.reads.lock().await.status.is_none());
         let cats = c.search_categories("peo").await.unwrap();
         assert_eq!(cats.len(), 1);
         assert_eq!(cats[0].id, "22");
         // Categories a video cannot be put in are left out.
         assert!(c.search_categories("movies").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn idle_discovery_skips_video_reads_and_reuses_the_channel() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let base = mock(move |head, body| {
+            count.fetch_add(1, Ordering::SeqCst);
+            if head.starts_with("GET /liveBroadcasts?") {
+                return (200, r#"{"items":[]}"#.into());
+            }
+            route(false)(head, body)
+        })
+        .await;
+        let c = YoutubeClient::with_bases(tokens(), None, &base, &base).unwrap();
+        let first = c.status().await.unwrap();
+        assert!(!first.live && first.target.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        for expected in [5, 7, 10] {
+            {
+                let mut reads = c.reads.lock().await;
+                reads.status.as_mut().unwrap().0 -= 300;
+                reads.channel.as_mut().unwrap().0 -= 300;
+            }
+            assert_eq!(c.status().await.unwrap(), first);
+            assert_eq!(calls.load(Ordering::SeqCst), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_reads_coalesce_then_use_one_video_call_until_the_stream_changes() {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let ended = Arc::new(AtomicBool::new(false));
+        let count = calls.clone();
+        let switched = ended.clone();
+        let base = mock(move |head, body| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let ended = switched.load(Ordering::SeqCst);
+            if head.starts_with("GET /videos?") && head.contains("id=vid1") {
+                let details = if ended {
+                    json!({"actualEndTime":"2026-12-05T02:00:00Z"})
+                } else {
+                    json!({"concurrentViewers":"88","actualStartTime":"2026-12-05T01:00:00Z"})
+                };
+                return (
+                    200,
+                    json!({"items":[{"snippet":{"title":"Live","categoryId":"20","liveBroadcastContent":"live"},"liveStreamingDetails":details}]}).to_string(),
+                );
+            }
+            route(!ended)(head, body)
+        })
+        .await;
+        let c = YoutubeClient::with_bases(tokens(), None, &base, &base).unwrap();
+        let (a, b) = tokio::join!(c.status(), c.status());
+        assert_eq!(a.unwrap(), b.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        c.reads.lock().await.status.as_mut().unwrap().0 -= 60;
+        assert_eq!(c.status().await.unwrap().viewers, Some(88));
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        ended.store(true, Ordering::SeqCst);
+        c.reads.lock().await.status.as_mut().unwrap().0 -= 60;
+        let next = c.status().await.unwrap();
+        assert!(!next.live);
+        assert_eq!((next.viewers, next.started_at, next.target.as_deref()), (None, None, Some("vid2")));
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
+    }
+
+    #[tokio::test]
+    async fn rediscovery_overrides_recent_offline_and_live_snapshots() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        let live = Arc::new(AtomicBool::new(false));
+        let flag = live.clone();
+        let base = mock(move |head, body| route(flag.load(Ordering::SeqCst))(head, body)).await;
+        let c = YoutubeClient::with_bases(tokens(), None, &base, &base).unwrap();
+        assert!(!c.status().await.unwrap().live);
+        live.store(true, Ordering::SeqCst);
+        assert!(c.rediscover().await.unwrap().live);
+        live.store(false, Ordering::SeqCst);
+        let next = c.rediscover().await.unwrap();
+        assert!(!next.live && next.viewers.is_none() && next.started_at.is_none());
+        assert_eq!(next.target.as_deref(), Some("vid2"));
+    }
+
+    #[tokio::test]
+    async fn partial_or_ended_video_cannot_be_mistaken_for_an_editable_stream() {
+        for body in [
+            r#"{"items":[]}"#,
+            r#"{"items":[{"snippet":{"title":"Ended","liveBroadcastContent":"none"}}]}"#,
+            r#"{"items":[{"snippet":{"title":"Ended"},"liveStreamingDetails":{"actualEndTime":"2026-12-05T02:00:00Z"}}]}"#,
+        ] {
+            let base = mock(move |head, request| {
+                if head.starts_with("GET /videos?") {
+                    return (200, body.into());
+                }
+                route(true)(head, request)
+            })
+            .await;
+            let c = YoutubeClient::with_bases(tokens(), None, &base, &base).unwrap();
+            assert!(c.status().await.is_err());
+            assert!(matches!(c.update_channel("vid1", Some("New"), None).await, Err(Error::Other(_))));
+            assert!(c.reads.lock().await.status.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn refreshing_cannot_change_the_channel_of_an_in_flight_request() {
+        let base = mock(|_, _| (401, "{}".into())).await;
+        let c = YoutubeClient::with_bases(tokens(), None, &base, &base).unwrap();
+        c.session().lend_with(|| Box::pin(async { Ok(OAuthTokens { user_id: "UC2".into(), access_token: "replacement".into(), ..tokens() }) }));
+        assert!(matches!(c.status().await, Err(Error::Unauthorized { status: 409, .. })));
+        assert!(c.session().is_lost());
+        assert_eq!(c.session().tokens().await.user_id, "UC1");
+    }
+
+    #[tokio::test]
+    async fn cached_status_never_masks_a_write_or_its_rate_limit() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let base = mock(move |head, body| {
+            count.fetch_add(1, Ordering::SeqCst);
+            if head.starts_with("PUT ") {
+                return (403, r#"{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}"#.into());
+            }
+            route(true)(head, body)
+        })
+        .await;
+        let c = YoutubeClient::with_bases(tokens(), None, &base, &base).unwrap();
+        c.status().await.unwrap();
+        let update = c.update_channel("vid1", Some("New"), None).await;
+        assert!(matches!(update, Err(Error::YouTubeLimit(Limit { daily: false, .. }))));
+        assert!(matches!(c.status().await, Err(Error::YouTubeLimit(_))));
+        assert!(matches!(c.update_channel("vid1", Some("New"), None).await, Err(Error::YouTubeLimit(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+        assert!(!c.session().is_lost());
+    }
+
+    #[tokio::test]
+    async fn throttled_discovery_keeps_the_google_sign_in_and_does_not_retry_early() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let base = mock(move |head, body| {
+            count.fetch_add(1, Ordering::SeqCst);
+            if head.starts_with("GET /liveBroadcasts?") {
+                return (429, r#"{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"120s"}]}}"#.into());
+            }
+            route(true)(head, body)
+        })
+        .await;
+        let c = YoutubeClient::with_bases(tokens(), None, &base, &base).unwrap();
+        let start = unix_now();
+        for _ in 0..2 {
+            assert!(matches!(c.status().await, Err(Error::YouTubeLimit(Limit {daily: false, until})) if until >= start + 120));
+        }
+        assert!(!c.session().is_lost());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_daily_quota_response_stops_concurrent_search_and_refresh() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let base = mock(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            (403, r#"{"error":{"errors":[{"reason":"dailyLimitExceeded"}]}}"#.into())
+        })
+        .await;
+        let c = YoutubeClient::with_bases(tokens(), None, &base, &base).unwrap();
+        let (a, b, search) = tokio::join!(c.status(), c.status(), c.search_categories("games"));
+        for err in [a.unwrap_err(), b.unwrap_err(), search.unwrap_err()] {
+            assert!(matches!(err, Error::YouTubeLimit(Limit { daily: true, .. })));
+        }
+        assert!(!c.session().is_lost());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -177,6 +177,8 @@ pub enum Ev {
     Done { key: String, result: Result<(), String>, ok_text: Option<String> },
     Update(Result<UpdateInfo, String>, bool),
     UpdateStatus { step: &'static str, text: String },
+    /// YouTube asked all reads and edits to pause until this deadline.
+    YouTubeLimited(pine_core::youtube::Limit),
     /// Where the stream stands on Kick or YouTube.
     PlatformStatus { platform: Platform, result: Result<PlatformStatus, String> },
     /// A Kick or YouTube sign-in is waiting on the browser, at this page.

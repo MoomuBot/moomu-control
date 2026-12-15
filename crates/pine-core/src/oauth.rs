@@ -357,6 +357,15 @@ impl Session {
     where
         F: Fn(&reqwest::Client) -> reqwest::RequestBuilder,
     {
+        check(self.send_raw(build).await?).await
+    }
+
+    /// Like send, but let a provider classify non-success responses before
+    /// check consumes the error body and discards headers such as Retry-After.
+    pub(crate) async fn send_raw<F>(&self, build: F) -> Result<reqwest::Response>
+    where
+        F: Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    {
         if self.is_lost() {
             return Err(Error::Unauthorized { status: 401, body: "the sign-in has ended".into() });
         }
@@ -373,11 +382,11 @@ impl Session {
         };
         let resp = build(&self.http).bearer_auth(&token).send().await?;
         if resp.status().as_u16() != 401 {
-            return check(resp).await;
+            return Ok(resp);
         }
         self.refresh(&token).await?;
         let token = self.tokens.lock().await.access_token.clone();
-        check(build(&self.http).bearer_auth(&token).send().await?).await
+        Ok(build(&self.http).bearer_auth(&token).send().await?)
     }
 
     /// Swaps the refresh token for a new access token, unless another request already did.
@@ -388,6 +397,12 @@ impl Session {
         }
         if let Some(lend) = self.lender.get() {
             return match lend().await {
+                Ok(new) if !t.user_id.is_empty() && t.user_id != new.user_id => {
+                    // Never retry a pending operation using another channel's credentials.
+                    drop(t);
+                    self.mark_lost();
+                    Err(Error::Unauthorized { status: 409, body: "the linked channel changed".into() })
+                }
                 Ok(new) => {
                     *t = new;
                     Ok(())

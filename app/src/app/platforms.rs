@@ -11,6 +11,10 @@ pub(super) struct PlatformView {
     pub status: Option<PlatformStatus>,
     /// Why the last read failed, when it did.
     pub failed: Option<String>,
+    /// The API controls this pause. A manual refresh cannot shorten it.
+    pub limit: Option<pine_core::youtube::Limit>,
+    /// A stream transition superseded any read currently in flight.
+    pub rediscover: bool,
     /// When to read again (egui time).
     pub next: f64,
 }
@@ -33,12 +37,50 @@ pub(super) fn mark(p: Platform) -> &'static str {
     }
 }
 
-/// Seconds between reads. YouTube's reads come out of a daily allowance, so it is read less.
-fn poll_s(p: Platform) -> f64 {
+/// YouTube broadcasts are rediscovered on going live and entering Stream info.
+fn poll_s(p: Platform, live: bool, hidden: bool) -> f64 {
     match p {
-        Platform::YouTube => 60.0,
+        Platform::YouTube if live => 60.0,
+        Platform::YouTube => 5.0 * 60.0,
+        _ if hidden => 60.0,
         _ => 30.0,
     }
+}
+
+impl PlatformView {
+    pub(super) fn transition(&mut self) {
+        self.status = None;
+        self.rediscover = true;
+        if self.next != f64::MAX {
+            self.next = 0.0;
+        }
+    }
+
+    fn due(&self, p: Platform, now: f64, wall: i64, hidden: bool) -> f64 {
+        if hidden && p == Platform::YouTube {
+            return f64::MAX;
+        }
+        if let Some(limit) = self.limit.filter(|l| l.until > wall) {
+            return now + (limit.until - wall) as f64;
+        }
+        self.next
+    }
+}
+
+#[test]
+fn youtube_waits_while_hidden_and_a_retry_cannot_bypass_the_server_deadline() {
+    use Platform::{Kick, YouTube};
+    let mut view = PlatformView::default();
+    assert_eq!(view.due(YouTube, 12.0, 70, true), f64::MAX);
+    assert_eq!(view.due(Kick, 12.0, 70, true), 0.0);
+    assert_eq!(poll_s(YouTube, true, false), 60.0);
+    assert_eq!(poll_s(YouTube, false, false), 300.0);
+    view.limit = Some(pine_core::youtube::Limit {
+        until: 100,
+        daily: false,
+    });
+    assert_eq!(view.due(YouTube, 12.0, 70, false), 42.0);
+    assert_eq!(view.due(YouTube, 12.0, 100, false), 0.0);
 }
 
 /// A platform's square with its mark, `size` across.
@@ -150,6 +192,29 @@ impl App {
     /// read at once, a disconnected one is forgotten, and a lost one is said once.
     pub(super) fn platforms_changed(&mut self, ctx: &egui::Context, before: &[PlatformAuth]) {
         let now = ctx.input(|i| i.time);
+        for old in before {
+            if self
+                .auth
+                .platform(old.platform)
+                .is_none_or(|a| a.session != old.session)
+            {
+                self.streams.remove(&old.platform);
+                self.target_changed(old.platform);
+                if old.platform == Platform::Kick {
+                    self.kick_applying = false;
+                }
+                if self.info.saving.contains(&old.platform) {
+                    self.on_info_saved(
+                        ctx,
+                        old.platform,
+                        Err(format!(
+                            "The {} connection changed. Check the destination before saving again.",
+                            old.platform.name()
+                        )),
+                    );
+                }
+            }
+        }
         self.streams.retain(|p, _| self.auth.platform(*p).is_some());
         for a in self.auth.platforms.clone() {
             let old = before.iter().find(|b| b.platform == a.platform);
@@ -157,6 +222,7 @@ impl App {
                 let v = self.streams.entry(a.platform).or_default();
                 v.next = now;
                 v.failed = None;
+                v.limit = None;
                 if old.is_some_and(|o| o.name != a.name) {
                     v.status = None;
                     self.target_changed(a.platform);
@@ -179,19 +245,23 @@ impl App {
     }
 
     /// Reads Kick and YouTube when due. Returns when the next read is due.
-    pub(super) fn platform_timers(&mut self, now: f64) -> f64 {
+    pub(super) fn platform_timers(&mut self, now: f64, hidden: bool) -> f64 {
         let mut soonest = f64::MAX;
+        let wall = chrono::Utc::now().timestamp();
+        let youtube_visible = !hidden && matches!(self.page, Page::Home | Page::StreamInfo);
         for a in self.auth.platforms.clone() {
             if a.lost {
                 continue;
             }
             let v = self.streams.entry(a.platform).or_default();
-            if now >= v.next {
+            let due = v.due(a.platform, now, wall, !youtube_visible);
+            if now >= due {
                 v.next = f64::MAX;
                 let b = self.backend.clone();
-                self.run(b.platform_status(a.platform));
+                let rediscover = std::mem::take(&mut v.rediscover);
+                self.run(b.platform_status(a.platform, rediscover));
             } else {
-                soonest = soonest.min(v.next);
+                soonest = soonest.min(due);
             }
         }
         soonest
@@ -208,6 +278,11 @@ impl App {
         if self.auth.platform(p).is_none() {
             return;
         }
+        if let Some(view) = self.streams.get_mut(&p).filter(|v| v.rediscover) {
+            // The transition arrived after the previous request began.
+            view.next = 0.0;
+            return;
+        }
         let was_live = self.platform_status_of(p).is_some_and(|s| s.live);
         if let Ok(s) = &r {
             if self
@@ -219,7 +294,8 @@ impl App {
             }
         }
         let v = self.streams.entry(p).or_default();
-        v.next = now + poll_s(p) * if hidden { 2.0 } else { 1.0 };
+        v.limit = None;
+        v.next = now + poll_s(p, r.as_ref().is_ok_and(|s| s.live), hidden);
         match r {
             Ok(mut s) => {
                 if p == Platform::Kick {
@@ -262,6 +338,7 @@ impl App {
             }
             let view = self.streams.entry(p).or_default();
             view.failed = None;
+            view.limit = None;
             view.status = Some(s);
             later
         });
@@ -388,9 +465,18 @@ impl App {
                 w::galley_in(&paint, left + 78.0, top + 7.0, 21.0, time);
                 ticking |= row.intersects(ui.clip_rect());
             }
+            let limit = self
+                .streams
+                .get(&platform)
+                .and_then(|v| v.limit)
+                .filter(|_| state == Stream::Reconnecting);
             let subline = match state {
                 Stream::Connecting => format!("Checking {account}…"),
                 Stream::Disconnected => "Account disconnected".into(),
+                Stream::Reconnecting if limit.is_some_and(|l| l.daily) => {
+                    "Daily API quota reached".into()
+                }
+                Stream::Reconnecting if limit.is_some() => "Rate limit reached".into(),
                 Stream::Reconnecting => "Stream status unavailable".into(),
                 _ => counts(platform, followers, subs),
             };
@@ -404,7 +490,21 @@ impl App {
                 width - if actionable { 130.0 } else { 34.0 },
             );
             w::galley_in(&paint, left, top + 28.0, 18.0, desc);
-            if actionable {
+            if let Some(limit) = limit {
+                let resume = chrono::DateTime::from_timestamp(limit.until, 0)
+                    .filter(|at| *at > clock)
+                    .map(|at| {
+                        format!(
+                            "Retry at {}",
+                            at.with_timezone(&chrono::Local).format("%H:%M")
+                        )
+                    })
+                    .unwrap_or_else(|| "Checking…".into());
+                let g = paint.layout_no_wrap(resume, tx(12.0, 500), p.muted);
+                w::galley_in(&paint, right - g.size().x, top + 28.0, 18.0, g);
+                ui.interact(row, Id::unique(("api-limit", platform)), Sense::hover())
+                    .on_hover_text(limit.to_string());
+            } else if actionable {
                 let retry = state == Stream::Reconnecting;
                 let button = Key::new(if retry { "Retry" } else { "Reconnect" }).small();
                 let key = Rect::from_min_size(pos2(right - 92.0, top + 12.0), vec2(92.0, 32.0));

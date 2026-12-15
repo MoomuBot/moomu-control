@@ -132,7 +132,8 @@ impl App {
             log::info!("Kick went live without the title saved while offline; putting it on now");
             self.kick_applying = true;
             let b = self.backend.clone();
-            self.run(b.platform_update(Platform::Kick, Some(user), title, cat));
+            let session = self.auth.platform(Platform::Kick).map_or(0, |a| a.session);
+            self.run(b.platform_update(Platform::Kick, session, Some(user), title, cat));
         }
     }
 
