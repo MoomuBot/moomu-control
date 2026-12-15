@@ -107,6 +107,7 @@ pub struct Connection {
     pub detail: String,
     pub action: Option<String>,
     pub retry_at: Option<i64>,
+    pub pause_scope: Option<String>,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -120,6 +121,14 @@ pub struct Connection {
 impl Connection {
     pub fn issue(&self) -> bool {
         self.enabled && self.state != "connected"
+    }
+    /// A chat reader or webhook subscription can be paused independently
+    /// of the provider API. Older workers and unknown scopes stay conservative.
+    pub fn delivery_only_pause(&self) -> bool {
+        self.state == "paused" && matches!(self.pause_scope.as_deref(), Some("chat" | "events"))
+    }
+    pub fn provider_paused(&self) -> bool {
+        self.state == "paused" && !self.delivery_only_pause()
     }
     pub fn changed_link(&self, old: &Self) -> bool {
         self.id != old.id || self.linked_at != old.linked_at || self.enabled != old.enabled

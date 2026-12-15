@@ -2177,6 +2177,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delivery_interruptions_leave_live_counts_and_title_edits_available() {
+        for (platform, scope) in [(Platform::YouTube, "chat"), (Platform::Kick, "events")] {
+            let (mut app, ctx) = fixture();
+            app.auth.twitch = None;
+            app.auth.platforms.push(crate::backend::PlatformAuth {
+                platform,
+                session: 1,
+                name: "Maple".into(),
+                lost: false,
+                moomu: true,
+                can_edit: true,
+            });
+            app.auth.checks = serde_json::from_value(serde_json::json!({"connections":[{
+                "platform": platform, "enabled":true,"name":"Maple","live":true,"state":"paused",
+                "pauseScope":scope, "retryAt":chrono::Utc::now().timestamp_millis() + 120_000,
+                "detail":"Delivery paused"
+            }]}))
+            .unwrap();
+            let view = app.streams.entry(platform).or_default();
+            view.next = f64::MAX;
+            view.status = Some(pine_core::PlatformStatus {
+                live: true,
+                viewers: Some(417),
+                info: Some(pine_core::twitch::ChannelInfo {
+                    title: "Broadcast title".into(),
+                    game_name: "Broadcast category".into(),
+                    game_art: String::new(),
+                    game_id: "123".into(),
+                }),
+                ..Default::default()
+            });
+            let labels = draw(&mut app, &ctx, 420.0, vec![]);
+            assert!(labels.iter().any(|s| s == "417"));
+            assert!(!labels.iter().any(|s| s == "Delivery paused"));
+            app.page = Page::StreamInfo;
+            let labels = draw(&mut app, &ctx, 420.0, vec![]);
+            assert!(
+                labels.iter().any(|s| s == "Broadcast category"),
+                "{labels:?}"
+            );
+            app.auth.checks.connections[0].pause_scope = Some("provider".into());
+            let labels = draw(&mut app, &ctx, 420.0, vec![]);
+            assert!(labels.iter().any(|s| s == "Retrying automatically"));
+            assert!(!labels.iter().any(|s| s == "Retry connection"));
+        }
+    }
+
+    #[tokio::test]
     async fn youtube_transition_and_same_name_relink_discard_stale_counts() {
         let (mut app, ctx) = fixture();
         let p = Platform::YouTube;

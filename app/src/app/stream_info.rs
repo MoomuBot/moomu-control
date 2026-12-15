@@ -668,8 +668,14 @@ impl App {
             let on = ready == Ready::Yes && !self.info.off.contains(&plat) && !review;
             let r = Rect::from_min_size(pos2(x, y), vec2(w, CHIP_H));
             let limit = self.streams.get(&plat).and_then(|v| v.limit);
-            let clickable =
-                !saving && limit.is_none() && !matches!(ready, Ready::Reading | Ready::NoStream);
+            let provider_paused = self
+                .auth
+                .retry_after(plat, chrono::Utc::now().timestamp())
+                .is_some();
+            let clickable = !saving
+                && limit.is_none()
+                && !provider_paused
+                && !matches!(ready, Ready::Reading | Ready::NoStream);
             let resp = ui.interact(
                 r,
                 Id::unique(("info-target", plat)),
@@ -708,7 +714,9 @@ impl App {
                 Ready::Unavailable if limit.is_some_and(|l| l.daily) => {
                     ("Daily API quota reached", pl.muted)
                 }
-                Ready::Unavailable if limit.is_some() => ("Retrying automatically", pl.muted),
+                Ready::Unavailable if limit.is_some() || provider_paused => {
+                    ("Retrying automatically", pl.muted)
+                }
                 Ready::Unavailable => ("Retry connection", pl.danger),
                 Ready::Reading => ("Checking…", pl.muted),
                 Ready::NoStream => ("No scheduled stream", pl.muted),
@@ -742,6 +750,10 @@ impl App {
             }
             if let Some(limit) = limit {
                 resp.on_hover_text(limit.to_string());
+            } else if provider_paused {
+                if let Some(check) = self.auth.checks.connection(plat) {
+                    resp.on_hover_text(&check.detail);
+                }
             } else if let Some(info) = self.info_of(plat).filter(|_| ready == Ready::Yes) {
                 resp.on_hover_text(format!("{}\n{}", info.title, info.game_name));
             }
@@ -1635,13 +1647,15 @@ impl App {
                     false,
                     false,
                 )
-            } else if self
-                .streams
-                .get(&Platform::YouTube)
-                .is_some_and(|v| v.limit.is_some())
-            {
+            } else if let Some(platform) = all.iter().find(|p| {
+                self.streams.get(p).is_some_and(|v| v.limit.is_some())
+                    || self
+                        .auth
+                        .retry_after(**p, chrono::Utc::now().timestamp())
+                        .is_some()
+            }) {
                 (
-                    "YouTube updates will resume automatically".to_string(),
+                    format!("{} updates will resume automatically", platform.name()),
                     false,
                     false,
                 )

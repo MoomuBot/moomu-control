@@ -553,7 +553,10 @@ impl App {
                         },
                     ));
                 }
-                if check.issue() && !(platform == Platform::Twitch && self.allow_url.is_some()) {
+                if check.issue()
+                    && !check.delivery_only_pause()
+                    && !(platform == Platform::Twitch && self.allow_url.is_some())
+                {
                     return Some((Key::new("Details").small(), "checks"));
                 }
             }

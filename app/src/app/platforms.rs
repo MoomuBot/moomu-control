@@ -411,11 +411,13 @@ impl App {
             } else {
                 self.auth.platform(platform).is_some()
             };
-            let issue = web.filter(|c| c.issue());
+            // Show delivery-only warnings in Accounts and Stream check.
+            // Keep a working destination's audience and live state visible.
+            let issue = web.filter(|c| c.issue() && !c.delivery_only_pause());
             let cloud = web
                 .filter(|_| !local || self.auth.retry_after(platform, clock.timestamp()).is_some());
             let (state, account, viewers, followers, subs, start, reason) = if let Some(c) = cloud {
-                let state = if c.issue() {
+                let state = if issue.is_some() {
                     Stream::Reconnecting
                 } else if c.live {
                     Stream::Live

@@ -97,7 +97,7 @@ impl AuthState {
     /// the very last fraction of the reported second, including manual retries.
     pub fn retry_after(&self, platform: Platform, now: i64) -> Option<i64> {
         self.checks.connection(platform)
-            .filter(|c| c.state == "paused")?.retry_at
+            .filter(|c| c.provider_paused())?.retry_at
             .map(|ms| ms.saturating_add(999) / 1000)
             .filter(|end| *end > now)
     }

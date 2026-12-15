@@ -27,10 +27,16 @@ fn change(
     let Some(next) = next.filter(|c| c.enabled && !c.needs_link()) else {
         return if present { Change::Drop } else { Change::Keep };
     };
-    if present && previous.is_some_and(|old| next.changed_link(old)) {
+    let replaced = present && previous.is_some_and(|old| next.changed_link(old));
+    if next.provider_paused() || next.state == "unavailable" {
+        // A new account invalidates the old client immediately, even when
+        // acquiring its replacement must wait for the provider to resume.
+        return if replaced { Change::Drop } else { Change::Keep };
+    }
+    if replaced {
         return Change::Replace;
     }
-    if !usable && !matches!(next.state.as_str(), "paused" | "unavailable") {
+    if !usable {
         Change::Acquire
     } else {
         Change::Keep
@@ -289,6 +295,46 @@ mod tests {
         again.enabled = true;
         again.state = "paused".into();
         assert_eq!(change(None, Some(&again), false, false), Change::Keep);
+    }
+
+    #[test]
+    fn only_provider_pauses_block_initial_link_and_replacement() {
+        for (platform, scope, blocked) in [
+            ("youtube", Some("chat"), false),
+            ("kick", Some("events"), false),
+            ("youtube", Some("provider"), true),
+            ("kick", None, true),
+            ("youtube", Some("unknown"), true),
+        ] {
+            let next: moomu::Connection = serde_json::from_value(serde_json::json!({
+                "platform":platform, "enabled":true, "id":"42", "state":"paused",
+                "pauseScope":scope, "retryAt":12011, "detail":"Retry later"
+            }))
+            .unwrap();
+            let mut old = next.clone();
+            old.id = "41".into();
+            assert_eq!(
+                change(None, Some(&next), false, false),
+                if blocked {
+                    Change::Keep
+                } else {
+                    Change::Acquire
+                },
+            );
+            assert_eq!(
+                change(Some(&old), Some(&next), true, true),
+                if blocked {
+                    Change::Drop
+                } else {
+                    Change::Replace
+                },
+            );
+            let mut auth = AuthState::default();
+            let platform = next.platform;
+            auth.checks.connections.push(next);
+            assert_eq!(auth.retry_after(platform, 12), blocked.then_some(13));
+            assert_eq!(auth.retry_after(platform, 13), None);
+        }
     }
 
     #[test]
