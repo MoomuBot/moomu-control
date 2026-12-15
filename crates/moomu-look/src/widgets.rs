@@ -230,10 +230,10 @@ impl<'a> Key<'a> {
             on: false,
             tog: false,
             enabled: true,
-            font: tx(15.0, 500),
+            font: tx(13.0, 500),
             icon_size: 16.0,
-            pad: 16.0,
-            height: 44.0,
+            pad: 12.0,
+            height: 36.0,
             width: None,
             tip: None,
             align_left: false,
@@ -289,8 +289,8 @@ impl<'a> Key<'a> {
     pub fn small(mut self) -> Self {
         self.height = 32.0;
         self.icon_size = 16.0;
-        self.font = tx(14.0, 500);
-        self.pad = 12.0;
+        self.font = tx(13.0, 500);
+        self.pad = 10.0;
         self
     }
     pub fn width(mut self, w: f32) -> Self {
@@ -325,15 +325,10 @@ impl<'a> Key<'a> {
         vec2(self.width.unwrap_or(w).max(self.height), self.height)
     }
 
-    /// Draws the key in `rect`. Its hit area is never smaller than 44 tall.
+    /// Draws the key in `rect`. Its hit area matches its visible bounds, even in dense lists.
     pub fn show_at(self, ui: &mut egui::Ui, icons: &Icons, rect: Rect, id: Id) -> Response {
-        let hit = if rect.height() < 44.0 {
-            Rect::from_center_size(rect.center(), vec2(rect.width(), 44.0))
-        } else {
-            rect
-        };
         let resp = ui.interact(
-            hit,
+            rect,
             id,
             if self.enabled {
                 Sense::click()
@@ -481,51 +476,17 @@ impl<'a> Key<'a> {
         if let Some(t) = self.tip {
             resp = resp.on_hover_text(t);
         }
-        focus_ring(ui, &resp, rect, R_SM);
-        hand(ui, &resp);
+        if self.enabled {
+            focus_ring(ui, &resp, rect, R_SM);
+            hand(ui, &resp);
+        }
         resp
     }
 }
 
-/// Keep the full 44 pt target around a compact navigation button.
-pub fn link(ui: &mut egui::Ui, rect: Rect, id: Id, text: &str) -> Response {
-    let p = *pal();
-    let resp = ui.interact(rect, id, Sense::click());
-    let t = anim(ui.ctx(), id.with("arrow"), resp.hovered(), 0.12);
-    let painter = ui.painter();
-    let ink = p.accent.text;
-    painter.rect_filled(
-        rect.shrink2(vec2(0.0, 6.0)),
-        R_SM,
-        lerp(p.steel, ink, 0.08 * t),
-    );
-    let g = painter.layout_no_wrap(text.to_string(), tx(14.0, 500), ink);
-    painter.galley(
-        pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
-        g,
-        ink,
-    );
-    let tip = pos2(rect.right() - 12.0 + 2.0 * t, rect.center().y);
-    for dy in [-4.0, 4.0] {
-        painter.line_segment([tip + vec2(-4.0, dy), tip], Stroke::new(1.5, ink));
-    }
-    focus_ring(ui, &resp, rect, R_SM);
-    hand(ui, &resp);
-    resp
-}
-
-/// The width a link's words take.
-pub fn link_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(text.to_string(), tx(14.0, 500), pal().ink)
-        .size()
-        .x
-}
-
 // ---------- Switch ----------
 
-/// A 48 by 24 switch drawn with its track's left edge at `track.min`. `hit` is the area that
-/// presses it (at least 44 tall). The caller flips its value on click.
+/// A switch centered in its allocated track. The caller owns the value.
 pub fn switch(
     ui: &mut egui::Ui,
     track: Rect,
@@ -543,14 +504,14 @@ pub fn switch(
     };
     let t = anim(ui.ctx(), id.with("anim"), on, 0.12);
     let painter = ui.painter();
-    let track = Rect::from_min_size(track.min, vec2(48.0, 24.0));
+    let track = Rect::from_center_size(track.center(), vec2(38.0, 22.0));
     painter.rect_filled(
         track,
         CornerRadius::same(12),
-        lerp(p.barp, p.accent.bright, t),
+        lerp(p.edge, p.accent.bright, t),
     );
-    let knob = pos2(track.left() + 4.0 + 8.0 + 24.0 * t, track.center().y);
-    painter.circle_filled(knob, 8.0, lerp(p.ink2, p.accent.deep, t));
+    let knob = pos2(track.left() + 11.0 + 16.0 * t, track.center().y);
+    painter.circle_filled(knob, 8.0, Color32::WHITE);
     focus_ring(ui, &resp, track, CornerRadius::same(12));
     hand(ui, &resp);
     resp
@@ -737,28 +698,6 @@ pub fn field(
     resp
 }
 
-// ---------- Tags ----------
-
-/// The channel pill at the top left of both apps: 32 tall, bar-hover filled, 4 rounded, 12 in
-/// from each side, an 8 point dot that says where the stream stands, 8, then the name in medium
-/// 14. Moomu Chat's open tab is the same pill. Returns its width.
-pub fn channel_pill(painter: &egui::Painter, x: f32, cy: f32, dot: Color32, name: &str, max_w: f32) -> f32 {
-    let p = *pal();
-    let g = line(painter, name, tx(14.0, 500), p.ink, (max_w - 12.0 - 8.0 - 8.0 - 12.0).max(8.0));
-    let w = 12.0 + 8.0 + 8.0 + g.size().x + 12.0;
-    let r = Rect::from_min_size(pos2(x, cy - 16.0), vec2(w, 32.0));
-    painter.rect_filled(r, R_SM, p.barh);
-    painter.circle_filled(pos2(r.left() + 12.0 + 4.0, cy), 4.0, dot);
-    galley_in(painter, r.left() + 12.0 + 8.0 + 8.0, r.top(), 32.0, g);
-    w
-}
-
-/// A 24px square with a dot, alone (now playing).
-pub fn dot_square(painter: &egui::Painter, r: Rect, sq: Color32, dot: Color32) {
-    painter.rect_filled(r, R_SM, sq);
-    painter.circle_filled(r.center(), 4.0, dot);
-}
-
 /// A 4px progress line on a bar track.
 pub fn progress(painter: &egui::Painter, r: Rect, frac: f32, color: Color32) {
     let p = *pal();
@@ -775,7 +714,7 @@ pub fn progress(painter: &egui::Painter, r: Rect, frac: f32, color: Color32) {
 
 // ---------- Menus ----------
 
-/// One row of a menu: 44 tall, with an optional icon. Returns the response.
+/// One row of a menu: 34 tall, with an optional icon. Returns the response.
 pub fn menu_item(
     ui: &mut egui::Ui,
     icons: &Icons,
@@ -785,9 +724,9 @@ pub fn menu_item(
     enabled: bool,
 ) -> Response {
     let p = *pal();
-    let w = ui.available_width().max(176.0);
+    let w = ui.available_width().max(162.0);
     let (r, resp) = ui.allocate_exact_size(
-        vec2(w, 44.0),
+        vec2(w, 34.0),
         if enabled {
             Sense::click()
         } else {
@@ -811,7 +750,7 @@ pub fn menu_item(
         x += 16.0 + 8.0;
     }
     let g = line(painter, label, tx(14.0, 400), ink, r.right() - 12.0 - x);
-    galley_in(painter, x, r.top(), 44.0, g);
+    galley_in(painter, x, r.top(), 34.0, g);
     focus_ring(ui, &resp, r, R_SM);
     hand(ui, &resp);
     resp
@@ -819,15 +758,7 @@ pub fn menu_item(
 
 // ---------- Notices ----------
 
-// How a Moomu app tells you things. Nothing floats over the app and nothing moves it: it all
-// lives in the title bar.
-//
-// * The status line: one quiet line in place of the logo and the app's name for what just happened
-//   ("Title saved"), gone after a few seconds. An error shows there in red for a moment.
-// * The bell: what needs you, or waits for you, stays in its list until you act on it or it
-//   stops being true. A dot on the bell says something there is new: red when it needs you,
-//   moss for news such as an update. Opening the list marks news as seen; what needs you keeps
-//   its dot until it is fixed or cleared.
+// Toasts are transient. Errors and updates remain in Notifications.
 
 /// Whether a notice needs you, or is only news.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -872,7 +803,7 @@ fn clock() -> String {
 }
 
 impl Notices {
-    /// A passing line in the title bar.
+    /// A brief, dismissible toast above the alert controls.
     pub fn say(&mut self, ctx: &egui::Context, text: impl Into<String>, bad: bool) {
         let now = ctx.input(|i| i.time);
         self.said = Some(Said {
@@ -939,7 +870,7 @@ impl Notices {
         self.said.as_ref().is_some_and(|s| s.until > now)
     }
 
-    /// Red while anything in the list needs you; moss while only news is new.
+    /// Red for unresolved errors and blue for news.
     fn dot(&self) -> Option<Color32> {
         let p = pal();
         if self.list.iter().any(|n| n.weight == Weight::NeedsYou) {
@@ -951,43 +882,38 @@ impl Notices {
         }
     }
 
-    /// The status line, from `left` up to `right` on `cy`, cut short with an ellipsis when it
-    /// doesn't fit.
-    pub fn status_line(
-        &mut self,
-        ctx: &egui::Context,
-        painter: &egui::Painter,
-        left: f32,
-        right: f32,
-        cy: f32,
-    ) {
-        let now = ctx.input(|i| i.time);
-        let Some(s) = &self.said else {
-            return;
-        };
-        if s.until <= now {
-            self.said = None;
-            return;
-        }
+    /// Leave the title and its drag area intact. A toast can be dismissed
+    /// immediately and longer errors remain readable in Notifications.
+    pub fn toast(&mut self, ui: &mut egui::Ui, bottom: f32) {
+        let now = ui.input(|i| i.time);
+        let Some(s) = &self.said else { return };
+        let ctx = ui.ctx().clone();
+        let full = ctx.content_rect();
+        let p = *pal();
+        let width = (full.width() - 32.0).clamp(180.0, 440.0);
+        let ink = if s.bad { p.danger } else { p.ink };
+        let g = para(ui.painter(), &s.text, tx(13.0, 500), ink, width - 24.0, 4);
+        let size = vec2(g.size().x + 24.0, g.size().y + 20.0);
+        let pos = pos2(full.center().x - size.x * 0.5, bottom - size.y);
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-            (s.until - now).min(0.25),
+            (s.until - now).max(0.01),
         ));
-        if right - left < 48.0 {
-            return;
+        let response = egui::Area::new(Id::unique("status-toast"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .movable(false)
+            .show(&ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                ui.painter().rect_filled(rect, R_MD, p.barh);
+                ui.painter().galley(rect.min + vec2(12.0, 10.0), g, ink);
+                resp
+            });
+        if response.inner.clicked() {
+            self.said = None;
         }
-        let p = pal();
-        // Fades in its last half second, unless motion is reduced.
-        let k = if reduced_motion() {
-            1.0
-        } else {
-            ((s.until - now) / 0.5).clamp(0.0, 1.0) as f32
-        };
-        let color = if s.bad { p.danger } else { p.muted }.gamma_multiply(k);
-        let g = line(painter, s.text.clone(), hd(14.0, 400), color, right - left);
-        painter.galley(pos2(left, cy - g.size().y / 2.0), g, color);
     }
 
-    /// The bell key, with its dot. `rect` is 44 square.
+    /// The notification bell and unread marker.
     pub fn bell(&mut self, ui: &mut egui::Ui, icons: &Icons, rect: Rect) {
         let tip = match self.list.len() {
             0 => "Notifications".to_string(),
@@ -1006,7 +932,7 @@ impl Notices {
             self.open = !self.open;
         }
         if let Some(dot) = self.dot() {
-            let c = pos2(rect.right() - 12.0, rect.top() + 12.0);
+            let c = pos2(rect.right() - 9.0, rect.top() + 9.0);
             ui.painter().circle_filled(c, 4.0, dot);
         }
     }
@@ -1061,16 +987,17 @@ impl Notices {
                         p.ink,
                     );
                     if needs > 0 {
-                        let g = ui
-                            .painter()
-                            .layout_no_wrap(needs.to_string(), mo(12.0, 500), p.danger);
+                        let g =
+                            ui.painter()
+                                .layout_no_wrap(needs.to_string(), mo(12.0, 500), p.danger);
                         let pill = Rect::from_min_size(
                             pos2(head.left() + 16.0 + tw + 8.0, head.center().y - 10.0),
                             vec2((g.size().x + 12.0).max(20.0), 20.0),
                         );
                         ui.painter()
                             .rect_filled(pill, R_SM, p.danger.gamma_multiply(0.16));
-                        ui.painter().galley(pill.center() - g.size() / 2.0, g, p.danger);
+                        ui.painter()
+                            .galley(pill.center() - g.size() / 2.0, g, p.danger);
                     }
                     if !self.list.is_empty() {
                         let k = Key::new("Clear all").quiet().small();
@@ -1079,7 +1006,9 @@ impl Notices {
                             pos2(head.right() - 8.0 - s.x, head.center().y - s.y / 2.0),
                             s,
                         );
-                        if k.show_at(ui, icons, r, Id::unique("notices-clear")).clicked() {
+                        if k.show_at(ui, icons, r, Id::unique("notices-clear"))
+                            .clicked()
+                        {
                             clear_all = true;
                         }
                     }
@@ -1134,8 +1063,7 @@ impl Notices {
                                 let gh = g.size().y;
                                 let key_h = if n.action.is_some() { 8.0 + 32.0 } else { 0.0 };
                                 let h = 12.0 + gh + 4.0 + 16.0 + key_h + 12.0;
-                                let (row, _) =
-                                    ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                                let (row, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
                                 if i > 0 {
                                     ui.painter().hline(
                                         (row.left() + 16.0)..=(row.right() - 16.0),
@@ -1147,11 +1075,9 @@ impl Notices {
                                     Weight::NeedsYou => {
                                         ("alert", p.danger, p.danger.gamma_multiply(0.16))
                                     }
-                                    Weight::News if n.action.is_some() => (
-                                        "dl",
-                                        p.accent.text,
-                                        p.accent.text.gamma_multiply(0.16),
-                                    ),
+                                    Weight::News if n.action.is_some() => {
+                                        ("dl", p.accent.text, p.accent.text.gamma_multiply(0.16))
+                                    }
                                     Weight::News => ("about", p.ink2, p.barh),
                                 };
                                 let tile = Rect::from_min_size(
@@ -1213,12 +1139,8 @@ impl Notices {
                                         k
                                     };
                                     let s = k.measure(ui);
-                                    let r = Rect::from_min_size(
-                                        pos2(tx0, meta_y + 16.0 + 8.0),
-                                        s,
-                                    );
-                                    if k
-                                        .show_at(ui, icons, r, Id::unique(("notice-act", &n.key)))
+                                    let r = Rect::from_min_size(pos2(tx0, meta_y + 16.0 + 8.0), s);
+                                    if k.show_at(ui, icons, r, Id::unique(("notice-act", &n.key)))
                                         .clicked()
                                     {
                                         pressed.push(id.clone());

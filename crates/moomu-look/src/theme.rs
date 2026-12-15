@@ -1,11 +1,4 @@
-//! Moomu's tokens for native apps, from the design guide: paper, bars and ink in a light and a
-//! dark set, one forest green accent and the platforms' own colours as bright fills with deep ink,
-//! and the Stack Sans type with Geist Mono for times and counts.
-//!
-//! The look follows Moomu's dashboard: white paper or near-black, cool neutral greys, ink text.
-//! What is selected gets a soft grey pill and medium-weight ink. The accent marks what is on,
-//! live or yours; platform colours mark where an event came from. Lines are for fields, switches, focus
-//! and the hairlines between rows; everything else is told apart by layout and fill.
+//! Shared typography and color tokens for Moomu Control.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -43,7 +36,7 @@ pub struct Palette {
     pub pane: Color32,
     pub panel: Color32,
     pub shade: Color32,
-    /// Forest green, Moomu's one accent: what is on, live, connected or yours.
+    /// Moomu blue for actions and active selections.
     pub accent: Hue,
     /// A quiet grey for states that need no colour.
     pub grey: Hue,
@@ -66,49 +59,49 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 /// Dark ink, for text on light fills in both sets.
-pub const ON: Color32 = rgb(0x191a1c);
+pub const ON: Color32 = rgb(0x191b22);
 
 impl Palette {
     /// Dark: the light greys turned down, as on Moomu's dashboard.
     pub const fn dark() -> Self {
         Self {
             dark: true,
-            paper: rgb(0x0e0f11),
-            surface: rgb(0x0e0f11),
-            sunk: rgb(0x111214),
-            raised: rgb(0x191a1d),
-            bar: rgb(0x242529),
-            barh: rgb(0x303137),
-            barp: rgb(0x383a40),
-            line: rgb(0x25262a),
-            edge: rgb(0x7d838a),
-            ink: rgb(0xf4f4f6),
-            ink2: rgb(0xc7c9d1),
-            muted: rgb(0xa8aab4),
-            steel: rgb(0x192f25),
+            paper: rgb(0x0b0c0f),
+            surface: rgb(0x121316),
+            sunk: rgb(0x18191e),
+            raised: rgb(0x191b21),
+            bar: rgb(0x212329),
+            barh: rgb(0x2b2e36),
+            barp: rgb(0x363a45),
+            line: rgb(0x24262d),
+            edge: rgb(0x4e525e),
+            ink: rgb(0xf1f2f5),
+            ink2: rgb(0xccced5),
+            muted: rgb(0xa1a4ae),
+            steel: rgb(0x1a2348),
             red: rgb(0x8f1f33),
             onred: rgb(0xfaf8f3),
-            danger: rgb(0xff8577),
-            focusbar: rgb(0x86d4a7),
-            side: rgb(0x141517),
-            pane: rgb(0x0e0f11),
-            panel: rgb(0x191a1d),
+            danger: rgb(0xff808a),
+            focusbar: rgb(0xaabaff),
+            side: rgb(0x121316),
+            pane: rgb(0x0b0c0f),
+            panel: rgb(0x121316),
             // rgba(0,0,0,.48), premultiplied.
             shade: Color32::from_rgba_premultiplied(0, 0, 0, 122),
             accent: Hue {
-                bright: rgb(0x267752),
+                bright: rgb(0x394fe4),
                 deep: rgb(0xffffff),
-                text: rgb(0x86d4a7),
+                text: rgb(0xaabaff),
             },
             grey: Hue {
-                bright: rgb(0x383a40),
-                deep: rgb(0xf4f4f6),
-                text: rgb(0xc7c9d1),
+                bright: rgb(0x363a45),
+                deep: rgb(0xf1f2f5),
+                text: rgb(0xccced5),
             },
             twitch: Hue {
                 bright: rgb(0x9146ff),
                 deep: rgb(0xffffff),
-                text: rgb(0xa970ff),
+                text: rgb(0xb78aff),
             },
             kick: Hue {
                 bright: rgb(0x53fc18),
@@ -128,35 +121,35 @@ impl Palette {
         Self {
             dark: false,
             paper: rgb(0xffffff),
-            surface: rgb(0xffffff),
-            sunk: rgb(0xf6f7f8),
+            surface: rgb(0xf6f7fa),
+            sunk: rgb(0xf7f8fa),
             raised: rgb(0xffffff),
-            bar: rgb(0xf1f2f3),
+            bar: rgb(0xeef0f4),
             barh: rgb(0xe7e8ea),
             barp: rgb(0xdcdee1),
             line: rgb(0xe3e5e8),
-            edge: rgb(0x8a8f96),
-            ink: rgb(0x191a1c),
+            edge: rgb(0xa1a7b3),
+            ink: rgb(0x191b22),
             ink2: rgb(0x3c3f44),
-            muted: rgb(0x5f646a),
-            steel: rgb(0xdcefe4),
-            red: rgb(0x6b1424),
+            muted: rgb(0x5e6471),
+            steel: rgb(0xe6ebff),
+            red: rgb(0xac2034),
             onred: rgb(0xfaf8f3),
-            danger: rgb(0x6b1424),
-            focusbar: rgb(0x216c49),
+            danger: rgb(0xac2034),
+            focusbar: rgb(0x253bc9),
             side: rgb(0xffffff),
             pane: rgb(0xffffff),
-            panel: rgb(0xf6f7f8),
+            panel: rgb(0xf7f8fa),
             // rgba(25,26,28,.12), premultiplied.
             shade: Color32::from_rgba_premultiplied(3, 3, 3, 31),
             accent: Hue {
-                bright: rgb(0x216c49),
+                bright: rgb(0x233ddb),
                 deep: rgb(0xffffff),
-                text: rgb(0x216c49),
+                text: rgb(0x253bc9),
             },
             grey: Hue {
                 bright: rgb(0xdcdee1),
-                deep: rgb(0x191a1c),
+                deep: rgb(0x191b22),
                 text: rgb(0x3c3f44),
             },
             twitch: Hue {
@@ -206,19 +199,18 @@ pub fn set_reduced_motion(on: bool) {
 pub const R_SM: CornerRadius = CornerRadius::same(7);
 pub const R_MD: CornerRadius = CornerRadius::same(10);
 
-pub const TITLEBAR: f32 = 48.0;
+pub const TITLEBAR: f32 = 42.0;
 
-/// Stack Sans Headline, for keys and titles.
+/// Use the display face for large headings and Inter for small controls.
 pub fn hd(size: f32, weight: u16) -> FontId {
-    FontId::new(size, FontFamily::Name(fam("hd", weight).into()))
+    FontId::new(
+        size,
+        FontFamily::Name(fam(if size >= 18.0 { "hd" } else { "tx" }, weight).into()),
+    )
 }
-/// Stack Sans Text, for reading.
+/// Inter, for reading.
 pub fn tx(size: f32, weight: u16) -> FontId {
     FontId::new(size, FontFamily::Name(fam("tx", weight).into()))
-}
-/// Stack Sans Notch, only for the wordmark and big numbers.
-pub fn nt(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("nt6".into()))
 }
 /// Geist Mono, for times and counts.
 pub fn mo(size: f32, weight: u16) -> FontId {
@@ -229,13 +221,15 @@ pub fn mo(size: f32, weight: u16) -> FontId {
     }
 }
 
-fn fam(base: &str, weight: u16) -> String {
-    let w = match weight {
-        0..=449 => 4,
-        450..=549 => 5,
-        _ => 6,
-    };
-    format!("{base}{w}")
+fn fam(base: &str, weight: u16) -> &'static str {
+    match (base, weight) {
+        ("hd", 0..=599) => "hd6",
+        ("hd", _) => "hd7",
+        (_, 0..=449) => "tx4",
+        (_, 450..=549) => "tx5",
+        (_, 550..=649) => "tx6",
+        _ => "tx7",
+    }
 }
 
 /// Which look the app uses: the system's, or one picked in Settings.
@@ -329,38 +323,33 @@ pub fn install(ctx: &egui::Context) {
     };
     add(
         &mut fonts,
-        "hd4",
-        include_bytes!("../assets/fonts/StackSansHeadline-400.ttf"),
-    );
-    add(
-        &mut fonts,
-        "hd5",
-        include_bytes!("../assets/fonts/StackSansHeadline-500.ttf"),
-    );
-    add(
-        &mut fonts,
         "hd6",
-        include_bytes!("../assets/fonts/StackSansHeadline-600.ttf"),
+        include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf"),
+    );
+    add(
+        &mut fonts,
+        "hd7",
+        include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf"),
     );
     add(
         &mut fonts,
         "tx4",
-        include_bytes!("../assets/fonts/StackSansText-400.ttf"),
+        include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     );
     add(
         &mut fonts,
         "tx5",
-        include_bytes!("../assets/fonts/StackSansText-500.ttf"),
+        include_bytes!("../assets/fonts/Inter-Medium.ttf"),
     );
     add(
         &mut fonts,
         "tx6",
-        include_bytes!("../assets/fonts/StackSansText-600.ttf"),
+        include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
     );
     add(
         &mut fonts,
-        "nt6",
-        include_bytes!("../assets/fonts/StackSansNotch-600.ttf"),
+        "tx7",
+        include_bytes!("../assets/fonts/Inter-Bold.ttf"),
     );
     add(
         &mut fonts,
@@ -387,7 +376,7 @@ pub fn install(ctx: &egui::Context) {
         v.extend(fallbacks.iter().cloned());
         v
     };
-    for name in ["hd4", "hd5", "hd6", "tx4", "tx5", "tx6", "nt6", "mo5"] {
+    for name in ["hd6", "hd7", "tx4", "tx5", "tx6", "tx7", "mo5"] {
         fonts
             .families
             .insert(FontFamily::Name(name.into()), family(name));
@@ -463,7 +452,7 @@ fn style(ctx: &egui::Context) {
         v.widgets.active.weak_bg_fill = p.barp;
         v.widgets.active.bg_fill = p.barp;
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(16.0, 8.0);
+        s.spacing.button_padding = egui::vec2(12.0, 7.0);
         s.spacing.menu_margin = egui::Margin::same(4);
         s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = false;
@@ -471,7 +460,7 @@ fn style(ctx: &egui::Context) {
         s.spacing.scroll.bar_outer_margin = 0.0;
         s.interaction.selectable_labels = false;
         s.text_styles.insert(egui::TextStyle::Body, tx(14.0, 400));
-        s.text_styles.insert(egui::TextStyle::Button, hd(16.0, 400));
+        s.text_styles.insert(egui::TextStyle::Button, tx(13.0, 500));
         s.text_styles.insert(egui::TextStyle::Small, tx(13.0, 400));
         s.text_styles
             .insert(egui::TextStyle::Monospace, mo(13.0, 400));
@@ -530,8 +519,8 @@ mod tests {
 
     #[test]
     fn weights_pick_a_face() {
-        assert_eq!(fam("hd", 400), "hd4");
-        assert_eq!(fam("hd", 500), "hd5");
+        assert_eq!(fam("hd", 500), "hd6");
+        assert_eq!(fam("hd", 700), "hd7");
         assert_eq!(fam("tx", 600), "tx6");
     }
 

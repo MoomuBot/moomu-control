@@ -371,13 +371,10 @@ fn enc(key: &str) -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlertState {
-    #[serde(default)]
     pub paused: bool,
-    #[serde(default)]
     pub muted: bool,
-    #[serde(default)]
+    pub playing: Option<u64>,
     pub queued: u64,
-    #[serde(default)]
     pub overlays_connected: u64,
 }
 
@@ -436,6 +433,8 @@ pub enum LiveStatus {
 #[derive(Debug, Clone)]
 pub enum LiveEvent {
     Status(LiveStatus),
+    AlertState(AlertState),
+    Recovered(Vec<Activity>),
     Activity(Box<Activity>),
     /// How many tips wait for approval changed.
     Tips(u32),
@@ -447,6 +446,16 @@ pub enum LiveEvent {
     /// An activity already sent changed: the same title or category change reached
     /// another platform. Replace the one with the same id.
     Updated(Box<Activity>),
+}
+
+// A ready frame nests its snapshot. Subsequent changes are flattened.
+fn queue_frame(frame: &Value) -> Option<AlertState> {
+    let state = match frame["type"].as_str()? {
+        "ready" => &frame["state"],
+        "state" => frame,
+        _ => return None,
+    };
+    serde_json::from_value(state.clone()).ok()
 }
 
 /// Live activity until `cancel` fires. Reconnects on its own and asks for
@@ -543,6 +552,21 @@ async fn session(
                     Some("ready") => {
                         *backoff = Duration::from_millis(500);
                         let _ = tx.send(LiveEvent::Status(LiveStatus::Live)).await;
+                        if let Some(state) = queue_frame(&frame) {
+                            let _ = tx.send(LiveEvent::AlertState(state)).await;
+                        }
+                        if frame["replayTruncated"].as_bool() == Some(true) {
+                            // The replay batch is the oldest part of the gap.
+                            // Fetch a complete window and only then advance the cursor.
+                            let (history, head) = client.history(key, 500).await?;
+                            *last_seq = (*last_seq).max(head);
+                            let _ = tx.send(LiveEvent::Recovered(history)).await;
+                        }
+                    }
+                    Some("state") => {
+                        if let Some(state) = queue_frame(&frame) {
+                            let _ = tx.send(LiveEvent::AlertState(state)).await;
+                        }
                     }
                     Some("tips") => {
                         let held = frame.get("held").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -580,6 +604,20 @@ async fn session(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_queue_accepts_snapshots_and_updates_but_not_incomplete_frames() {
+        use serde_json::json;
+        let snapshot = json!({"paused": true, "muted": false, "playing": 421, "queued": 3, "overlaysConnected": 1});
+        let ready = super::queue_frame(&json!({"type":"ready","state":snapshot})).unwrap();
+        assert!(ready.paused && !ready.muted);
+        assert_eq!(ready.playing, Some(421));
+        assert_eq!(ready.queued, 3);
+        let state = super::queue_frame(&json!({"type":"state","paused":false,"muted":true,"queued":0,"overlaysConnected":0})).unwrap();
+        assert!(state.muted && !state.paused);
+        assert_eq!(state.playing, None);
+        assert!(super::queue_frame(&json!({"type":"state","paused":false})).is_none());
+    }
+
 
     #[tokio::test]
     async fn lends_tokens_and_says_what_it_needs() {

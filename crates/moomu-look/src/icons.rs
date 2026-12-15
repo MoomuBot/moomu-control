@@ -210,16 +210,16 @@ const WINDOW: &[(&str, &str)] = &[
     ("wx", r#"<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>"#),
 ];
 
-/// Moomu's mark (the snout), alone: 934.17 by 802.04 units, drawn in one colour (tinted at
+/// Moomu's mark (the snout), alone: 608.0 by 518.0 units, drawn in one colour (tinted at
 /// paint).
 const MARK: &str = include_str!("../assets/logo/mark.svg");
 /// The mark and the "Moomu" wordmark, small spacing, as one picture. The mark fills the box's
 /// height; the wordmark's lowercase sits on the mark's baseline.
 const LOCKUP: &str = include_str!("../assets/logo/lockup.svg");
-const MARK_W: f32 = 934.17;
-const MARK_H: f32 = 802.04;
-const LOCKUP_W: f32 = 4433.65;
-const LOCKUP_H: f32 = 804.02;
+const MARK_W: f32 = 608.0;
+const MARK_H: f32 = 518.0;
+const LOCKUP_W: f32 = 2872.0;
+const LOCKUP_H: f32 = 518.0;
 
 pub struct Icons {
     ctx: egui::Context,
@@ -445,6 +445,15 @@ fn rasterize(ctx: &egui::Context, name: &str, svg: &str, w: u32, h: u32) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brand_dimensions_match_svg_assets() {
+        for (svg, width, height) in [(MARK, MARK_W, MARK_H), (LOCKUP, LOCKUP_W, LOCKUP_H)] {
+            let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).unwrap();
+            assert_eq!((tree.size().width(), tree.size().height()), (width, height));
+        }
+        assert_eq!(MARK_H, LOCKUP_H);
+    }
 
     #[test]
     fn every_icon_parses() {

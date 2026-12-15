@@ -1,11 +1,8 @@
-//! Kick and YouTube in the window: where each stream stands, the strip under the stats that
-//! says it per platform, which platform Stream info edits, and their sign-in in Settings.
-//!
-//! With only Twitch connected none of this shows, so Twitch reads exactly as before.
+//! Destination-specific status and account management.
 
 use super::*;
 use crate::backend::{lost_text_for, PlatformAuth};
-use eframe::egui::{CornerRadius, Sense};
+use eframe::egui::Sense;
 use pine_core::{Platform, PlatformStatus};
 
 /// Kick or YouTube, as the window last heard.
@@ -48,50 +45,95 @@ fn poll_s(p: Platform) -> f64 {
 pub(super) fn mark_square(p: &egui::Painter, icons: &Icons, r: Rect, platform: Platform) {
     let pl = *pal();
     let h = hue(platform, &pl);
-    p.rect_filled(r, R_SM, h.bright);
-    icons.paint(p, mark(platform), r.center(), (r.width() * 0.66).round(), h.deep);
+    icons.paint(
+        p,
+        mark(platform),
+        r.center(),
+        (r.width() * 0.84).round(),
+        h.text,
+    );
+}
+
+fn row_uptime(state: Stream, start: Option<i64>, now: i64) -> Option<String> {
+    let start = start.filter(|&s| state == Stream::Live && s > 0 && s <= now)?;
+    Some(format::uptime(now - start))
+}
+
+#[test]
+fn uptime_never_crosses_destinations_or_uses_an_invalid_clock() {
+    let now = 86399;
+    assert_eq!(
+        row_uptime(Stream::Live, Some(now - 3904), now).as_deref(),
+        Some("1:05:04")
+    );
+    assert_eq!(
+        row_uptime(Stream::Live, Some(now - 70), now).as_deref(),
+        Some("0:01:10")
+    );
+    for start in [None, Some(0), Some(-1), Some(now + 300)] {
+        assert_eq!(row_uptime(Stream::Live, start, now), None);
+    }
+    for state in [
+        Stream::Offline,
+        Stream::Reconnecting,
+        Stream::Disconnected,
+        Stream::Connecting,
+    ] {
+        assert_eq!(row_uptime(state, Some(now - 90), now), None);
+    }
+}
+
+fn counts(platform: Platform, followers: Option<u64>, subscriptions: Option<u64>) -> String {
+    let mut parts = Vec::new();
+    if let Some(n) = followers {
+        let unit = match (platform, n) {
+            (Platform::YouTube, 1) => "subscriber",
+            (Platform::YouTube, _) => "subscribers",
+            (_, 1) => "follower",
+            _ => "followers",
+        };
+        parts.push(format!("{} {unit}", num(Some(n))));
+    }
+    if let Some(n) = subscriptions {
+        let unit = match (platform, n) {
+            (Platform::YouTube, 1) => "member",
+            (Platform::YouTube, _) => "members",
+            (_, 1) => "active sub",
+            _ => "active subs",
+        };
+        parts.push(format!("{} {unit}", num(Some(n))));
+    }
+    if parts.is_empty() {
+        return "Counts unavailable".into();
+    }
+    parts.join("  ·  ")
+}
+
+#[test]
+fn audience_labels_keep_every_metric_on_its_own_platform() {
+    assert_eq!(
+        counts(Platform::Twitch, Some(0), Some(10)),
+        "0 followers  ·  10 active subs"
+    );
+    assert_eq!(counts(Platform::Kick, None, Some(42)), "42 active subs");
+    assert_eq!(
+        counts(Platform::Kick, Some(2849), Some(41)),
+        "2,849 followers  ·  41 active subs"
+    );
+    assert_eq!(
+        counts(Platform::YouTube, Some(1100), None),
+        "1,100 subscribers"
+    );
+    assert_eq!(counts(Platform::YouTube, None, None), "Counts unavailable");
+    assert_eq!(
+        counts(Platform::YouTube, Some(12), Some(1)),
+        "12 subscribers  ·  1 member"
+    );
 }
 
 impl App {
     fn platform_status_of(&self, p: Platform) -> Option<&PlatformStatus> {
         self.streams.get(&p).and_then(|v| v.status.as_ref())
-    }
-
-    /// Kick and YouTube together: whether either is live, their viewers added up, and the
-    /// earliest start.
-    pub(super) fn others_live(&self) -> (bool, Option<u64>, Option<i64>) {
-        let mut live = false;
-        let mut sum: Option<u64> = None;
-        let mut start: Option<i64> = None;
-        for a in &self.auth.platforms {
-            let Some(s) = self.platform_status_of(a.platform).filter(|s| s.live && !a.lost) else {
-                continue;
-            };
-            live = true;
-            if let Some(v) = s.viewers {
-                sum = Some(sum.unwrap_or(0) + v);
-            }
-            if let Some(t) = s.started_at {
-                start = Some(start.map_or(t, |x: i64| x.min(t)));
-            }
-        }
-        (live, sum, start)
-    }
-
-    /// Adds Kick's and YouTube's counts to Twitch's: (followers, subs).
-    pub(super) fn all_totals(&self) -> (Option<u64>, Option<u64>) {
-        let add = |a: Option<u64>, b: Option<u64>| match (a, b) {
-            (None, None) => None,
-            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
-        };
-        let (mut f, mut s) = (self.followers, self.subs);
-        for a in &self.auth.platforms {
-            if let Some(st) = self.platform_status_of(a.platform) {
-                f = add(f, st.followers);
-                s = add(s, st.subscribers);
-            }
-        }
-        (f, s)
     }
 
     /// The platforms Stream info can edit: Twitch, then Kick and YouTube, as connected.
@@ -117,6 +159,7 @@ impl App {
                 v.failed = None;
                 if old.is_some_and(|o| o.name != a.name) {
                     v.status = None;
+                    self.target_changed(a.platform);
                 }
             }
             if a.lost && !old.is_some_and(|o| o.lost) {
@@ -154,13 +197,27 @@ impl App {
         soonest
     }
 
-    pub(super) fn on_platform_status(&mut self, ctx: &egui::Context, p: Platform, r: Result<PlatformStatus, String>) {
+    pub(super) fn on_platform_status(
+        &mut self,
+        ctx: &egui::Context,
+        p: Platform,
+        r: Result<PlatformStatus, String>,
+    ) {
         let now = ctx.input(|i| i.time);
         let hidden = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if self.auth.platform(p).is_none() {
             return;
         }
         let was_live = self.platform_status_of(p).is_some_and(|s| s.live);
+        if let Ok(s) = &r {
+            if self
+                .platform_status_of(p)
+                .and_then(|old| old.target.as_ref())
+                != s.target.as_ref()
+            {
+                self.target_changed(p);
+            }
+        }
         let v = self.streams.entry(p).or_default();
         v.next = now + poll_s(p) * if hidden { 2.0 } else { 1.0 };
         match r {
@@ -185,7 +242,13 @@ impl App {
 
     /// A save on Kick or YouTube came back. `held`: Kick turned it down while offline, so it
     /// waits for go-live.
-    pub(super) fn on_platform_saved(&mut self, ctx: &egui::Context, p: Platform, r: Result<PlatformStatus, String>, held: bool) {
+    pub(super) fn on_platform_saved(
+        &mut self,
+        ctx: &egui::Context,
+        p: Platform,
+        r: Result<PlatformStatus, String>,
+        held: bool,
+    ) {
         if p == Platform::Kick && self.kick_applying {
             self.kick_applied(ctx, r);
             return;
@@ -197,13 +260,20 @@ impl App {
                 let sent = self.info.kick_sent.take();
                 self.kick_saved(&mut s, sent, later);
             }
-            self.streams.entry(p).or_default().status = Some(s);
+            let view = self.streams.entry(p).or_default();
+            view.failed = None;
+            view.status = Some(s);
             later
         });
         self.on_info_saved(ctx, p, r);
     }
 
-    pub(super) fn on_platform_sign_in(&mut self, ctx: &egui::Context, p: Platform, r: Result<String, String>) {
+    pub(super) fn on_platform_sign_in(
+        &mut self,
+        ctx: &egui::Context,
+        p: Platform,
+        r: Result<String, String>,
+    ) {
         let open = self.plat_dialog == Some(p);
         if open {
             self.plat_busy = false;
@@ -217,7 +287,10 @@ impl App {
                     self.plat_edits = false;
                 }
                 if edits {
-                    self.note(ctx, format!("Moomu Control can change your {} title now", p.name()));
+                    self.note(
+                        ctx,
+                        format!("Moomu Control can change your {} title now", p.name()),
+                    );
                 } else {
                     self.note(ctx, format!("{} connected as {name}", p.name()));
                 }
@@ -230,130 +303,235 @@ impl App {
         }
     }
 
-    // ---------- Home ----------
-
-    /// The strip under the stats: one cell per connected platform with where its stream
-    /// stands, side by side in equal widths. Only there when Kick or YouTube is connected,
-    /// and the same height whatever the streams do. Returns its height, with the room above.
-    pub(super) fn platform_strip(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32) -> f32 {
-        if self.auth.platforms.is_empty() {
-            return 0.0;
-        }
-        let pl = *pal();
-        let p = ui.painter().clone();
-        let top = y0 + 16.0;
-        // What a cell says: a live count, or a word.
-        enum Say {
-            Live(Option<u64>),
-            Word(&'static str),
-            Lost,
-        }
-        let mut cells: Vec<(Platform, Say, String)> = Vec::new();
-        if let Some(t) = &self.auth.twitch {
-            let v = &self.viewers;
-            let (say, tip) = if !t.usable() {
-                (Say::Lost, format!("Twitch: {}. Sign-in ended. Press to link it again", t.login))
-            } else if !v.loaded || v.failed.is_some() {
-                (Say::Word("Checking…"), format!("Twitch: {}", t.login))
-            } else if v.live {
-                let l = v.count.map_or("Live".to_string(), |c| format!("{} watching", num(Some(c))));
-                (Say::Live(v.count), format!("Twitch: {}. Live, {l}", t.login))
-            } else {
-                (Say::Word("Offline"), format!("Twitch: {}. Offline", t.login))
+    // No cross-platform totals here. YouTube stores public subscribers in
+    // followers. Twitch subscriptions include Prime and gifts. Missing values
+    // are absent from the API and cannot be inferred from another count.
+    pub(super) fn stats(&mut self, ui: &mut egui::Ui, x: f32, y: f32, width: f32) -> f32 {
+        let p = *pal();
+        let paint = ui.painter().clone();
+        let rows = self.info_platforms();
+        let clock = chrono::Utc::now();
+        let mut ticking = false;
+        let mut live = false;
+        let mut checking = false;
+        let mut unavailable = false;
+        let mut top = y + 40.0;
+        for &platform in &rows {
+            let (state, account, viewers, followers, subs, start, reason) = match platform {
+                Platform::Twitch => {
+                    let Some(t) = &self.auth.twitch else { continue };
+                    let state = Stream::of(!t.usable(), &self.viewers);
+                    let start = self.started_at;
+                    (
+                        state,
+                        t.login.as_str(),
+                        self.viewers.count,
+                        self.followers,
+                        self.subs,
+                        start,
+                        self.viewers.failed.as_deref(),
+                    )
+                }
+                dest => {
+                    let Some(a) = self.auth.platform(dest) else {
+                        continue;
+                    };
+                    let view = self.streams.get(&dest);
+                    let status = view.and_then(|v| v.status.as_ref());
+                    let reason = view.and_then(|v| v.failed.as_deref());
+                    let state = if a.lost {
+                        Stream::Disconnected
+                    } else if reason.is_some() {
+                        Stream::Reconnecting
+                    } else if let Some(s) = status {
+                        if s.live {
+                            Stream::Live
+                        } else {
+                            Stream::Offline
+                        }
+                    } else {
+                        Stream::Connecting
+                    };
+                    (
+                        state,
+                        a.name.as_str(),
+                        status.and_then(|s| s.viewers),
+                        status.and_then(|s| s.followers),
+                        status.and_then(|s| s.subscribers),
+                        status.and_then(|s| s.started_at),
+                        reason,
+                    )
+                }
             };
-            cells.push((Platform::Twitch, say, tip));
-        }
-        for a in &self.auth.platforms {
-            let view = self.streams.get(&a.platform);
-            let st = view.and_then(|v| v.status.as_ref());
-            let failed = view.and_then(|v| v.failed.clone());
-            let name = a.platform.name();
-            let (say, mut tip) = if a.lost {
-                (Say::Lost, format!("{name}: {}. Sign-in ended. Press to link it again", a.name))
-            } else if let Some(s) = st {
-                if s.live {
-                    let l = s.viewers.map_or("Live".to_string(), |c| format!("{} watching", num(Some(c))));
-                    (Say::Live(s.viewers), format!("{name}: {}. Live, {l}", a.name))
-                } else {
-                    (Say::Word("Offline"), format!("{name}: {}. Offline", a.name))
-                }
-            } else if let Some(e) = &failed {
-                (Say::Word("Can't reach"), format!("{name}: {e}"))
-            } else {
-                (Say::Word("Checking…"), format!("{name}: {}", a.name))
-            };
-            if let Some(s) = st {
-                if let Some(f) = s.followers {
-                    tip.push_str(&format!("\n{} {}", num(Some(f)), a.platform.followers_word().to_lowercase()));
-                }
-                if let Some(n) = s.subscribers {
-                    tip.push_str(&format!("\n{} {}", num(Some(n)), a.platform.subs_word().to_lowercase()));
-                }
-            }
-            if let (Some(e), Some(_)) = (&failed, st) {
-                tip.push_str(&format!("\nLast read failed: {e}"));
-            }
-            cells.push((a.platform, say, tip));
-        }
-        // Equal cells, 32 tall: the platform's 24 badge inset 4, then 8, then what it says.
-        let n = cells.len() as f32;
-        let each = ((w - 8.0 * (n - 1.0)) / n).floor();
-        let mut cx = x;
-        let mut relink = None;
-        for (platform, say, tip) in cells {
-            let r = Rect::from_min_size(pos2(cx, top), vec2(each, 32.0));
-            let lost = matches!(say, Say::Lost);
-            let resp = ui.interact(
-                r,
-                Id::unique(("platform-chip", platform.key())),
-                if lost { Sense::click() } else { Sense::hover() },
+            live |= state == Stream::Live;
+            checking |= state == Stream::Connecting;
+            unavailable |= matches!(state, Stream::Disconnected | Stream::Reconnecting);
+            let row = Rect::from_min_size(pos2(x, top), vec2(width, 56.0));
+            let label = platform.name();
+            let left = x + 29.0;
+            self.icons.paint(
+                &paint,
+                mark(platform),
+                pos2(x + 9.0, top + 18.0),
+                18.0,
+                hue(platform, &p).text,
             );
-            let fill = if lost && resp.hovered() {
-                pl.barh
-            } else {
-                pl.panel
+            w::galley_in(
+                &paint,
+                left,
+                top + 7.0,
+                21.0,
+                w::line(&paint, label, tx(14.0, 600), p.ink, width - 150.0),
+            );
+            if let Some(duration) = row_uptime(state, start, clock.timestamp()) {
+                let time = paint.layout_no_wrap(duration, mo(12.0, 400), p.muted);
+                w::galley_in(&paint, left + 78.0, top + 7.0, 21.0, time);
+                ticking |= row.intersects(ui.clip_rect());
+            }
+            let subline = match state {
+                Stream::Connecting => format!("Checking {account}…"),
+                Stream::Disconnected => "Account disconnected".into(),
+                Stream::Reconnecting => "Stream status unavailable".into(),
+                _ => counts(platform, followers, subs),
             };
-            p.rect_filled(r, R_SM, fill);
-            let badge = Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(24.0, 24.0));
-            let h = hue(platform, &pl);
-            p.rect_filled(badge, CornerRadius::same(5), h.bright);
-            self.icons
-                .paint(&p, mark(platform), badge.center(), 16.0, h.deep);
-            let lx = badge.right() + 8.0;
-            let room = r.right() - 8.0 - lx;
-            let cy = r.center().y;
-            match say {
-                Say::Live(count) => {
-                    let n = count.map_or("Live".to_string(), |c| num(Some(c as _)));
-                    let g = w::line(&p, &n, tx(14.0, 500), pl.ink, room);
-                    w::galley_in(&p, lx, top, 32.0, g);
+            let actionable = matches!(state, Stream::Disconnected | Stream::Reconnecting);
+            let right = x + width;
+            let desc = w::line(
+                &paint,
+                &subline,
+                tx(12.0, 400),
+                p.muted,
+                width - if actionable { 130.0 } else { 34.0 },
+            );
+            w::galley_in(&paint, left, top + 28.0, 18.0, desc);
+            if actionable {
+                let retry = state == Stream::Reconnecting;
+                let button = Key::new(if retry { "Retry" } else { "Reconnect" }).small();
+                let key = Rect::from_min_size(pos2(right - 92.0, top + 12.0), vec2(92.0, 32.0));
+                let response =
+                    button.show_at(ui, &self.icons, key, Id::unique(("retry", platform)));
+                let clicked = response.clicked();
+                if let Some(msg) = reason {
+                    response.on_hover_text(msg);
                 }
-                Say::Word(t) => {
-                    let g = w::line(&p, t, tx(13.0, 400), pl.ink2, room);
-                    let gh = g.size().y;
-                    p.galley(pos2(lx, cy - gh / 2.0), g, pl.ink2);
+                if clicked {
+                    if retry {
+                        if platform == Platform::Twitch {
+                            self.next_viewers = 0.0;
+                        } else {
+                            self.streams.entry(platform).or_default().next = 0.0;
+                        }
+                        ui.ctx().request_repaint();
+                    } else if platform == Platform::Twitch {
+                        self.open_twitch_dialog();
+                    } else {
+                        self.open_platform_dialog(platform);
+                    }
                 }
-                Say::Lost => {
-                    let g = w::line(&p, "Link again", tx(13.0, 500), pl.danger, room);
-                    let gh = g.size().y;
-                    p.galley(pos2(lx, cy - gh / 2.0), g, pl.danger);
+            } else {
+                let count = viewers.filter(|_| state == Stream::Live);
+                let label = count.map_or_else(|| state.word().to_owned(), |n| num(Some(n)));
+                let ink = if state == Stream::Live {
+                    p.ink
+                } else {
+                    p.muted
+                };
+                let font = if count.is_some() {
+                    tx(17.0, 600)
+                } else {
+                    tx(13.0, 500)
+                };
+                let text = w::line(&paint, label, font, ink, width - 160.0);
+                w::galley_in(&paint, right - text.size().x, top + 7.0, 21.0, text);
+                let detail = if let Some(n) = count {
+                    Some(if n == 1 {
+                        "viewer".to_owned()
+                    } else {
+                        "viewers".to_owned()
+                    })
+                } else if state == Stream::Offline && platform == Platform::Twitch {
+                    self.last_end
+                        .or_else(|| self.feed_time("stream.offline"))
+                        .map(|end| {
+                            format!("Last live {}", format::ago_words(wall_s() as i64 - end))
+                        })
+                } else {
+                    None
+                };
+                if let Some(detail) = detail {
+                    let room = width
+                        - 29.0
+                        - paint
+                            .layout_no_wrap(subline.clone(), tx(12.0, 400), p.muted)
+                            .size()
+                            .x
+                        - 10.0;
+                    let label = paint.layout_no_wrap(detail, tx(12.0, 400), p.muted);
+                    if label.size().x <= room {
+                        w::galley_in(&paint, right - label.size().x, top + 28.0, 18.0, label);
+                    }
                 }
+                let note = if state == Stream::Live && viewers.is_none() {
+                    "\nViewer count unavailable"
+                } else {
+                    ""
+                };
+                ui.interact(row, Id::unique(("destination", platform)), Sense::hover())
+                    .on_hover_text(format!("{} · {account}\n{subline}{note}", platform.name()));
             }
-            if lost {
-                w::hand(ui, &resp);
-                if resp.clicked() {
-                    relink = Some(platform);
-                }
+            top += 56.0;
+        }
+        if ticking {
+            let wait = 1000 - clock.timestamp_subsec_millis().min(999);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(wait as u64));
+        }
+        let state = if live {
+            Stream::Live
+        } else if unavailable {
+            Stream::Reconnecting
+        } else if checking {
+            Stream::Connecting
+        } else {
+            Stream::Offline
+        };
+        let mut right = x + width;
+        if !rows.is_empty() {
+            let text = state.word().to_owned();
+            let ink = if live { p.ink } else { p.muted };
+            let g = paint.layout_no_wrap(text, tx(13.0, 500), ink);
+            right -= g.size().x;
+            w::galley_in(&paint, right, y, 30.0, g);
+            if live {
+                paint.circle_filled(pos2(right - 10.0, y + 15.0), 3.5, p.danger);
+                right -= 16.0;
             }
-            resp.on_hover_text(tip);
-            cx += each + 8.0;
         }
-        match relink {
-            Some(Platform::Twitch) => self.open_twitch_dialog(),
-            Some(p) => self.open_platform_dialog(p),
-            None => {}
+        let channel = self.channel_name();
+        let title = w::line(&paint, &channel, hd(22.0, 600), p.ink, right - x - 12.0);
+        w::galley_in(&paint, x, y, 30.0, title);
+        if rows.is_empty() {
+            let text = w::para(&paint, "Connect a Twitch, Kick or YouTube channel to see live viewers and edit stream info.", tx(14.0, 400), p.muted, width, 0);
+            let h = text.size().y;
+            paint.galley(pos2(x, top), text, p.muted);
+            top += h + 12.0;
+            if Key::new("Connect a channel")
+                .primary()
+                .show_at(
+                    ui,
+                    &self.icons,
+                    Rect::from_min_size(pos2(x, top), vec2(168.0, 36.0)),
+                    Id::unique("connect-channel"),
+                )
+                .clicked()
+            {
+                self.settings_open = true;
+                self.pane = Pane::Accounts;
+                self.set_query.clear();
+            }
+            top += 40.0;
         }
-        16.0 + 32.0
+        top - y
     }
 
     // ---------- Settings ----------
@@ -402,11 +580,22 @@ impl App {
 
     pub(super) fn platform_connect_height(&self, ui: &egui::Ui, p: Platform, w: f32) -> f32 {
         let intro = self.platform_intro(ui.painter(), p, w - 32.0);
-        let wait_h = if self.plat_wait.is_some() { 16.0 + 20.0 + 8.0 + 44.0 } else { 0.0 };
+        let wait_h = if self.plat_wait.is_some() {
+            16.0 + 20.0 + 8.0 + 44.0
+        } else {
+            0.0
+        };
         intro.size().y + 16.0 + 44.0 + wait_h + 16.0
     }
 
-    pub(super) fn platform_connect_flow(&mut self, ui: &mut egui::Ui, p: Platform, x: f32, y0: f32, w: f32) {
+    pub(super) fn platform_connect_flow(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: Platform,
+        x: f32,
+        y0: f32,
+        w: f32,
+    ) {
         let pl = *pal();
         let painter = ui.painter().clone();
         let name = p.name();
@@ -422,10 +611,17 @@ impl App {
         } else {
             format!("Sign in with {name}")
         };
-        let go = Key::new(&go_label).primary().enabled(!self.plat_busy && self.auth.moomu.is_some());
+        let go = Key::new(&go_label)
+            .primary()
+            .enabled(!self.plat_busy && self.auth.moomu.is_some());
         let gw = go.measure(ui).x;
         if go
-            .show_at(ui, &self.icons, Rect::from_min_size(pos2(x, y), vec2(gw, 44.0)), Id::unique(("plat-continue", p.key())))
+            .show_at(
+                ui,
+                &self.icons,
+                Rect::from_min_size(pos2(x, y), vec2(gw, 44.0)),
+                Id::unique(("plat-continue", p.key())),
+            )
             .clicked()
         {
             self.plat_busy = true;
@@ -435,7 +631,12 @@ impl App {
         let cancel = Key::new("Cancel").quiet();
         let cw = cancel.measure(ui).x;
         if cancel
-            .show_at(ui, &self.icons, Rect::from_min_size(pos2(x + gw + 8.0, y), vec2(cw, 44.0)), Id::unique(("plat-cancel", p.key())))
+            .show_at(
+                ui,
+                &self.icons,
+                Rect::from_min_size(pos2(x + gw + 8.0, y), vec2(cw, 44.0)),
+                Id::unique(("plat-cancel", p.key())),
+            )
             .clicked()
         {
             self.close_platform_dialog();
@@ -449,13 +650,24 @@ impl App {
                 x,
                 y,
                 20.0,
-                w::line(&painter, "Finish on the Moomu page that opened in your browser", tx(14.0, 400), pl.ink2, w),
+                w::line(
+                    &painter,
+                    "Finish on the Moomu page that opened in your browser",
+                    tx(14.0, 400),
+                    pl.ink2,
+                    w,
+                ),
             );
             y += 20.0 + 8.0;
             let again = Key::new("Open the page again").small().quiet();
             let aw = again.measure(ui).x;
             if again
-                .show_at(ui, &self.icons, Rect::from_min_size(pos2(x - 8.0, y), vec2(aw, 44.0)), Id::unique(("plat-open-again", p.key())))
+                .show_at(
+                    ui,
+                    &self.icons,
+                    Rect::from_min_size(pos2(x - 8.0, y), vec2(aw, 44.0)),
+                    Id::unique(("plat-open-again", p.key())),
+                )
                 .clicked()
             {
                 let _ = open::that_detached(&url);

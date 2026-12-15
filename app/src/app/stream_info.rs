@@ -43,6 +43,8 @@ pub(super) struct InfoEdit {
     fallback_req: u64,
     /// Platforms the streamer unticked. Kept between runs.
     pub off: HashSet<Platform>,
+    /// New destinations are opt-in when an edit is already in progress.
+    review: HashSet<Platform>,
     pub(super) saving: HashSet<Platform>,
     saved: Vec<Platform>,
     /// Platforms that took the change, where Kick shows it only once the stream is live.
@@ -104,6 +106,7 @@ enum Ready {
     Yes,
     /// Not read yet.
     Reading,
+    Unavailable,
     /// The sign-in ended.
     Lost,
     /// Connected, but not allowed to change the title yet.
@@ -130,7 +133,10 @@ fn saved_text(only_one: bool, now: &[Platform], later: &[Platform]) -> String {
         (_, true) if only_one => "Stream info updated".to_string(),
         (_, true) => format!("Stream info updated on {}", catmatch::names(now)),
         (true, false) if only_one => "Saved. It shows on Kick once you go live".to_string(),
-        (true, false) => format!("Saved on {}. It shows there once you go live", catmatch::names(later)),
+        (true, false) => format!(
+            "Saved on {}. It shows there once you go live",
+            catmatch::names(later)
+        ),
         (false, false) => format!(
             "Stream info updated on {}. {} shows it once you go live",
             catmatch::names(now),
@@ -170,6 +176,15 @@ impl App {
         }
     }
 
+    pub(super) fn target_changed(&mut self, platform: Platform) {
+        if self.info.title_dirty || self.info.pick.is_some() {
+            self.info.review.insert(platform);
+            if let Some(pick) = self.info.pick.as_mut() {
+                pick.on.remove(&platform);
+            }
+        }
+    }
+
     fn ready(&self, p: Platform) -> Ready {
         match p {
             Platform::Twitch => {
@@ -193,6 +208,9 @@ impl App {
                 if !a.can_edit {
                     return Ready::NeedsEdits;
                 }
+                if self.streams.get(&p).is_some_and(|v| v.failed.is_some()) {
+                    return Ready::Unavailable;
+                }
                 match self.streams.get(&p).and_then(|v| v.status.as_ref()) {
                     None => Ready::Reading,
                     Some(s) if s.info.is_none() => Ready::NoStream,
@@ -207,7 +225,11 @@ impl App {
     fn info_targets(&self) -> Vec<Platform> {
         self.info_platforms()
             .into_iter()
-            .filter(|p| self.ready(*p) == Ready::Yes && !self.info.off.contains(p))
+            .filter(|p| {
+                self.ready(*p) == Ready::Yes
+                    && !self.info.off.contains(p)
+                    && !self.info.review.contains(p)
+            })
             .collect()
     }
 
@@ -278,6 +300,7 @@ impl App {
     }
 
     pub(super) fn discard_info(&mut self) {
+        self.info.review.clear();
         self.info.title_dirty = false;
         self.info.pick = None;
         self.info.cat_open = false;
@@ -437,6 +460,16 @@ impl App {
         }
         let targets = self.info_targets();
         let changes = self.info_changes(&targets);
+        if self.info.pick.as_ref().is_some_and(|k| {
+            targets
+                .iter()
+                .any(|t| matches!(k.on.get(t), Some(Plan::Finding)))
+        }) {
+            return;
+        }
+        if self.info.title_dirty && self.info.title.trim().is_empty() {
+            return;
+        }
         if changes.is_empty() {
             return;
         }
@@ -504,8 +537,12 @@ impl App {
         let mut saved = std::mem::take(&mut self.info.saved);
         let later = std::mem::take(&mut self.info.later);
         saved.sort_by_key(|p| Platform::ALL.iter().position(|q| q == p));
-        if !saved.is_empty() {
-            let now: Vec<Platform> = saved.iter().copied().filter(|p| !later.contains(p)).collect();
+        if !saved.is_empty() && !self.info.failed {
+            let now: Vec<Platform> = saved
+                .iter()
+                .copied()
+                .filter(|p| !later.contains(p))
+                .collect();
             let text = saved_text(self.info_platforms().len() == 1, &now, &later);
             self.note(ctx, text);
         }
@@ -519,20 +556,21 @@ impl App {
     pub(super) fn stream_info(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32) -> f32 {
         let pl = *pal();
         let p = ui.painter().clone();
-        let mut y = y0 + self.title(ui, x, y0, w, "Stream info");
+        let mut y = y0;
         let all = self.info_platforms();
         let targets = self.info_targets();
         self.sync_info(ui.ctx(), &targets);
         let saving = !self.info.saving.is_empty();
         let can_edit = !targets.is_empty() && !saving;
 
-        // Which platforms a change goes to.
-        if all.len() > 1 {
-            label(&p, x, y, w, "Update on");
-            y += 20.0 + 8.0;
-            y += self.platform_chips(ui, x, y, w, &all, saving);
-            y += 16.0;
+        if all.is_empty() {
+            y += self.title(ui, x, y, w, "Stream info");
+            y += self.info_status(ui, x, y, w, &all, &targets);
+            return y - y0;
         }
+        y += self.title(ui, x, y, w, "Update on");
+        y += self.platform_chips(ui, x, y, w, &all, saving);
+        y += 16.0;
 
         // Title, with the count against the shortest limit of the picked platforms.
         let (limit, holder) = self.info_limit(&targets);
@@ -584,8 +622,8 @@ impl App {
         y - y0
     }
 
-    /// One chip per connected platform: its colour square, its name and a tick box. A chip
-    /// that needs something first (a sign-in, an OK) shows "!" and opens that step.
+    /// Each platform has an independent permission, current category and
+    /// selection. Clicking its row fixes access or changes the target set.
     fn platform_chips(
         &mut self,
         ui: &mut egui::Ui,
@@ -597,142 +635,90 @@ impl App {
     ) -> f32 {
         let pl = *pal();
         let p = ui.painter().clone();
-        let font = tx(14.0, 400);
-        let mut cx = x;
         let mut y = y0;
-        let mut act: Option<(Platform, Ready)> = None;
+        let mut act = None;
         for &plat in all {
             let ready = self.ready(plat);
-            let name_w = p
-                .layout_no_wrap(plat.name().into(), tx(14.0, 500), pl.ink)
-                .size()
-                .x;
-            let cw = CHIP_H + 8.0 + name_w + 8.0 + 16.0 + 8.0;
-            if cx > x && cx + cw > x + w {
-                cx = x;
-                y += CHIP_H + 8.0;
-            }
-            let r = Rect::from_min_size(pos2(cx, y), vec2(cw, CHIP_H));
-            let clickable =
-                !saving && matches!(ready, Ready::Yes | Ready::Lost | Ready::NeedsEdits);
-            let hit = Rect::from_center_size(r.center(), vec2(cw, 44.0));
+            let review = self.info.review.contains(&plat);
+            let on = ready == Ready::Yes && !self.info.off.contains(&plat) && !review;
+            let r = Rect::from_min_size(pos2(x, y), vec2(w, CHIP_H));
+            let clickable = !saving && !matches!(ready, Ready::Reading | Ready::NoStream);
             let resp = ui.interact(
-                hit,
-                Id::unique(("info-chip", plat.key())),
+                r,
+                Id::unique(("info-target", plat)),
                 if clickable {
                     Sense::click()
                 } else {
                     Sense::hover()
                 },
             );
-            let on = ready == Ready::Yes && !self.info.off.contains(&plat);
-            let problem = matches!(ready, Ready::Lost | Ready::NeedsEdits);
-            // The square: the platform's colour while it is in, grey while it is out.
-            let sq = Rect::from_min_size(r.min, vec2(CHIP_H, CHIP_H));
-            let h = platforms::hue(plat, &pl);
-            let (sqf, sqi) = if on || problem {
-                (h.bright, h.deep)
-            } else {
-                (pl.grey.bright, pl.grey.text)
-            };
-            p.rect_filled(
-                sq,
-                CornerRadius {
-                    nw: 4,
-                    sw: 4,
-                    ne: 0,
-                    se: 0,
-                },
-                sqf,
-            );
-            self.icons
-                .paint(&p, platforms::mark(plat), sq.center(), 20.0, sqi);
-            let lr = Rect::from_min_max(pos2(sq.right(), r.top()), r.max);
-            let fill = if clickable && resp.is_pointer_button_down_on() {
-                pl.barp
-            } else if clickable && resp.hovered() {
-                pl.barh
-            } else {
-                pl.bar
-            };
-            p.rect_filled(
-                lr,
-                CornerRadius {
-                    nw: 0,
-                    sw: 0,
-                    ne: 4,
-                    se: 4,
-                },
-                fill,
-            );
-            let (nf, nc) = if on {
-                (tx(14.0, 500), pl.ink)
-            } else if problem {
-                (font.clone(), pl.ink)
-            } else {
-                (font.clone(), pl.muted)
-            };
-            w::galley_in(
+            let cy = r.center().y;
+            if resp.hovered() && clickable {
+                p.rect_filled(r.expand2(vec2(6.0, 0.0)), R_SM, pl.surface);
+            }
+            self.icons.paint(
                 &p,
-                lr.left() + 8.0,
-                y,
-                CHIP_H,
-                w::line(&p, plat.name(), nf, nc, name_w + 1.0),
+                platforms::mark(plat),
+                pos2(x + 9.0, cy),
+                17.0,
+                platforms::hue(plat, &pl).text,
             );
-            // The tick box: filled ink with a tick when in, an empty outline when out.
-            let bx =
-                Rect::from_center_size(pos2(r.right() - 8.0 - 8.0, r.center().y), vec2(16.0, 16.0));
-            if problem {
-                p.rect_stroke(bx, R_SM, Stroke::new(1.5, pl.danger), StrokeKind::Inside);
-                p.text(
-                    bx.center(),
-                    Align2::CENTER_CENTER,
-                    "!",
-                    mo(12.0, 500),
-                    pl.danger,
-                );
-            } else if on {
-                p.rect_filled(bx, R_SM, pl.ink);
-                self.icons.paint(&p, "check", bx.center(), 14.0, pl.paper);
-            } else {
-                let edge = if ready == Ready::Yes {
-                    pl.edge
-                } else {
-                    pl.barp
-                };
-                p.rect_stroke(bx, R_SM, Stroke::new(1.5, edge), StrokeKind::Inside);
-            }
-            let tip = match ready {
-                Ready::Yes if on => format!("Changes go to {}. Click to leave it out", plat.name()),
-                Ready::Yes => format!(
-                    "Changes leave {} as it is. Click to include it",
-                    plat.name()
-                ),
-                Ready::Reading => format!("Reading your stream on {}…", plat.name()),
-                Ready::Lost => format!("{}'s sign-in ended. Click to reconnect", plat.name()),
-                Ready::NeedsEdits if plat == Platform::Kick => {
-                    "Kick has not let Moomu change the title yet. Click to allow it".into()
-                }
-                Ready::NeedsEdits => format!(
-                    "{} has not let Moomu Control change the title yet. Click to reconnect",
-                    plat.name()
-                ),
-                Ready::NoStream => {
-                    "Schedule or start a stream on YouTube, then its title can be changed here"
-                        .into()
-                }
+            let title = w::line(
+                &p,
+                plat.name(),
+                tx(13.0, 600),
+                if on { pl.ink } else { pl.ink2 },
+                88.0,
+            );
+            w::galley_in(&p, x + 29.0, y, CHIP_H, title);
+            let current = self
+                .info_of(plat)
+                .map(|i| i.game_name.as_str())
+                .unwrap_or_default();
+            let (note, ink) = match ready {
+                Ready::Lost => ("Reconnect", pl.danger),
+                Ready::NeedsEdits => ("Allow edits", pl.accent.text),
+                Ready::Unavailable => ("Retry connection", pl.danger),
+                Ready::Reading => ("Checking…", pl.muted),
+                Ready::NoStream => ("No scheduled stream", pl.muted),
+                Ready::Yes if review => ("New stream · Include", pl.accent.text),
+                Ready::Yes if !on => ("Excluded", pl.muted),
+                Ready::Yes => (current, pl.muted),
             };
-            w::focus_ring(ui, &resp, r, R_SM);
-            w::hand(ui, &resp);
-            if resp.on_hover_text(tip).clicked() {
-                act = Some((plat, ready));
+            let text = w::line(&p, note, tx(12.0, 500), ink, w - 145.0);
+            let right = x + w - 28.0;
+            w::galley_in(&p, right - text.size().x, y, CHIP_H, text);
+            let check = Rect::from_center_size(pos2(x + w - 9.0, cy), vec2(17.0, 17.0));
+            if on {
+                p.rect_filled(check, CornerRadius::same(5), pl.accent.bright);
+                self.icons
+                    .paint(&p, "check", check.center(), 14.0, pl.accent.deep);
+            } else if ready == Ready::Yes {
+                p.rect_filled(check, CornerRadius::same(5), pl.bar);
+                p.rect_stroke(
+                    check,
+                    CornerRadius::same(5),
+                    Stroke::new(1.0, pl.edge),
+                    StrokeKind::Inside,
+                );
             }
-            cx += cw + 8.0;
+            if clickable {
+                w::focus_ring(ui, &resp, r, R_SM);
+                w::hand(ui, &resp);
+                if resp.clicked() {
+                    act = Some((plat, ready));
+                }
+            }
+            if let Some(info) = self.info_of(plat).filter(|_| ready == Ready::Yes) {
+                resp.on_hover_text(format!("{}\n{}", info.title, info.game_name));
+            }
+            y += CHIP_H;
         }
         if let Some((plat, ready)) = act {
             match ready {
                 Ready::Yes => {
-                    if !self.info.off.remove(&plat) {
+                    let review = self.info.review.remove(&plat);
+                    if !self.info.off.remove(&plat) && !review {
                         self.info.off.insert(plat);
                         if let Some(k) = self.info.pick.as_mut() {
                             k.on.remove(&plat);
@@ -749,10 +735,14 @@ impl App {
                     self.info.menu = None;
                 }
                 Ready::Lost | Ready::NeedsEdits => self.fix_platform(plat, ready),
+                Ready::Unavailable => {
+                    self.streams.entry(plat).or_default().next = 0.0;
+                    ui.ctx().request_repaint();
+                }
                 _ => {}
             }
         }
-        y + CHIP_H - y0
+        y - y0
     }
 
     fn fix_platform(&mut self, plat: Platform, ready: Ready) {
@@ -771,12 +761,12 @@ impl App {
         y: f32,
         w: f32,
         enabled: bool,
-        limit: usize,
+        _limit: usize,
     ) -> f32 {
         let pl = *pal();
         let painter = ui.painter().clone();
         let tid = Id::unique("info-title");
-        let font = tx(16.0, 400);
+        let font = tx(14.0, 400);
         let inner_w = w - 32.0;
         let row_h = painter
             .layout_no_wrap("Ag".into(), font.clone(), pl.ink)
@@ -796,21 +786,23 @@ impl App {
         let h = (rows as f32 * row_h + 2.0 * pad_y).max(44.0);
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
         let focused = ui.ctx().memory(|m| m.has_focus(tid));
-        let (fill, border) = if !enabled {
-            (pl.sunk, pl.sunk)
+        let fill = if !enabled {
+            pl.sunk
         } else if focused {
-            (pl.raised, pl.edge)
+            pl.barh
         } else {
-            (pl.paper, pl.edge)
+            pl.bar
         };
         painter.rect_filled(rect, R_SM, fill);
-        painter.rect_stroke(rect, R_SM, Stroke::new(1.0, border), StrokeKind::Inside);
         if focused {
-            let bar = Rect::from_min_max(
-                pos2(rect.left() + 1.0, rect.bottom() - 3.0),
-                pos2(rect.right() - 1.0, rect.bottom() - 1.0),
+            painter.rect_filled(
+                Rect::from_min_max(
+                    pos2(x + 1.0, rect.bottom() - 3.0),
+                    pos2(rect.right() - 1.0, rect.bottom() - 1.0),
+                ),
+                0.0,
+                pl.focusbar,
             );
-            painter.rect_filled(bar, 0.0, pl.focusbar);
         }
         // Enter saves; it never starts a new line.
         if focused {
@@ -850,7 +842,7 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
         if self.info.title != before {
-            // A pasted line break becomes a space; past the limit is cut, never through an emoji.
+            // Flatten newlines, keeping over-limit drafts intact for manual edits.
             if self.info.title.contains(['\r', '\n']) {
                 self.info.title = self
                     .info
@@ -858,9 +850,7 @@ impl App {
                     .replace("\r\n", " ")
                     .replace(['\r', '\n'], " ");
             }
-            if self.info.title.chars().count() > limit {
-                self.info.title = moomu_look::emoji::clip(&self.info.title, limit).to_string();
-            }
+
             self.info.title_dirty = true;
         }
         let real = out.galley.rows.len().max(1);
@@ -964,20 +954,22 @@ impl App {
             let Some(c) = c else { continue };
             let r =
                 Rect::from_min_size(pos2(x + i as f32 * (size.x + 4.0), cy - size.y / 2.0), size);
-            p.rect_filled(r, R_SM, pl.barh);
             match cover_url(*plat, c).and_then(|u| self.images.get(&u)) {
                 Some(a) => {
                     let (tex, _) = a.frame(0);
                     w::cover(p, tex, a.size, r);
                 }
-                // No cover (YouTube, or not loaded): the platform's mark, quietly.
-                None => self.icons.paint(
-                    p,
-                    platforms::mark(*plat),
-                    r.center() - vec2(0.0, 2.0),
-                    (size.x * 0.5).round(),
-                    pl.muted,
-                ),
+                // Until the cover arrives, one platform glyph suffices.
+                None => {
+                    self.icons.paint(
+                        p,
+                        platforms::mark(*plat),
+                        r.center(),
+                        (size.x * 0.68).round(),
+                        platforms::hue(*plat, &pl).text,
+                    );
+                    continue;
+                }
             }
             let br =
                 Rect::from_min_size(r.max - vec2(badge - 3.0, badge - 3.0), vec2(badge, badge));
@@ -994,22 +986,6 @@ impl App {
         }
     }
 
-    /// The covers the category field shows: every picked platform whose category is the one
-    /// named in the field.
-    fn field_covers(&self, targets: &[Platform]) -> Vec<(Platform, Option<Category>)> {
-        let shown = catmatch::norm(&self.shown_category(targets));
-        targets
-            .iter()
-            .filter_map(|p| {
-                let c = match self.info.pick.as_ref().and_then(|k| k.on.get(p)) {
-                    Some(plan) => plan.category().cloned(),
-                    None => self.info_of(*p).and_then(current_category),
-                }?;
-                (catmatch::norm(&c.name) == shown).then_some((*p, Some(c)))
-            })
-            .collect()
-    }
-
     /// The category field and its list: search on every picked platform as you type, pick
     /// with the pointer or the arrow keys and Enter. Leaving without a pick puts it back.
     fn category_field(
@@ -1019,7 +995,6 @@ impl App {
         enabled: bool,
         targets: &[Platform],
     ) {
-        let pl = *pal();
         let cid = Id::unique("info-cat");
         let before = self.info.cat_text.clone();
         let had = self.info.cat_focus;
@@ -1048,16 +1023,6 @@ impl App {
                 self.info.cat_open = false;
             }
         }
-        let slots = if had {
-            Vec::new()
-        } else {
-            self.field_covers(targets)
-        };
-        let lead = if slots.is_empty() {
-            0.0
-        } else {
-            slots.len() as f32 * 28.0 - 4.0 + 8.0
-        };
         let resp = w::field(
             ui,
             &self.icons,
@@ -1067,28 +1032,11 @@ impl App {
             w::FieldOpts {
                 hint: "Search categories",
                 enabled,
-                icon: had.then_some("search"),
-                lead,
+                icon: Some("search"),
+                size: 14.0,
                 ..Default::default()
             },
         );
-        if !slots.is_empty() {
-            let cut = if !enabled { pl.sunk } else { pl.paper };
-            self.covers(
-                ui.painter(),
-                rect.left() + 16.0,
-                rect.center().y,
-                vec2(24.0, 32.0),
-                &slots,
-                cut,
-            );
-            let names: Vec<Platform> = slots.iter().map(|(p, _)| *p).collect();
-            if slots.len() > 1 {
-                let r = Rect::from_min_size(rect.min, vec2(16.0 + lead, rect.height()));
-                ui.interact(r, Id::unique("info-cat-covers"), Sense::hover())
-                    .on_hover_text(format!("The same category on {}", catmatch::names(&names)));
-            }
-        }
         let focused = resp.has_focus();
         if focused && !had {
             // Clicking in selects it all, so typing starts a new search.
@@ -1580,6 +1528,9 @@ impl App {
             let mut s: Vec<Platform> = self.info.saving.iter().copied().collect();
             s.sort_by_key(|p| Platform::ALL.iter().position(|q| q == p));
             (format!("Saving on {}…", catmatch::names(&s)), false, false)
+        } else if self.info.title_dirty && self.info.title.trim().is_empty() {
+            keys.push(("Discard".into(), "discard", false));
+            ("Add a stream title".to_string(), false, true)
         } else if let Some(q) = too_long {
             keys.push(("Discard".into(), "discard", false));
             (
@@ -1591,7 +1542,7 @@ impl App {
                 false,
                 true,
             )
-        } else if !changes.is_empty() {
+        } else if !changes.is_empty() && finding.is_empty() {
             keys.push(("Discard".into(), "discard", false));
             keys.push(("Save".into(), "save", true));
             let to: Vec<Platform> = changes.iter().map(|(q, _, _)| *q).collect();
@@ -1630,7 +1581,10 @@ impl App {
                     "Link again",
                 ),
                 (q, _) => (
-                    format!("{}'s sign-in ended. Link it again to change it here", q.name()),
+                    format!(
+                        "{}'s sign-in ended. Link it again to change it here",
+                        q.name()
+                    ),
                     "Link again",
                 ),
             };
@@ -1662,14 +1616,17 @@ impl App {
                 )
             }
         } else {
-            let mut s = format!("Up to date on {}", catmatch::names(targets));
+            let mut s = String::new();
             if targets.contains(&Platform::Kick) && self.kick_waiting() {
-                s.push_str(". Kick shows the title once you go live");
+                s.push_str("Your Kick update will apply when you go live. ");
             }
             if no_stream.is_some() {
-                s.push_str(". Schedule a YouTube stream to change it there too");
+                s.push_str("Schedule a stream to edit YouTube.");
             }
-            (s, true, false)
+            if s.is_empty() {
+                return 0.0;
+            }
+            (s, false, false)
         };
         // Keys from the right: Save (or the one main step) last.
         let mut right = row.right();
@@ -1712,7 +1669,11 @@ impl App {
         match clicked {
             Some("save") => self.save_info(),
             Some("discard") => self.discard_info(),
-            Some("connect") => self.open_twitch_dialog(),
+            Some("connect") => {
+                self.settings_open = true;
+                self.pane = Pane::Accounts;
+                self.set_query.clear();
+            }
             Some("fix") => {
                 if let Some((q, r)) = problem {
                     self.fix_platform(q, r);
@@ -1783,12 +1744,24 @@ mod tests {
     fn saved_toast_says_when_kick_shows_it() {
         let (t, k, y) = (Platform::Twitch, Platform::Kick, Platform::YouTube);
         assert_eq!(saved_text(true, &[t], &[]), "Stream info updated");
-        assert_eq!(saved_text(false, &[t, y], &[]), format!("Stream info updated on {}", catmatch::names(&[t, y])));
-        assert_eq!(saved_text(true, &[], &[k]), "Saved. It shows on Kick once you go live");
-        assert_eq!(saved_text(false, &[], &[k]), "Saved on Kick. It shows there once you go live");
+        assert_eq!(
+            saved_text(false, &[t, y], &[]),
+            format!("Stream info updated on {}", catmatch::names(&[t, y]))
+        );
+        assert_eq!(
+            saved_text(true, &[], &[k]),
+            "Saved. It shows on Kick once you go live"
+        );
+        assert_eq!(
+            saved_text(false, &[], &[k]),
+            "Saved on Kick. It shows there once you go live"
+        );
         assert_eq!(
             saved_text(false, &[t], &[k]),
-            format!("Stream info updated on {}. Kick shows it once you go live", catmatch::names(&[t]))
+            format!(
+                "Stream info updated on {}. Kick shows it once you go live",
+                catmatch::names(&[t])
+            )
         );
     }
 

@@ -8,7 +8,7 @@ use eframe::egui::{
     self, pos2, vec2, Color32, CornerRadius, CursorIcon, Rect, Response, Sense, ViewportCommand,
 };
 
-/// One of the window buttons: 44 wide, the title bar's full height, a 16px glyph in ink-2.
+/// One of the window buttons: 40 wide, the title bar's full height, a 16px glyph in ink-2.
 /// Hover fills it with bar-hover and the glyph turns ink; close turns ink with a paper glyph.
 pub fn win_button(
     ui: &mut egui::Ui,
@@ -28,7 +28,14 @@ pub fn win_button(
         .on_hover_text(tip);
     let down = r.is_pointer_button_down_on();
     let (bg, ink) = if close && (r.hovered() || down) {
-        (if down { p.ink2 } else { p.ink }, p.paper)
+        (
+            if down {
+                p.red
+            } else {
+                Color32::from_rgb(190, 36, 55)
+            },
+            Color32::WHITE,
+        )
     } else if down {
         (p.barp, p.ink)
     } else if r.hovered() {
@@ -37,7 +44,7 @@ pub fn win_button(
         (Color32::TRANSPARENT, p.ink2)
     };
     ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
-    icons.paint(ui.painter(), icon, rect.center(), 16.0, ink);
+    icons.paint_with(ui.painter(), icon, rect.center(), 16.0, 1.25, ink);
     focus_ring(ui, &r, rect.shrink(2.0), R_SM);
     hand(ui, &r);
     r
@@ -61,7 +68,7 @@ impl Buttons {
     };
 }
 
-/// Draws the 48 tall title bar: the mark and "Moomu" 16px from the left, the app name after it
+/// Draws the 42 tall title bar: the mark and "Moomu" 16px from the left, the app name after it
 /// in muted (or nothing there, for `None`, while the status line speaks), the window buttons at the right. No fill and no line. `before_drag` runs just
 /// before a drag starts (Moomu Control uses it on Windows so a snapped window keeps its size).
 /// Returns true when close was pressed; the caller decides what closing means.
@@ -75,8 +82,11 @@ pub fn titlebar(
 ) -> bool {
     let ctx = ui.ctx().clone();
     let p = *pal();
+    let count = 1 + usize::from(buttons.minimize) + usize::from(buttons.maximize);
+    let mut move_area = rect;
+    move_area.max.x -= 40.0 * count as f32 + if buttons.minimize { 80.0 } else { 0.0 };
     let drag = ui.interact(
-        rect,
+        move_area,
         ui.scope_id().with("titlebar-drag"),
         Sense::click_and_drag(),
     );
@@ -99,9 +109,8 @@ pub fn titlebar(
     window_keys(ui, icons, rect, buttons)
 }
 
-/// The mark's height in a title bar: the same 15.2 as Moomu Chat's 19 point logo, so both apps
-/// read alike side by side.
-pub const BRAND_MARK: f32 = 15.2;
+/// Visible height of the tightly cropped Moomu lockup in both apps.
+pub const BRAND_MARK: f32 = 15.0;
 
 /// The logo, its mark centered on `cy`, then `app` in muted on the logo's baseline (the bottom of
 /// the mark and of "moomu"), 8 after it, as in Moomu Chat. Returns where the name ends.
@@ -114,18 +123,17 @@ pub fn brand(
     ink: Color32,
     muted: Color32,
 ) -> f32 {
-    // Whole pixels for the baseline, so the name never sits half a pixel off the logo.
-    let ppp = painter.ctx().pixels_per_point();
-    let baseline = ((cy + BRAND_MARK / 2.0) * ppp).round() / ppp;
-    let lw = icons.lockup(painter, x, baseline - BRAND_MARK / 2.0, BRAND_MARK, ink);
-    let mut right = x + lw;
+    let lw = icons.lockup(painter, x, cy, BRAND_MARK, ink);
+    let mut right = x + lw.round();
     if !app.is_empty() {
-        let g = painter.layout_no_wrap(app.to_string(), hd(14.0, 400), muted);
-        let first = g.rows.first().map_or(g.size().y * 0.8, |r| {
-            r.pos.y + r.row.glyphs.first().map_or(g.size().y * 0.8, |gl| gl.pos.y)
-        });
-        right += 8.0 + g.size().x;
-        painter.galley(pos2(x + lw + 8.0, baseline - first), g, muted);
+        let rect = painter.text(
+            pos2(right + 8.0, cy + 1.0),
+            egui::Align2::LEFT_CENTER,
+            app,
+            tx(13.0, 500),
+            muted,
+        );
+        right = rect.right();
     }
     right
 }
@@ -135,8 +143,8 @@ fn window_keys(ui: &mut egui::Ui, icons: &Icons, rect: Rect, buttons: Buttons) -
     let ctx = ui.ctx().clone();
     let mut r = rect.right();
     let mut next = || {
-        r -= 44.0;
-        Rect::from_min_size(pos2(r, rect.top()), vec2(44.0, rect.height()))
+        r -= 40.0;
+        Rect::from_min_size(pos2(r, rect.top()), vec2(40.0, rect.height()))
     };
     let close = next();
     let mut closed = false;
@@ -145,8 +153,17 @@ fn window_keys(ui: &mut egui::Ui, icons: &Icons, rect: Rect, buttons: Buttons) -
     }
     if buttons.maximize {
         let max = next();
-        if win_button(ui, icons, max, "wmax", false, "Maximize").clicked() {
-            let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if win_button(
+            ui,
+            icons,
+            max,
+            "wmax",
+            false,
+            if m { "Restore" } else { "Maximize" },
+        )
+        .clicked()
+        {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!m));
         }
     }

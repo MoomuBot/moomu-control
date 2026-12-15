@@ -2,9 +2,7 @@
 //! search across all of them.
 
 use super::*;
-use eframe::egui::{
-    CornerRadius, Sense, Stroke, ViewportBuilder, ViewportClass, ViewportId,
-};
+use eframe::egui::{CornerRadius, Sense, Stroke, ViewportBuilder, ViewportClass, ViewportId};
 
 /// One row in Settings. Search runs over every row's label and description.
 #[derive(Clone, Copy, PartialEq)]
@@ -52,10 +50,10 @@ impl Row {
             Row::Kick => "Kick account link connect disconnect reconnect",
             Row::YouTube => "YouTube Google account link connect disconnect reconnect",
             Row::Theme => "Theme appearance look light dark mode system",
-            Row::AdBar => "Ad break countdown time left until the next Twitch ad break on Home snooze",
-            Row::Actions => "Quick actions mute pause skip alerts run ads dock",
+            Row::AdBar => "Twitch ads ad break countdown snooze run overview",
+            Row::Actions => "Alert controls mute pause skip quick actions dock",
             Row::Compact => "Compact rows smaller activity rows so more fit",
-            Row::Reload => "Reload overlays OBS browser sources",
+            Row::Reload => "Reload overlays OBS Meld browser sources",
             Row::Version => "Version about update check for updates",
         }
     }
@@ -75,15 +73,15 @@ const PANES: [(Pane, &str, &str, &str); 3] = [
         Pane::Accounts,
         "Accounts",
         "user",
-        "The Moomu, Kick, Twitch and YouTube sign-ins this app uses.",
+        "Manage channels connected to Moomu.",
     ),
     (
         Pane::Display,
         "Display",
         "sliders",
-        "How Moomu Control looks, what Home shows and how much room it takes.",
+        "Choose what stays visible while you stream.",
     ),
-    (Pane::About, "About", "about", "Version and updates."),
+    (Pane::About, "About", "about", "Moomu Control for desktop"),
 ];
 
 /// The width under which the sections move to a row on top.
@@ -106,9 +104,25 @@ impl App {
         if !self.settings_open {
             return;
         }
+        if ctx.embed_viewports() {
+            // Embedded renderers have no separate OS window. Keep the
+            // entire settings surface inside the host, including actions.
+            let size = ctx.content_rect().size().min(vec2(754.0, 542.0));
+            let modal = egui::Modal::new(Id::unique("embedded-settings"))
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    ui.set_min_size(size);
+                    let r = Rect::from_min_size(ui.min_rect().min, size);
+                    self.settings_ui(ui, r)
+                });
+            if modal.inner || modal.should_close() {
+                self.finish_settings();
+            }
+            return;
+        }
         let builder = ViewportBuilder::default()
             .with_title("Moomu Settings")
-            .with_inner_size([760.0, 520.0])
+            .with_inner_size([754.0, 542.0])
             .with_min_inner_size([480.0, 400.0])
             .with_decorations(false)
             .with_resizable(true);
@@ -117,21 +131,13 @@ impl App {
             builder,
             |ui, class| {
                 if class == ViewportClass::EmbeddedWindow {
-                    ui.set_min_size(vec2(600.0, 440.0));
+                    ui.set_min_size(ui.ctx().content_rect().size().min(vec2(680.0, 470.0)));
                 }
                 let close = ui
                     .input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
                 let full = ui.max_rect();
                 if self.settings_ui(ui, full) || close {
-                    self.settings_open = false;
-                    self.close_platform_dialog();
-                    if self
-                        .update_dialog
-                        .as_ref()
-                        .is_some_and(|(s, _)| *s == "error")
-                    {
-                        self.update_dialog = None;
-                    }
+                    self.finish_settings();
                 }
                 if class != ViewportClass::EmbeddedWindow {
                     chrome::edges(ui.ctx());
@@ -140,12 +146,31 @@ impl App {
         );
     }
 
+    fn finish_settings(&mut self) {
+        self.settings_open = false;
+        self.close_platform_dialog();
+        if self
+            .update_dialog
+            .as_ref()
+            .is_some_and(|(s, _)| *s == "error")
+        {
+            self.update_dialog = None;
+        }
+    }
+
     /// Draws the window. Returns true when its close key was pressed.
     fn settings_ui(&mut self, ui: &mut egui::Ui, full: Rect) -> bool {
         let pl = *pal();
         ui.painter().rect_filled(full, CornerRadius::ZERO, pl.side);
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
-        let closed = chrome::titlebar(ui, &self.icons, bar, Some("Settings"), Buttons::CLOSE, || {});
+        let closed = chrome::titlebar(
+            ui,
+            &self.icons,
+            bar,
+            Some("Settings"),
+            Buttons::CLOSE,
+            || {},
+        );
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let narrow = full.width() < NARROW;
         let content = if narrow {
@@ -161,7 +186,13 @@ impl App {
             let y = body.top() + 8.0 + 32.0 + 8.0;
             for pane in PANES {
                 let tw = nav_width(ui, pane.1);
-                self.nav_item(ui, Rect::from_min_size(pos2(x, y), vec2(tw, NAV_ROW)), pane.0, pane.1, pane.2);
+                self.nav_item(
+                    ui,
+                    Rect::from_min_size(pos2(x, y), vec2(tw, NAV_ROW)),
+                    pane.0,
+                    pane.1,
+                    pane.2,
+                );
                 x += tw + 4.0;
             }
             Rect::from_min_max(pos2(body.left(), y + NAV_ROW + 8.0), body.max)
@@ -186,7 +217,8 @@ impl App {
             }
             Rect::from_min_max(pos2(side.right(), body.top()), body.max)
         };
-        ui.painter().rect_filled(content, CornerRadius::ZERO, pl.pane);
+        ui.painter()
+            .rect_filled(content, CornerRadius::ZERO, pl.pane);
         // A hairline between the sections and the pane, or under them when they sit on top.
         let edge = if narrow {
             [content.left_top(), content.right_top()]
@@ -201,8 +233,9 @@ impl App {
                 .auto_shrink([false, false])
                 .show_viewport(ui, |ui, _viewport| {
                     let origin = ui.min_rect().min;
-                    let cw = (content.width() - 64.0).min(520.0);
-                    let x = origin.x + 32.0;
+                    let inset = if narrow { 16.0 } else { 28.0 };
+                    let cw = (content.width() - 2.0 * inset).min(520.0);
+                    let x = origin.x + inset;
                     let h = self.pane_body(ui, x, origin.y + 24.0, cw);
                     ui.set_min_size(vec2(content.width(), 24.0 + h + 32.0));
                 });
@@ -239,7 +272,7 @@ impl App {
         let open = self.set_query.is_empty() && self.pane == pane;
         let p = ui.painter();
         let (fill, ink) = if open {
-            (pl.barh, pl.ink)
+            (pl.steel, pl.accent.text)
         } else if resp.is_pointer_button_down_on() {
             (pl.barp, pl.ink)
         } else if resp.hovered() {
@@ -248,8 +281,13 @@ impl App {
             (egui::Color32::TRANSPARENT, pl.ink2)
         };
         p.rect_filled(r, R_SM, fill);
-        self.icons
-            .paint(p, icon, pos2(r.left() + 12.0 + 8.0, r.center().y), 16.0, ink);
+        self.icons.paint(
+            p,
+            icon,
+            pos2(r.left() + 12.0 + 8.0, r.center().y),
+            16.0,
+            ink,
+        );
         w::galley_in(
             p,
             r.left() + 12.0 + 16.0 + 8.0,
@@ -269,6 +307,9 @@ impl App {
         w::focus_ring(ui, &resp, r, R_SM);
         w::hand(ui, &resp);
         if resp.clicked() {
+            if self.pane != pane {
+                self.close_platform_dialog();
+            }
             self.pane = pane;
             self.set_query.clear();
         }
@@ -307,7 +348,14 @@ impl App {
             let n = found.len();
             (
                 "Results",
-                format!("{n} {} match", if n == 1 { "setting" } else { "settings" }),
+                format!(
+                    "{n} {}",
+                    if n == 1 {
+                        "matching setting"
+                    } else {
+                        "matching settings"
+                    }
+                ),
                 found,
             )
         };
@@ -320,7 +368,7 @@ impl App {
             20.0,
             w::line(&p, line, tx(13.0, 400), pl.muted, w),
         );
-        y += 20.0 + 24.0;
+        y += 20.0 + 16.0;
         if !rows.is_empty() {
             y += self.panel(ui, x, y, w, &rows);
         }
@@ -333,21 +381,13 @@ impl App {
     /// Rows on a panel, with hairlines between them inset 16 from the left.
     fn panel(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32, rows: &[Row]) -> f32 {
         let pl = *pal();
-        // Paint the panel first with the height the rows will take, then the rows on it.
         let heights: Vec<f32> = rows.iter().map(|r| self.row_height(ui, *r, w)).collect();
         let total: f32 = heights.iter().sum();
-        ui.painter().rect_filled(
-            Rect::from_min_size(pos2(x, y0), vec2(w, total)),
-            R_MD,
-            pl.panel,
-        );
         let mut y = y0;
         for (i, (row, h)) in rows.iter().zip(heights).enumerate() {
             if i > 0 {
-                ui.painter().line_segment(
-                    [pos2(x + 16.0, y), pos2(x + w, y)],
-                    Stroke::new(1.0, pl.line),
-                );
+                ui.painter()
+                    .line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.0, pl.line));
             }
             self.draw_row(ui, Rect::from_min_size(pos2(x, y), vec2(w, h)), *row);
             y += h;
@@ -359,79 +399,48 @@ impl App {
     fn row_text(&self, row: Row) -> (String, Option<String>, bool) {
         let ver = env!("CARGO_PKG_VERSION");
         match row {
-            Row::Moomu => {
-                let name = self.auth.moomu.as_ref().map(|s| {
-                    s.name
-                        .clone()
-                        .or(s.login.clone())
-                        .unwrap_or_else(|| "Streamer".into())
-                });
-                (
-                    name.map_or("Not signed in to Moomu".into(), |n| {
-                        format!("Signed in as {n}")
-                    }),
-                    Some("Moomu".into()),
-                    false,
-                )
-            }
-            Row::Twitch => match &self.auth.twitch {
-                None if self.auth.moomu.is_some() && self.twitch_link.is_some() => ("Twitch".into(), Some("Not linked".into()), false),
-                None if self.auth.moomu.is_some() => ("Twitch".into(), Some("Waiting for Moomu".into()), false),
-                None => ("Twitch".into(), Some("Not linked".into()), false),
-                Some(t) if t.moomu && (t.health == Health::Lost || self.allow_url.is_some()) => (
-                    t.login.clone(),
-                    Some("Needs your OK on Twitch".into()),
-                    false,
-                ),
-                Some(t) if t.moomu => (t.login.clone(), Some("Kept signed in by Moomu".into()), false),
-                Some(t) if t.health == Health::Lost => (
-                    t.login.clone(),
-                    Some("Sign-in ended. Sign in to Moomu to link Twitch again".into()),
-                    false,
-                ),
-                Some(t) => {
-                    let missing = self.missing_features();
-                    let desc = if missing.is_empty() {
-                        "Signed in on this computer".to_string()
-                    } else {
-                        format!("Can't {} until Moomu keeps Twitch", join_and(&missing))
-                    };
-                    (t.login.clone(), Some(desc), false)
-                }
-            },
-            Row::Kick | Row::YouTube => {
-                let p = row.platform().unwrap_or(Platform::Kick);
-                let (label, desc) = match self.auth.platform(p) {
-                    None => (p.name().to_string(), "Not linked".to_string()),
-                    Some(a) if a.lost => (a.name.clone(), "Sign-in ended".into()),
-                    Some(a) if a.moomu => (a.name.clone(), "Kept signed in by Moomu".into()),
-                    Some(a) => (a.name.clone(), "Signed in on this computer".into()),
+            Row::Moomu => ("Moomu".into(), Some(self.channel_name()), false),
+            Row::Twitch => {
+                let detail = match &self.auth.twitch {
+                    None => "Not connected".to_owned(),
+                    Some(t) if t.health == Health::Lost => {
+                        format!("{} · Reconnect to continue", t.login)
+                    }
+                    Some(t) if !self.missing_features().is_empty() => {
+                        format!("{} · Access limited", t.login)
+                    }
+                    Some(t) => t.login.clone(),
                 };
-                (label, Some(desc), false)
+                ("Twitch".into(), Some(detail), false)
             }
-            Row::Theme => (
-                "Theme".into(),
-                Some("System follows your computer".into()),
-                false,
-            ),
+            Row::Kick | Row::YouTube => {
+                let platform = row.platform().expect("account row");
+                let detail = match self.auth.platform(platform) {
+                    None => "Not connected".to_owned(),
+                    Some(a) if a.lost => format!("{} · Reconnect to continue", a.name),
+                    Some(a) => a.name.clone(),
+                };
+                (platform.name().into(), Some(detail), false)
+            }
+            Row::Theme => ("Theme".into(), None, false),
             Row::AdBar => (
-                "Ad break countdown".into(),
-                Some("Time left until the next Twitch ad break, on Home".into()),
+                "Twitch ad breaks".into(),
+                Some("Countdown, run and snooze actions".into()),
                 false,
             ),
             Row::Actions => (
-                "Quick actions".into(),
-                Some("Mute, pause and skip alerts and run ads from the bottom of Home".into()),
+                "Alert controls".into(),
+                Some("Keep alerts visible on every page".into()),
                 false,
             ),
             Row::Compact => (
                 "Compact rows".into(),
-                Some("Smaller activity rows, so more fit on screen".into()),
+                Some("Fit more events into the activity feed".into()),
                 false,
             ),
             Row::Reload => (
                 "Reload overlays".into(),
-                Some("Reloads every Moomu overlay open in OBS".into()),
+                Some("Refresh connected browser sources".into()),
                 false,
             ),
             Row::Version => {
@@ -440,9 +449,12 @@ impl App {
                         Some(v) => format!("{ver}. {v} is ready to install"),
                         None => format!("{ver}, an update is ready"),
                     },
-                    None => format!("{ver}, up to date"),
+                    None if self.updates_checked && self.update_supported => {
+                        format!("{ver} · Up to date")
+                    }
+                    None => ver.to_owned(),
                 };
-                ("Version".into(), Some(state), true)
+                ("Version".into(), Some(state), false)
             }
         }
     }
@@ -466,7 +478,11 @@ impl App {
         match row {
             Row::Twitch => {
                 self.allow_url.is_some()
-                    || self.auth.twitch.as_ref().is_some_and(|t| t.health == Health::Lost)
+                    || self
+                        .auth
+                        .twitch
+                        .as_ref()
+                        .is_some_and(|t| t.health == Health::Lost)
             }
             Row::Kick | Row::YouTube => row
                 .platform()
@@ -480,12 +496,26 @@ impl App {
         match row {
             Row::Moomu => Some(match &self.auth.moomu {
                 Some(_) => (Key::new("Sign out").small().danger(), "moomu-out"),
-                None => (Key::new("Sign in").small().primary().enabled(!self.signin_busy), "moomu-in"),
+                None => (
+                    Key::new("Sign in")
+                        .small()
+                        .primary()
+                        .enabled(!self.signin_busy),
+                    "moomu-in",
+                ),
             }),
             // Moomu keeps Twitch: the only step left to the streamer is Twitch's OK.
             Row::Twitch => match &self.auth.twitch {
-                _ if self.allow_url.is_some() => Some((Key::new("Allow on Twitch").small().primary(), "tw-allow")),
-                None if self.auth.moomu.is_some() && self.twitch_link.is_some() => Some((Key::new("Link").small(), "tw-link")),
+                _ if self.allow_url.is_some() => {
+                    Some((Key::new("Allow on Twitch").small().primary(), "tw-allow"))
+                }
+                None if self.auth.moomu.is_some() && self.twitch_link.is_some() => {
+                    Some((Key::new("Connect").small(), "tw-link"))
+                }
+                None => Some((Key::new("Connect").small(), "connections")),
+                Some(t) if t.health == Health::Lost || !self.missing_features().is_empty() => {
+                    Some((Key::new("Reconnect").small(), "connections"))
+                }
                 // A sign-in from before Moomu kept them, on this computer alone.
                 Some(t) if !t.moomu => Some((Key::new("Sign out").small().quiet(), "tw-out")),
                 _ => None,
@@ -499,16 +529,33 @@ impl App {
                 };
                 match self.auth.platform(p) {
                     _ if open => None,
-                    None => Some((Key::new("Link").small().enabled(self.auth.moomu.is_some()), connect)),
+                    None => Some((
+                        Key::new("Connect")
+                            .small()
+                            .enabled(self.auth.moomu.is_some()),
+                        connect,
+                    )),
                     Some(a) if a.lost => Some((Key::new("Link again").small().primary(), connect)),
                     // Kick asks once before Moomu may change the title and category.
-                    Some(a) if !a.can_edit => Some((Key::new("Allow title edits").small(), "kick-edits")),
+                    Some(a) if !a.can_edit => {
+                        Some((Key::new("Allow title edits").small(), "kick-edits"))
+                    }
                     // Moomu keeps a linked platform; one signed in here alone can sign out.
                     Some(a) if !a.moomu => Some((Key::new("Sign out").small().quiet(), out)),
                     Some(_) => None,
                 }
             }
-            Row::Reload => Some((Key::new("Reload").small().icon("layers"), "reload")),
+            Row::Reload => Some((
+                Key::new(if self.busy.contains("qa:reload") {
+                    "Reloading…"
+                } else {
+                    "Reload"
+                })
+                .small()
+                .icon("layers")
+                .enabled(!self.busy.contains("qa:reload")),
+                "reload",
+            )),
             Row::Version if self.update.is_some() => Some((
                 Key::new("Update")
                     .small()
@@ -517,10 +564,14 @@ impl App {
                     .enabled(self.update_dialog.is_none()),
                 "update",
             )),
-            Row::Version if self.update_supported => Some((
-                Key::new("Check for updates")
-                    .small()
-                    .enabled(self.update_dialog.is_none()),
+            Row::Version if self.update_supported || !self.updates_checked => Some((
+                Key::new(if self.busy.contains("check-update") {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                })
+                .small()
+                .enabled(self.update_dialog.is_none() && !self.busy.contains("check-update")),
                 "check",
             )),
             _ => None,
@@ -533,34 +584,33 @@ impl App {
         let (label, desc, mono_desc) = self.row_text(row);
         let head_h = if desc.is_some() { 56.0 } else { 44.0 };
         let head = Rect::from_min_size(r.min, vec2(r.width(), head_h));
-        let mut lx = r.left() + 16.0;
-        // Account rows open with their 32 tile.
-        let tile = Rect::from_min_size(pos2(lx, head.center().y - 16.0), vec2(32.0, 32.0));
+        let mut lx = r.left();
+        let tile = Rect::from_min_size(pos2(lx, head.center().y - 11.0), vec2(22.0, 22.0));
         match row {
             Row::Moomu => {
-                p.rect_filled(tile, R_SM, pl.barh);
-                self.icons
-                    .mark(&p, Rect::from_center_size(tile.center(), vec2(18.0, 16.0)), pl.ink);
+                self.icons.mark(
+                    &p,
+                    Rect::from_center_size(tile.center(), vec2(18.0, 16.0)),
+                    pl.ink,
+                );
                 lx = tile.right() + 16.0;
             }
             Row::Twitch => {
-                p.rect_filled(tile, R_SM, pl.twitch.bright);
                 self.icons
-                    .paint(&p, "ptwitch", tile.center(), 20.0, pl.twitch.deep);
+                    .paint(&p, "ptwitch", tile.center(), 20.0, pl.twitch.text);
                 lx = tile.right() + 16.0;
             }
             Row::Kick | Row::YouTube => {
                 let plat = row.platform().unwrap_or(Platform::Kick);
                 let h = platforms::hue(plat, &pl);
-                p.rect_filled(tile, R_SM, h.bright);
                 self.icons
-                    .paint(&p, platforms::mark(plat), tile.center(), 20.0, h.deep);
+                    .paint(&p, platforms::mark(plat), tile.center(), 20.0, h.text);
                 lx = tile.right() + 16.0;
             }
             _ => {}
         }
         // The control at the right.
-        let mut right = r.right() - 16.0;
+        let mut right = r.right();
         let mut switch_on = None;
         match row {
             Row::AdBar => switch_on = Some(self.prefs.adbar),
@@ -569,7 +619,7 @@ impl App {
             _ => {}
         }
         if row == Row::Theme {
-            let sw = (r.width() * 0.5).clamp(168.0, 216.0);
+            let sw = (r.width() * 0.5).clamp(194.0, 216.0);
             let seg = Rect::from_min_size(pos2(right - sw, head.center().y - 16.0), vec2(sw, 32.0));
             let labels = theme::Choice::ALL.map(theme::Choice::label);
             let picked = theme::Choice::ALL
@@ -596,7 +646,10 @@ impl App {
             .clicked()
             {
                 match row {
-                    Row::AdBar => self.prefs.adbar = !on,
+                    Row::AdBar => {
+                        self.prefs.adbar = !on;
+                        self.next_ads = 0.0;
+                    }
                     Row::Actions => self.prefs.actions = !on,
                     _ => self.prefs.compact = !on,
                 }
@@ -608,7 +661,7 @@ impl App {
             if k.show_at(ui, &self.icons, kr, Id::unique(("set-key", what)))
                 .clicked()
             {
-                self.row_pressed(what);
+                self.row_pressed(ui.ctx(), what);
             }
             right -= kw + 16.0;
         }
@@ -627,8 +680,18 @@ impl App {
                 tx(13.0, 400)
             };
             // A sign-in that needs the streamer reads in the danger colour.
-            let col = if self.row_alert(row) { pl.danger } else { pl.muted };
-            w::galley_in(&p, lx, head.top() + 28.0, 20.0, w::line(&p, d, font, col, tw));
+            let col = if self.row_alert(row) {
+                pl.danger
+            } else {
+                pl.muted
+            };
+            w::galley_in(
+                &p,
+                lx,
+                head.top() + 28.0,
+                20.0,
+                w::line(&p, d, font, col, tw),
+            );
         } else {
             w::galley_in(
                 &p,
@@ -643,18 +706,12 @@ impl App {
         }
     }
 
-    fn row_pressed(&mut self, what: &str) {
+    fn row_pressed(&mut self, ctx: &egui::Context, what: &str) {
         let b = self.backend.clone();
         match what {
-            "moomu-out" => {
-                self.settings_open = false;
-                self.run(b.moomu_sign_out());
-            }
-            "moomu-in" => {
-                self.signin_busy = true;
-                self.signin_error = None;
-                self.run(b.moomu_sign_in());
-            }
+            "moomu-out" => self.sign_out(),
+            "moomu-in" => self.begin_sign_in(),
+            "connections" => self.open_dashboard(ctx, "platforms"),
             "tw-allow" => self.allow_on_twitch(),
             "tw-link" => self.link_twitch(),
             "tw-out" => self.run(b.twitch_sign_out()),
@@ -665,11 +722,17 @@ impl App {
             "yt-out" => self.run(b.platform_sign_out(Platform::YouTube)),
             "reload" => {
                 if self.busy.insert("qa:reload".into()) {
-                    self.run(b.alert_action("qa:reload".into(), "reload", "Overlays reloaded"));
+                    self.run(b.alert_action(
+                        "qa:reload".into(),
+                        "reload",
+                        "Overlay reload requested",
+                    ));
                 }
             }
             "update" => self.start_update(),
-            "check" => self.run(updater::check(self.backend.notify.clone(), true)),
+            "check" if self.busy.insert("check-update".into()) => {
+                self.run(updater::check(self.backend.notify.clone(), true))
+            }
             _ => {}
         }
     }
@@ -688,15 +751,45 @@ impl App {
         };
         match self.pane {
             Pane::Accounts => {
-                note(&mut y, "Moomu keeps the Kick, Twitch and YouTube sign-ins and renews them, for Moomu Control and Moomu Chat. Link a platform once and it stays signed in here for good. None of them is required.", pl.muted);
-                note(&mut y, "Each linked platform adds its live status, viewers and counts to Home, and Stream info can change its title and category. Twitch also counts down to and snoozes ad breaks. TikTok has no public LIVE API yet, so it can't be connected.", pl.muted);
+                let missing = self.missing_features();
+                if !missing.is_empty() {
+                    note(
+                        &mut y,
+                        &format!("Reconnect Twitch to enable {}.", join_and(&missing)),
+                        pl.muted,
+                    );
+                }
+                y += 14.0;
+                let key = Key::new("Manage connections")
+                    .small()
+                    .tip("Open the Moomu dashboard");
+                if key
+                    .show_at(
+                        ui,
+                        &self.icons,
+                        Rect::from_min_size(pos2(x, y), vec2(188.0, 32.0)),
+                        Id::unique("manage-connections"),
+                    )
+                    .clicked()
+                {
+                    self.open_dashboard(ui.ctx(), "platforms");
+                }
+                y += 32.0;
             }
             Pane::Display => {
                 y += 16.0;
                 let k = Key::new("Reset to defaults").quiet().small();
                 let kw = k.measure(ui).x;
-                if k.show_at(ui, &self.icons, Rect::from_min_size(pos2(x - 8.0, y), vec2(kw, 44.0)), Id::unique("reset-display")).clicked() {
+                if k.show_at(
+                    ui,
+                    &self.icons,
+                    Rect::from_min_size(pos2(x - 8.0, y), vec2(kw, 44.0)),
+                    Id::unique("reset-display"),
+                )
+                .clicked()
+                {
                     self.prefs = Prefs::DEFAULT;
+                    self.next_ads = 0.0;
                 }
                 y += 44.0;
             }
@@ -708,16 +801,33 @@ impl App {
                         let gh = g.size().y;
                         p.galley(pos2(x, y + 8.0), g, pl.muted);
                         y += 8.0 + gh + 8.0;
-                        if Key::new("Close").small().show_at(ui, &self.icons, Rect::from_min_size(pos2(x, y), vec2(72.0, 32.0)), Id::unique("update-close")).clicked() {
+                        if Key::new("Close")
+                            .small()
+                            .show_at(
+                                ui,
+                                &self.icons,
+                                Rect::from_min_size(pos2(x, y), vec2(72.0, 32.0)),
+                                Id::unique("update-close"),
+                            )
+                            .clicked()
+                        {
                             self.update_dialog = None;
                         }
                         y += 32.0;
                     } else {
-                        note(&mut y, &format!("{text}. Moomu Control restarts by itself when it is done."), pl.ink2);
+                        note(
+                            &mut y,
+                            &format!("{text}. Moomu Control restarts by itself when it is done."),
+                            pl.ink2,
+                        );
                     }
                 }
                 if self.update_supported {
-                    note(&mut y, "Moomu Control checks for updates on its own every 15 minutes.", pl.muted);
+                    note(
+                        &mut y,
+                        "Moomu Control checks for updates on its own every 15 minutes.",
+                        pl.muted,
+                    );
                 }
             }
         }

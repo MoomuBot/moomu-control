@@ -1,181 +1,83 @@
 # Moomu Control
 
-<img src="assets/logo.svg" alt="Moomu Control logo" width="96" />
+<img src="assets/logo.svg" alt="Moomu Control logo" width="80" />
 
-A desktop control room for Moomu streamers, written in Rust, with a native window (no webview). Moomu Control is
-the desktop app in the Moomu family. It used to be called Sylva Control, before that Sylva Desktop,
-Cortex and Pine.
+Control is Moomu’s native streaming companion for Windows, macOS and Linux. Keep it beside your broadcast software to monitor Twitch, Kick and YouTube, edit stream details, manage your alerts and moderate song requests.
 
-* **Live numbers:** current viewers in large type (no Twitch sign-in needed), with followers
-  and subscribers below when Twitch is connected.
-* **Activity feed:** Moomu's activity, the same list every Moomu page shows: follows, subs,
-  gifted subs, bits, raids, redemptions, ad breaks, polls and more. Each kind is its own color
-  and icon. A gift of subs is one row for the gifter ("ivyleaf gifted 5 subs"), not a row for
-  each person who got one. Live updates, filters, one click alert replay. Test events leave after 30 seconds.
-* **Quick actions:** mute or unmute alerts, pause or resume the alert queue, skip the current
-  alert and run ads, from the dock at the bottom. Reload overlays is in Settings, Display.
-* **Ad breaks:** a bar under the live numbers counts down to Twitch's next ad break and shows
-  the time left while ads run. **Run ads** starts a break. Needs Twitch connected. If Twitch has
-  not allowed ad breaks yet (a sign-in from before they were added), a note at the top of the
-  window says so and **Reconnect** there turns them on.
-* **Song requests:** viewers ask for songs in chat with `!sr` and a song name, a Spotify link
-  or a YouTube link (searched on Spotify by its title). Moomu adds each one straight to your
-  own Spotify queue, so Spotify Premium is needed; connect Spotify once on Moomu's Song
-  requests page. Home shows what Spotify plays and who asked for it, the requests waiting
-  (collapsed, with its count) with who asked for each, and a switch to take requests or not.
-  Remove a request with the x at the end of its row: Spotify can't take a song back out of its
-  queue, so Moomu skips it when it comes up. Right click the song playing to skip it. Moomu
-  Control never plays or controls Spotify itself; Moomu does that, so requests keep working
-  with Control closed.
-* **Stream info:** change your title and category on Twitch, Kick and YouTube at once. Tick
-  the platforms a change goes to (all of them unless you untick one); Save sends it to each.
-  The title box grows with the title, so all of it shows, and takes emoji, typed or pasted.
-  Category search asks every ticked platform and lists each category once, with its cover from
-  each platform side by side. Where a platform lacks the category, Control picks the closest
-  one there (YouTube's kind, such as Gaming, or the series for a sequel) and says so under the
-  field, with **Change** to pick another or keep what it has. The fields follow what is live,
-  refreshed every 30 seconds.
-* **Kick and YouTube:** connect either under Settings, Accounts. Home adds their viewers to the
-  big number, adds Kick's subscribers and YouTube's subscribers to the totals, and shows a strip
-  with each platform's state (watching, offline, or reconnect). Activity rows from Kick and
-  YouTube carry a small mark of their platform and read in its own words (Kicks, Super Chats,
-  memberships). Their activity arrives through Moomu, so it needs Moomu's server to pass Kick
-  and YouTube events along. TikTok has no public LIVE API, so it can't be connected.
+## Install and sign in
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built and why.
+1. [Download the latest release](https://github.com/MoomuBot/moomu-control/releases/latest). Choose the Windows x64 installer, the macOS disk image for your processor, or the Linux AppImage or Debian package.
+2. Open **Moomu Control** and choose **Sign in with Moomu**. Check that the code matches the one shown in your browser before approving. If your browser didn’t open, use **Open browser again**. You can cancel and restart the flow.
+3. Open **Settings → Accounts**. Connect the channels you use, in any combination. A platform you already linked on Moomu may appear automatically. **Manage connections** opens [Connections](https://moomu.live/app/platforms) on the dashboard.
 
-## Install
+Control stores your Moomu sign-in in Windows Credential Manager, macOS Keychain or Linux Secret Service. Choose **Sign out** on the Moomu row to end the session on this computer. You can also revoke access from [Connected apps](https://moomu.live/app/settings?section=apps).
 
-Download the latest installer from the
-[Releases page](https://github.com/MoomuBot/sylva-control/releases/latest):
+## During a stream
 
-* **Windows:** `Moomu-Control_<version>_x64-setup.exe`. Run it; no admin rights needed. Moomu Control then
-  appears in the Start menu and can be pinned to the taskbar. The installer is not code signed
-  yet, so Windows SmartScreen may say it is from an unknown publisher: click **More info**, then
-  **Run anyway**.
-* **macOS:** the `.dmg` (Apple Silicon `aarch64`, Intel `x64`). It is not notarized yet, so the
-  first time, right click Moomu Control in Applications and choose **Open**.
-* **Linux:** the `.AppImage` or `.deb`.
+| Page | What you can do |
+| --- | --- |
+| **Overview** | Check the state of each destination, review held tips and see recent activity. Each live destination shows its own uptime when the platform reports a valid start time. |
+| **Activity** | Search names, platforms, event descriptions and messages. Filter by event type. Hover over an event for detail. For eligible events, click the replay icon that appears on hover or right-click and choose **Replay alert**. |
+| **Stream info** | Select where to apply changes, edit your title or category and check the proposed mapping before saving. Only changed fields are sent. |
+| **Music** | Enable or pause song requests, see what Spotify is playing, skip the current track, or remove an upcoming request. |
 
-Installed copies update themselves: Moomu Control checks the latest GitHub Release at start and
-every 15 minutes. When there is a new version the bell in the title bar shows a green dot, and
-its list says which version is ready. **Update** downloads, installs and restarts. On Linux this works for the AppImage;
-`.deb` installs update through a new download. Your sign-ins are kept.
+Use **Ctrl+1** through **Ctrl+4** to switch pages, or **Ctrl+,** to open Settings. Use **Command** on macOS.
 
-**Coming from Sylva Control?** 0.16.0 is the same app under its new name, Moomu Control. It
-updates itself like any other update. On Windows the update installs Moomu Control and removes
-the Sylva Control copy and its shortcuts, so pin Moomu Control to the taskbar again. On a Mac the
-update may close without reopening: open it again once, and it renames itself to Moomu Control
-in Applications (pin it in the Dock again). Sign-ins and settings carry over: they live under the app
-identifier, which did not change.
+### Audience counts
 
-**Coming from Sylva Desktop or Cortex?** It updates itself to Moomu Control like any other update.
-0.6.0 is the bridge: it is signed with the old update key, which older copies trust, and it trusts
-the new key that signs 0.6.1 and later. On Windows the update removes the old Sylva Desktop or
-Cortex copy and its shortcuts, so pin Moomu Control to the taskbar again. Sign-ins and settings
-carry over.
+Every count belongs to one platform. A zero is a reported value. Missing counts can reflect access limits, hidden statistics or a platform that doesn’t supply that metric.
 
-**0.8.0 is the native rewrite.** Earlier versions were built with Tauri and drew their window
-in a webview. 0.8.0 draws it natively with egui and looks the same. Tauri copies update to it
-like any other update, and sign-ins and the Twitch Client ID carry over. The Display settings
-(ad countdown, quick actions, compact rows) and the Activity filter start from their defaults
-once, since the old ones lived in the webview's storage.
+- **Twitch** shows viewers, followers and active subscriptions when the account has the required permissions.
+- **Kick** shows viewers, followers and active subscriptions separately. Control uses Kick’s official channel response first. If it omits followers, Control checks the public channel profile and caches the count for five minutes. A private, unavailable or rate-limited profile may leave the count unavailable.
+- **YouTube** shows viewers and public subscribers. Channel memberships are separate from subscriptions.
 
-**0.11.0 is the redesign.** Moomu Control follows the Moomu design guide: new fonts and icons,
-light and dark themes that follow the system, a quick action dock, a Settings window with search,
-and a layout that never moves on its own. Running ads needs one more Twitch permission, so
-copies signed in to Twitch before 0.11.0 ask to reconnect Twitch once.
+A failed status check shows **Retry**. A disconnected account offers **Reconnect**. The app keeps other destinations available while you fix one of them.
 
-## Release a new version
+### Alerts and tips
 
-Bump `version` in the root `Cargo.toml`, then push a tag such as `v0.8.1`. The **Release**
-workflow builds the installers for Windows, macOS and Linux with
-[cargo-packager](https://github.com/crabnebula-dev/cargo-packager) and publishes them as a
-GitHub Release. You can also start it by hand from the Actions tab.
+The alert controls at the foot of every page follow Moomu’s live queue, including changes made on another device. Mute affects sound, Pause holds the queue and Skip stops the alert currently playing. Skip is unavailable while idle. A replay joins the queue and may have to wait for a connected overlay or for you to resume alerts.
 
-The release also publishes `latest.json`, which installed copies read to update themselves.
-Update files are signed: the GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` holds the
-private key (no password), and its public key is `UPDATE_PUBKEY` in `app/src/updater.rs`. Keep the
-private key safe: losing it means installed copies can no longer update themselves, and anyone
-holding it could sign an update.
+Tips held for review appear on Overview. Check the sender, message and amount before approving. **Refund** asks you to confirm a full refund.
 
-## Fonts
+**Settings → Display** controls the dock, Twitch ad tools, compact event rows and the light, dark or system theme. **Reload overlays** asks connected Moomu browser sources to reload, including sources in OBS or Meld Studio.
 
-Stack Sans and Geist Mono are under the SIL Open Font License. Emoji are Twemoji (graphics
-CC-BY 4.0, from Twitter and contributors) in Mozilla's color font build, Apache 2.0. The license
-texts are in `crates/moomu-look/assets/fonts`.
+### Platform controls
 
-## Run from source
+- While live on Twitch, **Run ad** shows the duration and asks for confirmation. **Snooze** delays an upcoming break by five minutes when Twitch allows it. The number in parentheses is the remaining snooze count. If access is missing, the ad panel offers a permission action.
+- If Kick needs extra permission, choose **Allow title edits** in Accounts. Control can hold an offline edit for the next time you go live. Keep Control running at go-live to apply it.
+- YouTube edits apply to the live broadcast or the next scheduled one. Schedule a broadcast first if neither exists. If the target changes mid-edit, review the new destination before including it.
+- Stream info searches the selected platforms together. Check the closest match when categories differ. You can change a suggested category or keep the original. A failed save preserves your draft.
 
-1. Install Rust from https://rustup.rs. On Linux also install
-   `libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev
-   libxi-dev libssl-dev libdbus-1-dev libasound2-dev pkg-config`.
-2. Start the app (the Cargo package is still called `pine`):
+### Song requests
 
-   ```
-   cargo run -p pine
-   ```
-
-   `MOOMU_CONTROL_DEMO=1 cargo run -p pine` opens it with sample data and no sign-in, for
-   looking at the layout. Add `MOOMU_CONTROL_DEMO_PLATFORMS=1` to see Kick and YouTube too.
-
-3. To build an installer: `cargo install cargo-packager --locked`, build with
-   `cargo build --release -p pine`, copy `target/release/pine` to `target/release/Moomu Control`
-   (`.exe` on Windows), then run `cargo packager -p pine --release`. Installers land in `dist/`.
+[Connect Spotify and set request rules](https://moomu.live/app/songs) on Moomu. Viewers use `!sr` in chat to request a track. Moomu manages playback through Spotify and requires Spotify Premium. Removing a queued request tells Moomu to skip it when Spotify reaches it. Requests can keep running while Control is closed.
 
 ## Updates
 
-If you run Moomu Control from a git clone, it checks for new changes when it starts and every 15
-minutes after that. When some are ready, a notice appears and an **Update** button shows in
-the top bar. Click it and Moomu Control downloads the changes and rebuilds itself, showing its progress,
-then restarts. No console window is involved. You can also use **Check for updates** in the
-Settings menu.
+Control checks for updates at startup and every 15 minutes. Look for an update in the bell menu or open **Settings → About**. **Update** downloads, installs and restarts on supported installations. For Linux Debian packages, download the new package from Releases.
 
-`update-and-run.bat` does the same from a console window, which is handy for the first build.
-After that you can open `target\debug\pine.exe` directly, or pin it to the taskbar. (The
-program keeps the name `pine.exe` so that copies built before the rename can still update.)
+The app identifier and the Cargo package name preserve older installations and their preferences. If upgrading from Sylva Control, Sylva Desktop or Cortex, you may need to pin Moomu Control again after installation. Very early copies used a different update key. Version 0.6.0 provided a transition between the two keys.
 
-## Sign in
+## Build and test
 
-**Moomu (required).** Click **Sign in with Moomu** and approve Moomu Control in the browser page that
-opens (the code is filled in). The token is stored in your system's credential store (Windows
-Credential Manager, macOS Keychain, or Secret Service on Linux). You can remove Moomu Control any time
-under Connected apps in Moomu's settings.
+Install [Rust](https://rustup.rs/). Linux builds also require `libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libssl-dev libdbus-1-dev libasound2-dev pkg-config`.
 
-**Twitch.** Once you're signed in to Moomu, Moomu Control uses the Twitch sign-in Moomu
-already keeps for your channel. Moomu renews it on its server, so it stays signed in for good and
-no refresh token is kept on this computer. The first time, the bell may ask you to **Allow on
-Twitch**: Moomu's page opens, Twitch asks once for the permissions Moomu Chat and Moomu Control
-use, and Moomu Control switches over by itself. Moomu is the only sign-in Moomu Control asks
-for. A Twitch sign-in saved on this computer by an older version keeps working until you press
-**Sign out** on the Twitch row. Without any Twitch sign-in,
-Moomu Control still shows your viewer count from [DecAPI](https://decapi.me), a free public
-service.
-
-**Kick and YouTube.** Press **Link** on the Kick or YouTube row in Settings. If Moomu already
-has the platform linked, Moomu Control is signed in at once; otherwise Moomu's Platforms page
-opens, you link it there once, and Moomu Control picks it up by itself. Moomu keeps both signed
-in for Moomu Chat and Moomu Control. To change your Kick title and category from here, press
-**Allow title edits** on the Kick row once and approve it on the page that opens.
-
-YouTube's title and category belong to a broadcast, so Stream info edits the live broadcast,
-or the next scheduled one when offline. With neither, there is nothing to edit yet.
-
-Signing out of Moomu signs Moomu Control out of what Moomu keeps. Sign-ins are kept in the
-system's credential store.
-
-## Develop
-
-```
-cargo test --workspace      # Moomu event mapping, Twitch auth, viewer count
+```sh
+cargo run -p pine
+cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-The window is drawn in `app/src/app.rs` with egui. Shared pieces of Moomu's look (fonts, icons,
-buttons, fields, the title bar) live in `crates/moomu-look`.
+For sample data without signing in, set `MOOMU_CONTROL_DEMO=1` before launching. Set `MOOMU_CONTROL_DEMO_PLATFORMS=1` for all three destinations. Set `MOOMU_CONTROL_THEME=light` or `dark` to check a specific theme.
 
-## Known limits
+A checkout can use `update-and-run.bat` on Windows. The source updater checks for changes and builds locally. See [Architecture](docs/ARCHITECTURE.md) for the view, network and session boundaries. History starts with the newest 100 events. Live updates extend that list to 500 in memory.
 
-* The mute and pause buttons read Moomu's state when Moomu Control opens. A change made elsewhere
-  shows after the next restart or button press.
-* History loads the newest 100 items. New events stream in live after that.
+## Release
+
+Bump the version in the root `Cargo.toml` and push its matching version tag. The [release workflow](.github/workflows/release.yml) uses [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) to build the installers and publish the GitHub Release and `latest.json`. The workflow also supports manual dispatch.
+
+The workflow signs updater artifacts with the `TAURI_SIGNING_PRIVATE_KEY` GitHub Actions secret. Its corresponding public key is `UPDATE_PUBKEY` in `app/src/updater.rs`. Preserve the private key securely to maintain updates for installed copies.
+
+## Fonts
+
+Inter, Plus Jakarta Sans and Geist Mono use the SIL Open Font License. Emoji use Twemoji graphics by Twitter and contributors under CC BY 4.0 in Mozilla’s color font build under Apache 2.0. License texts are in `crates/moomu-look/assets/fonts`.

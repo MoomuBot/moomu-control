@@ -69,14 +69,6 @@ pub fn ago(iso: Option<&str>) -> String {
     }
 }
 
-/// The local day an event happened, as a key.
-pub fn day_key(iso: Option<&str>) -> String {
-    match iso.and_then(parse) {
-        Some(t) => t.with_timezone(&Local).format("%Y-%m-%d").to_string(),
-        None => "unknown".into(),
-    }
-}
-
 /// "Today", "Yesterday", or "Monday, Nov 24" (with the year when it is not this year).
 pub fn day_name(iso: Option<&str>) -> String {
     let Some(t) = iso.and_then(parse) else {

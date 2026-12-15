@@ -1,8 +1,6 @@
 # Moomu Control architecture
 
-Moomu Control is the desktop control room for Moomu: a live activity feed, alert quick actions,
-and live numbers (viewers, followers, subscribers). Everything except Twitch's own data
-comes from Moomu (https://moomu.live; server in https://github.com/MoomuBot/moomu-app, API in its docs/api.md).
+Moomu Control is the native control window for [Moomu](https://moomu.live). Moomu provides the event feed, alert controls, held tips and music queue. Platform clients handle live status, metrics and stream edits.
 
 Moomu Control used to be called Sylva Control, before that Sylva Desktop, Cortex and Pine. Some internal names keep an old
 name on purpose: the `pine-core` crate, the `pine` Cargo package and the `pine.exe` it builds
@@ -15,14 +13,14 @@ events from itself say `"platform": "sylva"`, and the API is still served from
 Windows installer puts the app in a folder named after the app, so the NSIS installer's
 pre-install section (`app/Cargo.toml`) silently runs the uninstaller of any old Sylva Control,
 Sylva Desktop or Cortex install first; app data is not touched. The repository is
-MoomuBot/sylva-control (it was haruxee/pine, then haruxee/cortex, then SylvaBot/sylva-control).
+MoomuBot/moomu-control.
 
 ## Stack and why
 
 | Layer | Choice | Reason |
 | --- | --- | --- |
 | Window | egui (eframe, glow) | Native drawing, no webview: starts fast, small, and the same on every OS. Up to 0.7 it was Tauri with an HTML UI; 0.8.0 redraws the same design natively. |
-| Look | `crates/moomu-look` | The Moomu design guide in egui: Stack Sans and Geist Mono fonts, Twemoji as a color font (COLR, drawn by egui's `color_fonts`) so emoji show in any text and field, the guide's icons drawn from SVG (resvg) at their exact size, light and dark colors, keys, fields, switches, the title bar's notices and the frameless title bar. Shared with Moomu Chat. |
+| Appearance | `crates/moomu-look` | Inter controls, Plus Jakarta Sans headings, Geist Mono times, Twemoji, resvg icons and the light and dark palettes shared with Chat. |
 | HTTP | reqwest with the OS TLS stack | Uses the Windows and macOS certificate stores, so corporate proxies and antivirus TLS work. |
 | Realtime | tokio-tungstenite | Moomu's live socket is a plain JSON websocket. |
 | Secrets | keyring | Tokens go in Windows Credential Manager, macOS Keychain or Linux Secret Service. Never in files. |
@@ -47,14 +45,12 @@ crates/pine-core/       Pure Rust library, no GUI code, unit tested
 crates/moomu-look/      Moomu's look for egui: theme, icons, widgets, title bar
 app/                    The desktop app (Cargo package `pine`)
   src/app.rs                The window: state, events, timers, title bar, dock, notices
-  src/app/home.rs           Home: live numbers, ad bar, recent activity, song requests,
-                            held tips
+  src/app/home.rs           Overview, ad controls, held tips and Music
   src/app/stream_info.rs    Stream info: one title and category for every ticked platform,
                             category covers side by side, closest matches where one is missing
   src/app/feed.rs           Activity rows and the Activity page
   src/app/settings.rs       The Settings window (Accounts, Display, About) and search
-  src/app/platforms.rs      Kick and YouTube in the window: the Home strip, their reads and
-                            their connect steps
+  src/app/platforms.rs      Per-platform audience rows, status reads and connection flows
   src/backend/streams.rs    Kick and YouTube sessions: sign-in, status, edits, sign-out
   src/backend.rs            Signed-in sessions and every network call, answering with events
   src/catmatch.rs           Matching categories across platforms by name, and the closest one
@@ -63,46 +59,15 @@ app/                    The desktop app (Cargo package `pine`)
   src/secrets.rs            OS credential store
 ```
 
-## Layout never moves on its own
+## Window and interaction model
 
-Everything on Home that changes by itself keeps its space: the viewer slot is always 56 tall
-(count, "Checking", "Last live" or Reconnect), the ad bar is always there (counting, running or
-idle, with the snooze key in its own slot at the right while a break counts down or runs),
-Recent activity holds eight rows, the song request block holds its now playing line and
-the queue list holds a fixed height. With Kick or YouTube connected, the platform strip under
-the stats is always 24 tall and each label keeps the room of its widest state. Only a click (opening the queue, a dropdown) changes the
-layout. Nothing floats over the window either: the app speaks only in the title bar (see
-Notices below).
+A 42-point title bar keeps the logo, app name, notification bell, settings and window controls visible. Four page tabs sit above independent scroll areas. The optional alert dock stays reachable while scrolling. Dark and light colors, a system theme option, reduced-motion handling and focus rings live in `moomu-look`. Notifications keep errors and updates available after a short toast disappears.
 
-## Notices
+Overview uses one row per linked platform. Uptime is computed independently from each live stream’s own valid start time. Viewer counts and follower or subscription counts never cross platforms. YouTube stores public subscribers in the common `followers` field. A missing count is distinct from zero. A failed read suppresses stale metrics and removes that destination from active editing. A changed platform target requires review if a draft is in progress.
 
-There are no toasts. Moomu Control and Moomu Chat tell you things the same way, in the title bar:
+Activity draws only visible rows. Each item caches its local day and builds its search string on demand. The app drains at most 96 incoming messages per frame before yielding to input. It keeps at most 500 feed items. A changed Moomu account cancels outstanding app work and clears account-bound data, pending actions and drafts while retaining display preferences.
 
-- **The status line** takes the place of the logo for a few seconds to say what just happened
-  ("Title and category saved"). Errors show there in red, a little longer.
-- **The bell**, left of the window keys, keeps what needs you or waits for you: errors, a lost
-  Moomu, Kick or YouTube sign-in, Twitch permissions to reconnect, an update. A red dot means
-  something needs you, a green one means news (an update). The bell opens the Notifications
-  panel: a 48 header with the count and Clear all, then one row per notice with a 32 tile, the
-  text, a "Needs you · time" line, its one action as a small key (Link again, Sign in again,
-  Allow on Twitch, Update) and an x. Notices about a state (signed out, update ready) leave on
-  their own once it is fixed. Moomu Chat's panel is drawn the same way.
-
-## Shared look with Moomu Chat
-
-Both apps use the same measures, so a key, a pill or a menu looks the same in either:
-
-- Corners: 4 on everything you press (keys, pills, rows, fields, segments), 8 only on floating
-  panels (menus, the Notifications panel, pickers) and Settings cards.
-- Keys: 44 tall with 16 each side and 15 type (Stack Sans Text 500); small keys 32 tall with 12 each side, 14 type and
-  a 16 icon 8 from the label. Primary keys are royal blue with white text, as on moomu.live.
-- Top bar: the product name sits on the logo's baseline; the channel pill is 32 tall.
-- Settings: a 224 sidebar with search, sections 36 tall, the picked one filled; Accounts is one
-  card of 56 rows (tile, name, status, one key).
-- Popups take the mouse wheel while the pointer is over them, so the list behind stays put.
-
-`MOOMU_CONTROL_DEMO_NOTICES=1` (with `MOOMU_CONTROL_DEMO=1`) puts up sample notices for
-screenshots; `=open` also opens the bell.
+Use `MOOMU_CONTROL_DEMO_NOTICES=1` with `MOOMU_CONTROL_DEMO=1` to check sample notices. The value `open` also opens the bell menu.
 
 ## Data sources
 
@@ -111,13 +76,14 @@ screenshots; `=open` also opens the bell.
 | Activity history | Moomu | `GET /v1/channels/{key}/history?filter=alerts&limit=100` |
 | Live activity | Moomu | `GET /v1/channels/{key}/ws`, hello as `feed` with `lastSeq` |
 | Mute, pause, skip alerts | Moomu | `POST /v1/channels/{key}/alerts/{mute,unmute,pause,resume,skip}` |
-| Alert queue state | Moomu | `GET /v1/channels/{key}/state` |
+| Alert queue state | Moomu | Feed websocket `ready.state` snapshot and subsequent `state` frames |
 | Reload overlays | Moomu | `POST /v1/channels/{key}/alerts/reload` |
 | Replay an alert | Moomu | `POST /v1/channels/{key}/alerts/replay/{seq}` |
 | Followers and subs totals | Twitch Helix | `total` of `GET /channels/followers` and `GET /subscriptions` |
 | Viewers, live state | Twitch Helix | `GET /streams` (`viewer_count`), or DecAPI without Twitch |
-| Chatters, subscriber and follower lists | Twitch Helix | as before |
+| Twitch ad schedule and controls | Twitch Helix | `GET /channels/ads`, `POST /channels/ads/schedule/snooze` and `POST /channels/commercial` |
 | Kick live state, viewers, subs, title, category | Kick | `GET /public/v1/channels`, `PATCH /public/v1/channels`, `GET /public/v2/categories` (v1 as fallback) |
+| Kick followers | Kick | Prefer the official count and fall back to the public profile with a five-minute cache. |
 | YouTube subscribers | YouTube Data API | `GET /channels?part=statistics&mine=true` |
 | YouTube live state, viewers, title, category | YouTube Data API | `GET /liveBroadcasts?mine=true`, `GET /videos?part=snippet,liveStreamingDetails`, `PUT /videos?part=snippet`, `GET /videoCategories` |
 | Kick and YouTube activity | Moomu | the same history and socket, by each event's `platform` |
@@ -170,12 +136,12 @@ screenshots; `=open` also opens the bell.
   `kick-tokens` and `youtube-tokens` and keep working until the platform ends them; signing in
   through Moomu removes them.
   Kick is read every 30 seconds and YouTube every 60 (its reads come from a daily quota), twice
-  as long while the window is minimized. TikTok has no public LIVE API, so it has no sign-in.
+  as long while the window is minimized.
 
 ## Realtime flow
 
 1. Connect to Moomu's socket with the API token and say hello as `feed` with the last event
    seen, so a reconnect gets what it missed.
-2. Each `event` frame (chat left out) becomes an `Activity` and goes to the window.
-3. A ping every 10 seconds; a socket quiet for 25 seconds is dropped and opened again.
-4. Drops retry with backoff from 0.5 to 10 seconds. A 401 stops and asks to sign in again.
+2. Convert non-chat events into feed items and replace existing items on `updated`. Reload history after a truncated replay and refresh held tips and music on reconnect.
+3. Read the queue from `ready.state` and subsequent `state` frames. Disable controls while disconnected or a command is pending. Keep updates ordered by reading the socket instead of racing HTTP response snapshots.
+4. Ping every 10 seconds. A socket quiet for 25 seconds is dropped and reopened. Reconnect attempts back off from 0.5 to 10 seconds. An authorization failure ends the local session.

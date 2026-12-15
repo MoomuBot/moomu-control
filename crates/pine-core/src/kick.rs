@@ -2,7 +2,7 @@
 //! comes back to this computer), where the stream stands, and the title and category.
 //!
 //! Kick sends follows, subs and gifts only to a server by webhook, so those reach Moomu
-//! Control through Moomu's feed, not from here. Kick has no public follower count.
+//! Control through Moomu's feed, not from here. The public profile supplies followers when the API omits them.
 //!
 //! References: docs.kick.com (OAuth 2.1, Channels, Categories), github.com/KickEngineering/KickDevDocs.
 
@@ -12,7 +12,7 @@ use crate::platform::PlatformStatus;
 use crate::twitch::{parse_rfc3339, Category, ChannelInfo};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const ID_BASE: &str = "https://id.kick.com";
 pub const API_BASE: &str = "https://api.kick.com/public/v1";
@@ -125,6 +125,8 @@ struct KickChannel {
     stream: Option<KickStream>,
     #[serde(default)]
     active_subscribers_count: Option<u64>,
+    #[serde(default, alias = "follower_count", deserialize_with = "count_value")]
+    followers_count: Option<u64>,
 }
 
 /// Kick sends ids as numbers; they are kept as text like Twitch's.
@@ -153,7 +155,7 @@ impl KickChannel {
             live,
             viewers: if live { stream.viewer_count } else { None },
             started_at: if live { stream.start_time.as_deref().and_then(parse_rfc3339) } else { None },
-            followers: None,
+            followers: self.followers_count,
             subscribers: self.active_subscribers_count,
             info: Some(info),
             target: Some(user.clone()),
@@ -193,8 +195,63 @@ pub async fn finish_sign_in(
     })
 }
 
+fn count_value<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<Option<u64>, D::Error> {
+    Ok(count(&Value::deserialize(de)?))
+}
+
+fn count(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str()?.parse().ok())
+}
+
+// Read only the channel's public profile, without a token. Ignore rounded
+// metadata and counts on other channels in the same document. If the page
+// format changes, leave this optional metric unavailable.
+fn profile_count(html: &str, slug: &str) -> Option<u64> {
+    for script in html.split("self.__next_f.push(").skip(1) {
+        let Some((payload, _)) = script.split_once(")</script>") else { continue };
+        if !payload.contains("followers_count") || !payload.contains("queryKey") { continue }
+        let Ok(frame) = serde_json::from_str::<Value>(payload) else { continue };
+        for row in frame[1].as_str().unwrap_or_default().lines() {
+            let Some((_, data)) = row.split_once(':') else { continue };
+            let Ok(node) = serde_json::from_str::<Value>(data) else { continue };
+            let Some(queries) = node[3]["state"]["queries"].as_array() else { continue };
+            for query in queries {
+                let channel = &query["state"]["data"];
+                if query["queryKey"] == json!(["Channel","info",slug]) && channel["slug"] == slug {
+                    return count(&channel["followers_count"]);
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn public_followers(http: &reqwest::Client, slug: &str) -> Option<u64> {
+    if slug.is_empty() || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return None;
+    }
+    let url = format!("https://kick.com/{slug}");
+    let mut response = http.get(&url).timeout(Duration::from_secs(4)).send().await.ok()?;
+    if !response.status().is_success() || response.url().as_str() != url {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(bytes) = response.chunk().await.ok()? {
+        if body.len() + bytes.len() > 3_000_000 { return None; }
+        body.extend_from_slice(&bytes);
+    }
+    profile_count(std::str::from_utf8(&body).ok()?, slug)
+}
+
+struct FollowerSample {
+    slug: String,
+    checked: Instant,
+    count: Option<u64>,
+}
+
 pub struct KickClient {
     session: Session,
+    followers: tokio::sync::Mutex<Option<FollowerSample>>,
     id_base: String,
     api_base: String,
 }
@@ -207,6 +264,7 @@ impl KickClient {
     pub fn with_bases(tokens: OAuthTokens, on_save: Option<SaveHook>, id_base: &str, api_base: &str) -> Result<Self> {
         let id_base = id_base.trim_end_matches('/').to_string();
         Ok(Self {
+            followers: Default::default(),
             session: Session::new(http_client()?, &format!("{id_base}/oauth/token"), tokens, on_save),
             id_base,
             api_base: api_base.trim_end_matches('/').to_string(),
@@ -222,7 +280,17 @@ impl KickClient {
         let url = format!("{}/channels", self.api_base);
         let d: Data<KickChannel> = self.session.send(|h| h.get(&url)).await?.json().await?;
         let ch = d.data.into_iter().next().ok_or_else(|| Error::Other("Kick has no channel for this account".into()))?;
-        Ok(ch.status().1)
+        let mut status = ch.status().1;
+        if status.followers.is_none() && self.api_base == API_BASE && !status.name.is_empty() {
+            let mut cached = self.followers.lock().await;
+            if let Some(sample) = cached.as_ref().filter(|s| s.slug == status.name && s.checked.elapsed() < Duration::from_secs(300)) {
+                status.followers = sample.count;
+            } else {
+                status.followers = public_followers(self.session.http(), &status.name).await;
+                *cached = Some(FollowerSample { slug: status.name.clone(), checked: Instant::now(), count: status.followers });
+            }
+        }
+        Ok(status)
     }
 
     /// Categories whose names match `query`. Kick's newer search is tried first, then the
@@ -273,6 +341,38 @@ impl KickClient {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_requires_the_connected_channel_and_exact_data() {
+        let node = json!(["$","$Lf",null,{"state":{"queries":[
+            {"queryKey":["Channel","info","other"],"state":{"data":{"slug":"other","followers_count":888}}},
+            {"queryKey":["Channel","info","maple"],"state":{"data":{"slug":"maple","followers_count":"1203"}}}
+        ]}}]);
+        let frame = json!([1,format!("ec:{node}\n")]);
+        let html = format!("<script>self.__next_f.push({frame})</script>");
+        assert_eq!(profile_count(&html, "maple"), Some(1203));
+        assert_eq!(profile_count(&html, "someone"), None);
+        assert_eq!(profile_count("1.2K followers", "maple"), None);
+        assert_eq!(count(&json!("0")), Some(0));
+        assert_eq!(count(&json!("1.2k")), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "Optional live check against Kick's public channel"]
+    async fn kick_public_profile() {
+        assert!(public_followers(&http_client().unwrap(), "kick").await.is_some());
+    }
+
+    #[test]
+    fn paid_subscriptions_never_substitute_for_followers() {
+        for count in [None, Some(0), Some(250)] {
+            let channel: super::KickChannel = serde_json::from_value(serde_json::json!({
+                "broadcaster_user_id": 2, "followers_count": count, "active_subscribers_count": 18
+            })).unwrap();
+            let status = channel.status().1;
+            assert_eq!((status.followers, status.subscribers), (count, Some(18)));
+        }
+    }
+
     use super::*;
     use crate::testutil::mock;
 

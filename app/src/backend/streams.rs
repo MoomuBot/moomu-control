@@ -228,6 +228,16 @@ impl Backend {
     /// that was unlinked.
     pub(super) async fn recheck_lent(self: &Arc<Self>) {
         let Some((moomu, key, _)) = self.moomu_parts().await else { return };
+        let twitch = self.twitch.read().await.as_ref().is_some_and(|s| s.client.is_lent());
+        match moomu.lend(&key, "twitch", false).await {
+            Ok(_) if !twitch => self.twitch_switched(true).await,
+            Err(LendError::Needs { code, url, .. }) => {
+                if twitch { self.twitch_switched(false).await; }
+                if code == "needs_permission" { self.send(Ev::Allow(Some(url))); }
+                else if code == "not_linked" { self.send(Ev::TwitchLink(Some(url))); }
+            }
+            _ => {}
+        }
         for p in [Platform::Kick, Platform::YouTube] {
             let lent = self.stream_client(p).await.is_some_and(|c| c.session().is_lent());
             match moomu.lend(&key, p.key(), false).await {
@@ -369,7 +379,14 @@ impl Backend {
                     return Err(format!("{} titles can be at most {} characters.", p.name(), p.title_limit()));
                 }
             }
-            let c = self.stream_client(p).await.ok_or_else(|| connect_first(p))?;
+            let c = {
+                let sessions = self.streams.read().await;
+                let s = sessions.get(&p).ok_or_else(|| connect_first(p))?;
+                if p == Platform::Kick && s.client.session().is_lent() && !s.kick_edits {
+                    return Err("Allow title edits for Kick in Settings → Accounts.".into());
+                }
+                s.client.clone()
+            };
             let title = title.as_deref().map(str::trim);
             let r = match c.as_ref() {
                 Client::Kick(k) => match k.update_channel(title, category_id.as_deref()).await {
@@ -377,31 +394,41 @@ impl Backend {
                         Ok(s) if !s.live => {
                             log::info!("Kick turned the change down while offline, so it is held for go-live: {e}");
                             held = true;
-                            return Ok(s);
+                            return Ok(Some(s));
                         }
                         _ => Err(e),
                     },
                     r => r,
                 },
                 Client::YouTube(y) => {
-                    let target = target.ok_or("Schedule or start a stream on YouTube first, then its title can be changed here.")?;
-                    y.update_channel(&target, title, category_id.as_deref()).await
+                    let target = target.as_deref().ok_or("Schedule or start a stream on YouTube first, then its title can be changed here.")?;
+                    y.update_channel(target, title, category_id.as_deref()).await
                 }
             };
             r.map_err(|e| match e {
                 // Moomu's Kick link reads the channel but does not change it.
-                Error::Unauthorized { .. } if c.session().is_lent() && !c.session().is_lost() => {
+                Error::Unauthorized { .. } if p == Platform::Kick && c.session().is_lent() && !c.session().is_lost() => {
                     format!("To change the title on {} from here, press Allow title edits on the Kick row in Settings under Accounts.", p.name())
                 }
                 e => platform_err(p, Some(&c), e),
             })?;
-            match c.as_ref() {
+            // A write can succeed even if the following read fails or now
+            // selects another YouTube broadcast. Never submit it twice.
+            let status = match c.as_ref() {
                 Client::Kick(k) => k.status().await,
                 Client::YouTube(y) => y.status().await,
+            };
+            match status {
+                Ok(s) if p != Platform::YouTube || s.target == target => Ok(Some(s)),
+                _ => Ok(None),
             }
-            .map_err(|e| platform_err(p, Some(&c), e))
         }
         .await;
+        let r = match r {
+            Ok(None) => return self.send(Ev::SavedPendingRefresh(p)),
+            Ok(Some(s)) => Ok(s),
+            Err(e) => Err(e),
+        };
         // YouTube sends Moomu no event for a title or category change: say it, so the
         // activity feed shows it with any other platform changed at the same time.
         if let (Platform::YouTube, Ok(Some(info))) = (p, r.as_ref().map(|s| s.info.as_ref())) {
@@ -419,14 +446,25 @@ impl Backend {
     }
 }
 
-/// An answer Kick may give a change it will only take while the channel is live: a refusal,
-/// not a lapsed sign-in, a slow-down or a fault on its side.
+/// Only defer an edit when Kick explicitly says the stream must be live.
+/// A missing scope or invalid category is a real error, even offline.
 fn offline_refusal(e: &Error) -> bool {
-    match e {
-        Error::Unauthorized { status, .. } => *status == 403,
-        Error::Http { status, .. } => (400..500).contains(status) && *status != 429,
-        _ => false,
-    }
+    let Error::Http { status: 400 | 409 | 422, body } = e else {
+        return false;
+    };
+    let body = body.to_ascii_lowercase();
+    ["not live", "must be live", "not_live", "is offline", "stream offline"]
+        .iter()
+        .any(|reason| body.contains(reason))
+}
+
+#[test]
+fn offline_edits_must_be_explicitly_rejected_as_offline() {
+    let refused = |status, body: &str| offline_refusal(&Error::Http { status, body: body.into() });
+    assert!(refused(422, "Channel is not live"));
+    assert!(!refused(422, "Invalid category"));
+    assert!(!refused(403, "User is offline"));
+    assert!(!refused(429, "Rate limited"));
 }
 
 /// Tokens from what Moomu lent. They carry no app: Moomu renews them.
