@@ -253,6 +253,10 @@ impl App {
             if a.lost {
                 continue;
             }
+            if let Some(deadline) = self.auth.retry_after(a.platform, wall) {
+                soonest = soonest.min(now + (deadline - wall) as f64);
+                continue;
+            }
             let v = self.streams.entry(a.platform).or_default();
             let due = v.due(a.platform, now, wall, !youtube_visible);
             if now >= due {
@@ -386,7 +390,14 @@ impl App {
     pub(super) fn stats(&mut self, ui: &mut egui::Ui, x: f32, y: f32, width: f32) -> f32 {
         let p = *pal();
         let paint = ui.painter().clone();
-        let rows = self.info_platforms();
+        let mut rows = self.info_platforms();
+        // A teammate can see where the broadcast is live without ever receiving
+        // the owner's platform credentials. Keep broken links visible too.
+        for connection in &self.auth.checks.connections {
+            if connection.enabled && !rows.contains(&connection.platform) {
+                rows.push(connection.platform);
+            }
+        }
         let clock = chrono::Utc::now();
         let mut ticking = false;
         let mut live = false;
@@ -394,50 +405,78 @@ impl App {
         let mut unavailable = false;
         let mut top = y + 40.0;
         for &platform in &rows {
-            let (state, account, viewers, followers, subs, start, reason) = match platform {
-                Platform::Twitch => {
-                    let Some(t) = &self.auth.twitch else { continue };
-                    let state = Stream::of(!t.usable(), &self.viewers);
-                    let start = self.started_at;
-                    (
-                        state,
-                        t.login.as_str(),
-                        self.viewers.count,
-                        self.followers,
-                        self.subs,
-                        start,
-                        self.viewers.failed.as_deref(),
-                    )
-                }
-                dest => {
-                    let Some(a) = self.auth.platform(dest) else {
-                        continue;
-                    };
-                    let view = self.streams.get(&dest);
-                    let status = view.and_then(|v| v.status.as_ref());
-                    let reason = view.and_then(|v| v.failed.as_deref());
-                    let state = if a.lost {
-                        Stream::Disconnected
-                    } else if reason.is_some() {
-                        Stream::Reconnecting
-                    } else if let Some(s) = status {
-                        if s.live {
-                            Stream::Live
+            let web = self.auth.checks.connection(platform);
+            let local = if platform == Platform::Twitch {
+                self.auth.twitch.is_some()
+            } else {
+                self.auth.platform(platform).is_some()
+            };
+            let issue = web.filter(|c| c.issue());
+            let cloud = web
+                .filter(|_| !local || self.auth.retry_after(platform, clock.timestamp()).is_some());
+            let (state, account, viewers, followers, subs, start, reason) = if let Some(c) = cloud {
+                let state = if c.issue() {
+                    Stream::Reconnecting
+                } else if c.live {
+                    Stream::Live
+                } else {
+                    Stream::Offline
+                };
+                (
+                    state,
+                    c.name.as_str(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(c.detail.as_str()),
+                )
+            } else {
+                match platform {
+                    Platform::Twitch => {
+                        let Some(t) = &self.auth.twitch else { continue };
+                        let state = Stream::of(!t.usable(), &self.viewers);
+                        let start = self.started_at;
+                        (
+                            state,
+                            t.login.as_str(),
+                            self.viewers.count,
+                            self.followers,
+                            self.subs,
+                            start,
+                            self.viewers.failed.as_deref(),
+                        )
+                    }
+                    dest => {
+                        let Some(a) = self.auth.platform(dest) else {
+                            continue;
+                        };
+                        let view = self.streams.get(&dest);
+                        let status = view.and_then(|v| v.status.as_ref());
+                        let reason = view.and_then(|v| v.failed.as_deref());
+                        let state = if a.lost {
+                            Stream::Disconnected
+                        } else if reason.is_some() {
+                            Stream::Reconnecting
+                        } else if let Some(s) = status {
+                            if s.live {
+                                Stream::Live
+                            } else {
+                                Stream::Offline
+                            }
                         } else {
-                            Stream::Offline
-                        }
-                    } else {
-                        Stream::Connecting
-                    };
-                    (
-                        state,
-                        a.name.as_str(),
-                        status.and_then(|s| s.viewers),
-                        status.and_then(|s| s.followers),
-                        status.and_then(|s| s.subscribers),
-                        status.and_then(|s| s.started_at),
-                        reason,
-                    )
+                            Stream::Connecting
+                        };
+                        (
+                            state,
+                            a.name.as_str(),
+                            status.and_then(|s| s.viewers),
+                            status.and_then(|s| s.followers),
+                            status.and_then(|s| s.subscribers),
+                            status.and_then(|s| s.started_at),
+                            reason,
+                        )
+                    }
                 }
             };
             live |= state == Stream::Live;
@@ -470,7 +509,11 @@ impl App {
                 .get(&platform)
                 .and_then(|v| v.limit)
                 .filter(|_| state == Stream::Reconnecting);
+            let needs_access = !local && self.auth.owns() && issue.is_none();
             let subline = match state {
+                _ if needs_access => "Check access in Accounts".into(),
+                _ if issue.is_some() => issue.unwrap().detail.clone(),
+                _ if cloud.is_some() => account.to_owned(),
                 Stream::Connecting => format!("Checking {account}…"),
                 Stream::Disconnected => "Account disconnected".into(),
                 Stream::Reconnecting if limit.is_some_and(|l| l.daily) => {
@@ -480,7 +523,9 @@ impl App {
                 Stream::Reconnecting => "Stream status unavailable".into(),
                 _ => counts(platform, followers, subs),
             };
-            let actionable = matches!(state, Stream::Disconnected | Stream::Reconnecting);
+            let actionable = issue.is_some()
+                || needs_access
+                || matches!(state, Stream::Disconnected | Stream::Reconnecting);
             let right = x + width;
             let desc = w::line(
                 &paint,
@@ -490,7 +535,38 @@ impl App {
                 width - if actionable { 130.0 } else { 34.0 },
             );
             w::galley_in(&paint, left, top + 28.0, 18.0, desc);
-            if let Some(limit) = limit {
+            if let Some(c) = issue {
+                let label = if self.auth.owns() && c.needs_link() {
+                    "Reconnect"
+                } else {
+                    "Details"
+                };
+                let button = Key::new(label).small();
+                let area = Rect::from_min_size(pos2(right - 92.0, top + 12.0), vec2(92.0, 32.0));
+                if button
+                    .show_at(ui, &self.icons, area, Id::unique(("check", platform)))
+                    .on_hover_text(&c.detail)
+                    .clicked()
+                {
+                    let destination = if self.auth.owns() && c.needs_link() {
+                        Dashboard::Connect(platform)
+                    } else {
+                        Dashboard::Checks
+                    };
+                    self.open_dashboard(ui.ctx(), destination);
+                }
+            } else if needs_access {
+                let area = Rect::from_min_size(pos2(right - 92.0, top + 12.0), vec2(92.0, 32.0));
+                if Key::new("Accounts")
+                    .small()
+                    .show_at(ui, &self.icons, area, Id::unique(("access", platform)))
+                    .clicked()
+                {
+                    self.settings_open = true;
+                    self.pane = Pane::Accounts;
+                    self.set_query.clear();
+                }
+            } else if let Some(limit) = limit {
                 let resume = chrono::DateTime::from_timestamp(limit.until, 0)
                     .filter(|at| *at > clock)
                     .map(|at| {
@@ -611,23 +687,38 @@ impl App {
         let title = w::line(&paint, &channel, hd(22.0, 600), p.ink, right - x - 12.0);
         w::galley_in(&paint, x, y, 30.0, title);
         if rows.is_empty() {
-            let text = w::para(&paint, "Connect a Twitch, Kick or YouTube channel to see live viewers and edit stream info.", tx(14.0, 400), p.muted, width, 0);
+            let message = if !self.auth.checks_ready {
+                "Checking this channel’s connections…"
+            } else if self.auth.owns() {
+                "Connect a Twitch, Kick or YouTube channel to see live viewers and edit stream info."
+            } else {
+                "There are no active destinations for this channel."
+            };
+            let text = w::para(&paint, message, tx(14.0, 400), p.muted, width, 0);
             let h = text.size().y;
             paint.galley(pos2(x, top), text, p.muted);
             top += h + 12.0;
-            if Key::new("Connect a channel")
-                .primary()
-                .show_at(
-                    ui,
-                    &self.icons,
-                    Rect::from_min_size(pos2(x, top), vec2(168.0, 36.0)),
-                    Id::unique("connect-channel"),
-                )
-                .clicked()
+            if Key::new(if self.auth.owns() && self.auth.checks_ready {
+                "Connect a channel"
+            } else {
+                "Stream check"
+            })
+            .primary()
+            .show_at(
+                ui,
+                &self.icons,
+                Rect::from_min_size(pos2(x, top), vec2(168.0, 36.0)),
+                Id::unique("connect-channel"),
+            )
+            .clicked()
             {
-                self.settings_open = true;
-                self.pane = Pane::Accounts;
-                self.set_query.clear();
+                if self.auth.owns() && self.auth.checks_ready {
+                    self.settings_open = true;
+                    self.pane = Pane::Accounts;
+                    self.set_query.clear();
+                } else {
+                    self.open_dashboard(ui.ctx(), Dashboard::Checks);
+                }
             }
             top += 40.0;
         }

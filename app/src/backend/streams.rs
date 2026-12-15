@@ -3,7 +3,7 @@
 //! of its own. Twitch is in `backend.rs`.
 
 use super::{Backend, Ev};
-use pine_core::moomu::{self, LendError, Lent, MoomuClient};
+use pine_core::moomu::{Dashboard, LendError, Lent, MoomuClient};
 use std::sync::atomic::{AtomicU64, Ordering};
 use pine_core::oauth::{self, AppCreds, OAuthTokens};
 use pine_core::twitch::Category;
@@ -132,33 +132,17 @@ impl Backend {
         }
     }
 
-    /// Use the Kick and YouTube tokens Moomu lends, where none is in use yet.
-    pub(super) async fn lend_platforms(self: &Arc<Self>) {
-        for p in [Platform::Kick, Platform::YouTube] {
-            if let Err(e) = self.lend_platform(p, false).await {
-                log::info!("Moomu lent no {} token: {e}", p.name());
-            }
-        }
-    }
-
-    /// Use the token Moomu lends for `p`. Unless `replace`, one already working here stays,
-    /// and a platform signed out on this computer stays signed out.
-    async fn lend_platform(self: &Arc<Self>, p: Platform, replace: bool) -> Result<String, LendError> {
-        if !replace {
-            if self.unlent(p).load(Ordering::SeqCst) {
-                return Err(LendError::Other("signed out on this computer".into()));
-            }
-            if let Some(c) = self.stream_client(p).await.filter(|c| !c.session().is_lost()) {
-                return Ok(c.session().tokens().await.name);
-            }
-        }
-        let (moomu, key, _) = self.moomu_parts().await.ok_or(LendError::SignedOut)?;
+    /// Called only for a new, replaced or missing client on the selected channel.
+    async fn lend_platform(self: &Arc<Self>, p: Platform) -> Result<String, LendError> {
+        let (moomu, key, _) = self.moomu_parts().await
+            .ok_or_else(|| LendError::Other("Only owners can connect platforms.".into()))?;
         let lent = moomu.lend(&key, p.key(), false).await?;
         self.use_lent(p, moomu, key, lent).await.map_err(LendError::Other)
     }
 
     /// Start using `lent` for `p`. Moomu renews it whenever the platform asks.
     async fn use_lent(self: &Arc<Self>, p: Platform, moomu: MoomuClient, key: String, lent: Lent) -> Result<String, String> {
+        let guard = self.owning_channel(&key).await.ok_or("The selected channel changed.")?;
         let kick_edits = lent.scopes.iter().any(|s| s == KICK_EDIT_SCOPE);
         let tokens = lent_tokens(p, lent);
         let name = tokens.name.clone();
@@ -191,6 +175,7 @@ impl Backend {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         self.set_stream(p, Some(StreamSession { id, client: Arc::new(client), current, kick_edits })).await;
+        drop(guard);
         // The window schedules the first read when it receives this auth change.
         self.send_auth(None).await;
         Ok(name)
@@ -225,35 +210,13 @@ impl Backend {
             if self.unlent(p).load(Ordering::SeqCst) || self.stream_login.lock().await.get(&p).is_some_and(|c| !c.is_cancelled()) {
                 return;
             }
-            if let Err(e) = self.lend_platform(p, true).await {
-                log::info!("Moomu lent no {} token after linking: {e}", p.name());
+            match self.lend_platform(p).await {
+                Ok(_) => {}
+                Err(LendError::SignedOut) => self.send(Ev::MoomuUnauthorized),
+                Err(e) => log::info!("Moomu lent no {} token after linking: {e}", p.name()),
             }
         } else if self.drop_lent(p).await {
             self.send_auth(None).await;
-        }
-    }
-
-    /// After the live feed reconnects: pick up a platform linked meanwhile, and let go of one
-    /// that was unlinked.
-    pub(super) async fn recheck_lent(self: &Arc<Self>) {
-        let Some((moomu, key, _)) = self.moomu_parts().await else { return };
-        let twitch = self.twitch.read().await.as_ref().is_some_and(|s| s.client.is_lent());
-        match moomu.lend(&key, "twitch", false).await {
-            Ok(_) if !twitch => self.twitch_switched(true).await,
-            Err(LendError::Needs { code, url, .. }) => {
-                if twitch { self.twitch_switched(false).await; }
-                if code == "needs_permission" { self.send(Ev::Allow(Some(url))); }
-                else if code == "not_linked" { self.send(Ev::TwitchLink(Some(url))); }
-            }
-            _ => {}
-        }
-        for p in [Platform::Kick, Platform::YouTube] {
-            let lent = self.stream_client(p).await.is_some_and(|c| c.session().is_lent());
-            match moomu.lend(&key, p.key(), false).await {
-                Ok(_) if !lent => self.platform_changed(p.key(), true).await,
-                Err(LendError::Needs { .. }) if lent => self.platform_changed(p.key(), false).await,
-                _ => {}
-            }
         }
     }
 
@@ -303,21 +266,15 @@ impl Backend {
         self.unlent(p).store(false, Ordering::SeqCst);
         let (moomu, key, _) = self.moomu_parts().await.ok_or("Sign in to Moomu first, in Settings under Accounts.")?;
         let ready = |l: &Lent| !edits || l.scopes.iter().any(|s| s == KICK_EDIT_SCOPE);
-        let edits_page = format!("{}/app/platforms?connect=kick-edits", moomu.base());
+        let edits_page = Dashboard::KickEdits.url(&key);
         let url = match moomu.lend(&key, p.key(), false).await {
             Ok(l) if ready(&l) => return self.use_lent(p, moomu, key, l).await,
             Ok(_) => edits_page,
-            Err(LendError::Needs { url, .. }) if edits => {
-                if url.is_empty() { edits_page } else { url }
-            }
-            Err(LendError::Needs { url, .. }) => url,
+            Err(LendError::Needs { .. }) if edits => edits_page,
+            Err(LendError::Needs { .. }) => Dashboard::Connect(p).url(&key),
             Err(LendError::SignedOut) => return Err(super::MOOMU_GONE.into()),
             Err(LendError::Other(m)) => return Err(format!("Could not reach Moomu: {m}")),
         };
-        let ours = [moomu::BASE, moomu::OLD_BASE, moomu.base()].iter().any(|b| url.starts_with(&format!("{b}/")));
-        if !ours {
-            return Err(format!("Moomu could not open {name} just now. Try again in a moment."));
-        }
         let cancel = CancellationToken::new();
         if let Some(old) = self.stream_login.lock().await.insert(p, cancel.clone()) {
             old.cancel();

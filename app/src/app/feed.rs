@@ -84,7 +84,10 @@ fn paint_row(ui: &mut egui::Ui, app: &App, a: &Activity, r: Rect, busy: bool, sa
     }
     let cy = r.center().y;
     let glyph = pos2(r.left() + 9.0, cy);
-    let can_replay = a.kind != ActivityKind::Other && a.id.parse::<u64>().is_ok();
+    let can_replay = app.auth.role().can_moderate()
+        && !app.account_cancel.is_cancelled()
+        && a.kind != ActivityKind::Other
+        && a.id.parse::<u64>().is_ok();
     let slot = Rect::from_center_size(glyph, vec2(28.0, 28.0));
     let focus = ui.ctx().memory(|m| m.has_focus(id.with("replay")));
     let show_action =
@@ -246,6 +249,9 @@ fn paint_row(ui: &mut egui::Ui, app: &App, a: &Activity, r: Rect, busy: bool, sa
 impl App {
     /// Asks Moomu to play an activity's alert again.
     pub(super) fn replay(&mut self, id: String) {
+        if !self.auth.role().can_moderate() || self.account_cancel.is_cancelled() {
+            return;
+        }
         let key = format!("replay:{id}");
         if self.busy.insert(key) {
             let b = self.backend.clone();

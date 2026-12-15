@@ -4,18 +4,19 @@
 //! This is the same work the Tauri commands did before Moomu Control became a native app.
 
 mod streams;
+mod workspace;
 
 use crate::catmatch;
 use crate::secrets;
 pub use streams::{lost_text, lost_text_for, PlatformAuth};
 use pine_core::public::{PublicViewers, SiteViewers};
-use pine_core::sr::{SongSettings, SongsView};
-use pine_core::moomu::{self, AlertState, LendError, Lent, LiveEvent, LiveStatus, MoomuChannel, MoomuClient};
+use pine_core::sr::SongsView;
+use pine_core::moomu::{self, AccountRole, AlertState, Dashboard, StreamChecks, LendError, Lent, LiveEvent, LiveStatus, MoomuChannel, MoomuClient};
 use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, Health, TwitchClient, TwitchTokens};
 use pine_core::{Activity, Error, Platform, PlatformStatus};
 use std::collections::HashMap;
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex, RwLock};
@@ -24,10 +25,10 @@ use tokio_util::sync::CancellationToken;
 pub const MOOMU_GONE: &str = "Moomu no longer accepts Moomu Control. Sign in again.";
 
 fn moomu_err(e: Error) -> String {
-    if e.is_unauthorized() {
-        MOOMU_GONE.into()
-    } else {
-        e.to_string()
+    match e {
+        Error::Unauthorized { status: 401, .. } => MOOMU_GONE.into(),
+        Error::Unauthorized { status: 403, .. } => "Your channel role does not allow this action.".into(),
+        _ => e.to_string(),
     }
 }
 
@@ -74,6 +75,9 @@ fn helix_message(body: &str) -> Option<String> {
 #[derive(Clone, Default)]
 pub struct AuthState {
     pub moomu: Option<MoomuChannel>,
+    pub channels: Vec<MoomuChannel>,
+    pub checks: StreamChecks,
+    pub checks_ready: bool,
     /// The Twitch sign-in, when there is one. This is the one place the window reads it from.
     pub twitch: Option<TwitchAuth>,
     /// Kick and YouTube sign-ins, in that order, only those connected.
@@ -81,6 +85,23 @@ pub struct AuthState {
 }
 
 impl AuthState {
+    pub fn role(&self) -> AccountRole {
+        self.moomu.as_ref().map(|channel| channel.role).unwrap_or_default()
+    }
+
+    pub fn owns(&self) -> bool {
+        self.role() == AccountRole::Owner
+    }
+
+    /// The worker supplies UTC milliseconds. Keep the provider paused through
+    /// the very last fraction of the reported second, including manual retries.
+    pub fn retry_after(&self, platform: Platform, now: i64) -> Option<i64> {
+        self.checks.connection(platform)
+            .filter(|c| c.state == "paused")?.retry_at
+            .map(|ms| ms.saturating_add(999) / 1000)
+            .filter(|end| *end > now)
+    }
+
     pub fn platform(&self, p: Platform) -> Option<&PlatformAuth> {
         self.platforms.iter().find(|a| a.platform == p)
     }
@@ -167,6 +188,7 @@ pub enum Ev {
     Sr(Option<SongsView>),
     SrFailed,
     MoomuUnauthorized,
+    SwitchFailed(String),
     /// Moomu can keep Twitch signed in for good once the streamer allows it, at this page.
     /// `None` once that is done or no longer asked.
     Allow(Option<String>),
@@ -213,6 +235,8 @@ struct TwitchSession {
 struct MoomuSession {
     client: MoomuClient,
     channel: MoomuChannel,
+    channels: Vec<MoomuChannel>,
+    checks: Option<StreamChecks>,
     live: CancellationToken,
 }
 
@@ -258,6 +282,7 @@ pub struct Backend {
     pub notify: Notify,
     moomu: RwLock<Option<MoomuSession>>,
     moomu_login: Mutex<Option<LoginAttempt>>,
+    song_revision: Arc<AtomicU64>,
     twitch: RwLock<Option<TwitchSession>>,
     public_viewers: std::sync::OnceLock<PublicViewers>,
     site_viewers: std::sync::OnceLock<SiteViewers>,
@@ -267,6 +292,7 @@ pub struct Backend {
     allowing: Mutex<Option<CancellationToken>>,
     /// The streamer disconnected the Kick or YouTube sign-in Moomu lends, so it is not lent
     /// again until the app starts again or they sign in to it here.
+    twitch_unlent: AtomicBool,
     kick_unlent: AtomicBool,
     yt_unlent: AtomicBool,
 }
@@ -277,12 +303,14 @@ impl Backend {
             notify,
             moomu: RwLock::new(None),
             moomu_login: Mutex::new(None),
+            song_revision: Arc::default(),
             twitch: RwLock::new(None),
             public_viewers: std::sync::OnceLock::new(),
             site_viewers: std::sync::OnceLock::new(),
             streams: RwLock::new(HashMap::new()),
             stream_login: Mutex::new(HashMap::new()),
             allowing: Mutex::new(None),
+            twitch_unlent: AtomicBool::new(false),
             kick_unlent: AtomicBool::new(false),
             yt_unlent: AtomicBool::new(false),
         })
@@ -293,7 +321,12 @@ impl Backend {
     }
 
     async fn auth(&self) -> AuthState {
-        let moomu = self.moomu.read().await.as_ref().map(|s| s.channel.clone());
+        let session = self.moomu.read().await;
+        if session.is_none() { return AuthState::default(); }
+        let checks_ready = session.as_ref().is_some_and(|s| s.checks.is_some());
+        let (moomu, channels, checks) = session.as_ref()
+            .map(|s| (Some(s.channel.clone()), s.channels.clone(), s.checks.clone().unwrap_or_default()))
+            .unwrap_or_default();
         let twitch = match self.twitch_client().await {
             Some(c) => {
                 let t = c.tokens().await;
@@ -306,7 +339,7 @@ impl Backend {
             None => None,
         };
         let platforms = self.platform_auths().await;
-        AuthState { moomu, twitch, platforms }
+        AuthState { moomu, channels, checks, checks_ready, twitch, platforms }
     }
 
     async fn send_auth(&self, notice: Option<String>) {
@@ -342,9 +375,17 @@ impl Backend {
     /// known here only for a channel made with Twitch; Moomu sends it with the token otherwise.
     async fn moomu_parts(&self) -> Option<(MoomuClient, String, String)> {
         let guard = self.moomu.read().await;
-        let s = guard.as_ref()?;
+        let s = guard.as_ref().filter(|s| s.channel.role == AccountRole::Owner && !s.live.is_cancelled())?;
         let login = if s.channel.key.starts_with("twitch:") { s.channel.login.clone() } else { None };
         Some((s.client.clone(), s.channel.key.clone(), login.unwrap_or_default()))
+    }
+
+    /// Hold the account still while installing a token. A browser approval
+    /// can return after a switch, a team role change or a sign-out.
+    async fn owning_channel(&self, key: &str) -> Option<tokio::sync::RwLockReadGuard<'_, Option<MoomuSession>>> {
+        let guard = self.moomu.read().await;
+        guard.as_ref().filter(|s| s.channel.key == key && s.channel.role == AccountRole::Owner && !s.live.is_cancelled())?;
+        Some(guard)
     }
 
     /// A Twitch session with the token Moomu lends. Moomu keeps the sign-in and renews it,
@@ -367,7 +408,7 @@ impl Backend {
                     Ok(l) => lent_tokens(l, &login).map_err(|e| Error::Other(e.to_string())),
                     Err(e) => {
                         let told = (!current.is_cancelled()).then(|| Weak::upgrade(&me)).flatten();
-                        Err(lend_failed(told.as_deref(), e))
+                        Err(lend_failed(told.as_deref(), &key, e))
                     }
                 }
             })
@@ -376,30 +417,12 @@ impl Backend {
         Ok(TwitchSession { client, watch })
     }
 
-    /// Use the Kick, Twitch and YouTube tokens Moomu lends, for whichever the channel has
-    /// linked. None is required. Called once Moomu is signed in.
-    async fn use_moomu(self: &Arc<Self>) {
-        let Some((moomu, key, login)) = self.moomu_parts().await else { return };
-        let twitch = async {
-            match self.lent_twitch_session(moomu, key, login).await {
-                Ok(s) => {
-                    self.set_twitch(Some(s)).await;
-                    self.send(Ev::Allow(None));
-                    self.send(Ev::TwitchLink(None));
-                }
-                Err(LendError::Needs { code, url, .. }) if code == "needs_permission" => self.send(Ev::Allow(Some(url))),
-                // The channel was made with another platform and has no Twitch: offer the link.
-                Err(LendError::Needs { code, url, .. }) if code == "not_linked" => self.send(Ev::TwitchLink(Some(url))),
-                Err(e) => log::info!("Moomu lent no Twitch token: {e}"),
-            }
-        };
-        tokio::join!(twitch, self.lend_platforms());
-    }
-
     /// Twitch was switched off or on on moomu.live: let go of the Twitch sign-in Moomu lends,
     /// or ask for it again.
     async fn twitch_switched(self: &Arc<Self>, on: bool) {
         if !on {
+            self.send(Ev::Allow(None));
+            self.send(Ev::TwitchLink(None));
             let lent = self.twitch.read().await.as_ref().is_some_and(|s| s.client.is_lent());
             if lent {
                 self.set_twitch(None).await;
@@ -408,14 +431,23 @@ impl Backend {
             return;
         }
         let Some((moomu, key, login)) = self.moomu_parts().await else { return };
-        match self.lent_twitch_session(moomu, key, login).await {
+        match self.lent_twitch_session(moomu, key.clone(), login).await {
             Ok(s) => {
+                let Some(guard) = self.owning_channel(&key).await else { return };
                 self.set_twitch(Some(s)).await;
+                drop(guard);
                 self.send(Ev::Allow(None));
                 self.send(Ev::TwitchLink(None));
                 self.send_auth(None).await;
             }
-            Err(e) => log::info!("Moomu lent no Twitch token after switching it on: {e}"),
+            Err(LendError::Needs { code, .. }) if code == "needs_permission" => {
+                self.send(Ev::Allow(Some(Dashboard::TwitchAccess.url(&key))));
+            }
+            Err(LendError::Needs { code, .. }) if code == "not_linked" => {
+                self.send(Ev::TwitchLink(Some(Dashboard::Connect(Platform::Twitch).url(&key))));
+            }
+            Err(LendError::SignedOut) => self.send(Ev::MoomuUnauthorized),
+            Err(e) => log::info!("Moomu lent no Twitch token: {e}"),
         }
     }
 
@@ -423,11 +455,13 @@ impl Backend {
     /// channel, then waits for the OK and switches to the token Moomu lends. Only pages on
     /// Moomu are opened.
     pub async fn allow_on_twitch(self: Arc<Self>, url: String) {
-        let ours = [moomu::BASE, moomu::OLD_BASE].iter().any(|b| url.starts_with(&format!("{b}/")));
+        let Some((_, key, _)) = self.moomu_parts().await else { return };
+        let ours = url == Dashboard::TwitchAccess.url(&key) || url == Dashboard::Connect(Platform::Twitch).url(&key);
         if !ours {
             log::warn!("not opening an allow page that is not on Moomu");
             return;
         }
+        self.twitch_unlent.store(false, Ordering::SeqCst);
         if let Err(e) = open::that_detached(&url) {
             log::warn!("could not open the browser: {e}");
         }
@@ -444,13 +478,16 @@ impl Backend {
             if tokio::time::Instant::now() > deadline {
                 return;
             }
-            let Some((moomu, key, login)) = self.moomu_parts().await else { return };
-            match self.lent_twitch_session(moomu, key, login).await {
+            let Some((moomu, current, login)) = self.moomu_parts().await else { return };
+            if current != key { return; }
+            match self.lent_twitch_session(moomu, current, login).await {
                 Ok(s) => {
+                    let Some(guard) = self.owning_channel(&key).await else { return };
                     if cancel.is_cancelled() {
                         return;
                     }
                     self.set_twitch(Some(s)).await;
+                    drop(guard);
                     self.send(Ev::Allow(None));
                     self.send(Ev::TwitchLink(None));
                     self.send_auth(None).await;
@@ -459,7 +496,6 @@ impl Backend {
                         result: Ok(()),
                         ok_text: Some("Twitch stays signed in through Moomu now".into()),
                     });
-                    self.lend_platforms().await;
                     return;
                 }
                 Err(LendError::SignedOut) => return,
@@ -482,11 +518,25 @@ impl Backend {
     }
 
     /// Check a Moomu token, find the channel and start the live feed.
-    async fn open_moomu(self: &Arc<Self>, client: MoomuClient, persist: bool) -> Result<(), Error> {
-        let channel = client.channel().await?;
+    async fn open_moomu(self: &Arc<Self>, client: MoomuClient, persist: bool, preferred: Option<&str>) -> Result<(), Error> {
+        let channels = client.channels().await?;
+        let channel = moomu::select_channel(&channels, preferred)
+            .ok_or_else(|| Error::Other("This Moomu account has no channel yet.".into()))?.clone();
+        if self.moomu.read().await.is_some() && preferred.is_some_and(|key| key != channel.key) {
+            return Err(Error::Other("That channel is no longer available.".into()));
+        }
         let (_, head) = client.history(&channel.key, 1).await?;
         if persist { secrets::save_moomu(client.token()).map_err(Error::Other)?; }
         let cancel = CancellationToken::new();
+        self.end_workspace().await;
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let songs = Arc::new(tokio::sync::Notify::new());
+        let song_revision = self.song_revision.clone();
+        *self.moomu.write().await = Some(MoomuSession {
+            client: client.clone(), channel: channel.clone(), channels, checks: None, live: cancel.clone(),
+        });
+        self.send_auth(None).await;
+        self.watch_workspace(client.clone(), channel.key.clone(), cancel.clone(), wake.clone());
         let (tx, mut rx) = mpsc::channel::<LiveEvent>(256);
         tokio::spawn(moomu::run_live(client.clone(), channel.key.clone(), head, tx, cancel.clone()));
         // Whether the feed is connected now, for the song request refresh below.
@@ -495,6 +545,8 @@ impl Backend {
             // Read song requests again every little while the feed is up. Moomu sends a
             // frame on each change it sees, and each read also has it look at Spotify,
             // so a song that played or was skipped leaves the list even if a frame was lost.
+            let songs = songs.clone();
+            let song_revision = song_revision.clone();
             let (notify, client, key, live, cancel) =
                 (self.notify.clone(), client.clone(), channel.key.clone(), live.clone(), cancel.clone());
             tokio::spawn(async move {
@@ -503,24 +555,25 @@ impl Backend {
                 loop {
                     tokio::select! {
                         _ = cancel.cancelled() => break,
+                        _ = songs.notified() => { every.reset(); }
                         _ = every.tick() => {}
                     }
                     if !live.load(Ordering::Relaxed) {
                         continue;
                     }
+                    let version = song_revision.load(Ordering::SeqCst);
                     match client.songs(&key).await {
-                        Ok(_) if cancel.is_cancelled() => break,
+                        _ if cancel.is_cancelled() => break,
+                        // Newer pushes and button replies always win over an old poll.
+                        _ if version != song_revision.load(Ordering::SeqCst) => continue,
                         Ok(v) => notify(Ev::Sr(Some(v))),
-                        Err(_) if !cancel.is_cancelled() => notify(Ev::SrFailed),
-                        Err(_) => break,
+                        Err(_) => notify(Ev::SrFailed),
                     }
                 }
             });
         }
         {
             let notify = self.notify.clone();
-            let (client, key) = (client.clone(), channel.key.clone());
-            let me = Arc::downgrade(self);
             let stop = cancel.clone();
             tokio::spawn(async move {
                 let mut connected_once = false;
@@ -529,26 +582,17 @@ impl Backend {
                         break;
                     }
                     match ev {
-                        // Linked or unlinked on moomu.live: follow it at once.
-                        LiveEvent::Platforms { platform, linked } => {
-                            if let Some(b) = me.upgrade() {
-                                let stop = stop.clone();
-                                tokio::spawn(async move {
-                                    tokio::select! {
-                                        biased;
-                                        _ = stop.cancelled() => {}
-                                        _ = async {
-                                            if platform == "twitch" {
-                                                b.twitch_switched(linked).await;
-                                            } else {
-                                                b.platform_changed(&platform, linked).await;
-                                            }
-                                        } => {}
-                                    }
-                                });
-                            }
+                        LiveEvent::Platforms { .. } | LiveEvent::Profile | LiveEvent::VerifyAccess => wake.notify_one(),
+                        LiveEvent::SongSettings => {
+                            song_revision.fetch_add(1, Ordering::SeqCst);
+                            songs.notify_one();
                         }
-                        LiveEvent::Activity(a) => notify(Ev::Live(a)),
+                        LiveEvent::Activity(a) => {
+                            if !a.test && matches!(a.raw_type.as_str(), "stream.online" | "stream.offline" | "livestream.status.updated") {
+                                wake.notify_one();
+                            }
+                            notify(Ev::Live(a));
+                        }
                         LiveEvent::AlertState(s) => notify(Ev::AlertState(s)),
                         LiveEvent::Recovered(history) => notify(Ev::Feed(Ok(history))),
                         LiveEvent::Updated(a) => notify(Ev::LiveUpdated(a)),
@@ -558,50 +602,29 @@ impl Backend {
                         LiveEvent::Status(LiveStatus::Live) => {
                             live.store(true, Ordering::Relaxed);
                             notify(Ev::TipsChanged);
-                            // A link or unlink while the feed was away has no frame to replay.
-                            if connected_once {
-                                if let Some(b) = me.upgrade() {
-                                    let stop = stop.clone();
-                                    tokio::spawn(async move {
-                                        tokio::select! {
-                                            biased;
-                                            _ = stop.cancelled() => {}
-                                            _ = b.recheck_lent() => {}
-                                        }
-                                    });
-                                }
-                            }
+                            if connected_once { wake.notify_one(); }
                             connected_once = true;
-                            let (client, key, notify, stop) = (client.clone(), key.clone(), notify.clone(), stop.clone());
-                            tokio::spawn(async move {
-                                tokio::select! {
-                                    _ = stop.cancelled() => {}
-                                    result = client.songs(&key) => match result {
-                                        Ok(v) => notify(Ev::Sr(Some(v))),
-                                        Err(_) => notify(Ev::SrFailed),
-                                    }
-                                }
-                            });
+                            songs.notify_one();
                         }
                         LiveEvent::Status(_) => {
                             live.store(false, Ordering::Relaxed);
                             notify(Ev::FeedOffline);
                         }
                         LiveEvent::Tips(_) => notify(Ev::TipsChanged),
-                        LiveEvent::Songs(v) => notify(Ev::Sr(Some(*v))),
+                        LiveEvent::Songs(v) => {
+                            song_revision.fetch_add(1, Ordering::SeqCst);
+                            notify(Ev::Sr(Some(*v)));
+                        }
                     }
                 }
             });
-        }
-        let old = self.moomu.write().await.replace(MoomuSession { client, channel, live: cancel });
-        if let Some(old) = old {
-            old.live.cancel();
         }
         Ok(())
     }
 
     /// Restores the Moomu sign-in and uses what it lends. Called once at start.
-    pub async fn restore(self: Arc<Self>) {
+    pub async fn restore(self: Arc<Self>, preferred: Option<String>) {
+        let _login = self.moomu_login.lock().await;
         let mut notice = None;
         let _ = secrets::clear_se_jwt();
         // Moomu keeps the platform sign-ins now. Ones an older version made here are dropped
@@ -610,15 +633,15 @@ impl Backend {
         if self.moomu.read().await.is_none() {
             match secrets::load_moomu() {
                 Ok(Some(token)) => match MoomuClient::connect(token.clone()).await {
-                    Ok(client) => match self.open_moomu(client, false).await {
+                    Ok(client) => match self.open_moomu(client, false, preferred.as_deref()).await {
                         Ok(()) => {}
-                        Err(e) if e.is_unauthorized() => {
+                        Err(Error::Unauthorized { status: 401, .. }) => {
                             let _ = secrets::clear_moomu();
                             notice = Some(MOOMU_GONE.to_string());
                         }
                         Err(e) => {
                             notice = Some(format!("Could not reach Moomu: {e}"));
-                            tokio::spawn(Arc::clone(&self).reach_moomu_later(token));
+                            tokio::spawn(Arc::clone(&self).reach_moomu_later(token, preferred));
                         }
                     },
                     Err(e) => notice = Some(e.to_string()),
@@ -627,26 +650,25 @@ impl Backend {
                 Err(e) => notice = Some(e),
             }
         }
-        self.use_moomu().await;
         self.send_auth(notice).await;
     }
 
     /// Moomu could not be reached at start: try again every little while, for half an hour,
     /// and sign in with the saved token once it answers. Signing in or out meanwhile stops it.
-    async fn reach_moomu_later(self: Arc<Self>, token: String) {
+    async fn reach_moomu_later(self: Arc<Self>, token: String, preferred: Option<String>) {
         let deadline = tokio::time::Instant::now() + MOOMU_RETRY_FOR;
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(MOOMU_RETRY_EVERY).await;
+            let _login = self.moomu_login.lock().await;
             if self.moomu.read().await.is_some() || !matches!(secrets::load_moomu(), Ok(Some(t)) if t == token) {
                 return;
             }
             let Ok(client) = MoomuClient::connect(token.clone()).await else { continue };
-            match self.open_moomu(client, false).await {
+            match self.open_moomu(client, false, preferred.as_deref()).await {
                 Ok(()) => {
-                    self.use_moomu().await;
                     return self.send_auth(None).await;
                 }
-                Err(e) if e.is_unauthorized() => {
+                Err(Error::Unauthorized { status: 401, .. }) => {
                     let _ = secrets::clear_moomu();
                     return self.send_auth(Some(MOOMU_GONE.to_string())).await;
                 }
@@ -683,9 +705,8 @@ impl Backend {
         if !attempt.claim() { return; }
         self.send(Ev::FinishingSignIn);
         let result = async {
-            self.open_moomu(client?, true).await.map_err(moomu_err)?;
-            self.use_moomu().await;
-            Ok(self.moomu.read().await.as_ref().and_then(|s| s.channel.name.clone()))
+            self.open_moomu(client?, true, None).await.map_err(moomu_err)?;
+            Ok(self.moomu.read().await.as_ref().map(|s| s.channel.display_name().to_owned()))
         }.await;
         let ok = result.is_ok();
         self.send(Ev::MoomuSignIn(result));
@@ -695,23 +716,9 @@ impl Backend {
     }
 
     pub async fn moomu_sign_out(self: Arc<Self>) {
-        if let Some(c) = self.moomu_login.lock().await.take() {
-            c.cancel();
-        }
-        for (_, c) in self.stream_login.lock().await.drain() {
-            c.cancel();
-        }
-        if let Some(s) = self.moomu.write().await.take() {
-            s.live.cancel();
-        }
-        if let Some(c) = self.allowing.lock().await.take() {
-            c.cancel();
-        }
-        self.send(Ev::Allow(None));
-        // Every platform sign-in comes from Moomu, so they all go with it.
-        self.set_twitch(None).await;
-        self.drop_lent_platforms().await;
-        self.send(Ev::Sr(None));
+        let mut login = self.moomu_login.lock().await;
+        if let Some(c) = login.take() { c.cancel(); }
+        self.end_workspace().await;
         let notice = secrets::clear_moomu().err();
         self.send_auth(notice).await;
     }
@@ -720,6 +727,16 @@ impl Backend {
         let guard = self.moomu.read().await;
         let s = guard.as_ref().ok_or("Sign in to Moomu first.")?;
         Ok((s.client.clone(), s.channel.key.clone()))
+    }
+
+    async fn for_action(&self, edit: bool) -> Result<(MoomuClient, String), String> {
+        let guard = self.moomu.read().await;
+        let session = guard.as_ref().filter(|s| !s.live.is_cancelled()).ok_or("Sign in to Moomu first.")?;
+        let role = session.channel.role;
+        if !role.can_moderate() || (edit && !role.can_edit()) {
+            return Err("Your channel role does not allow this action.".into());
+        }
+        Ok((session.client.clone(), session.channel.key.clone()))
     }
 
     pub async fn feed(self: Arc<Self>) {
@@ -971,7 +988,7 @@ impl Backend {
 
     /// Pause, resume, mute, unmute or skip Moomu's alert queue, or reload overlays.
     pub async fn alert_action(self: Arc<Self>, key: String, action: &'static str, ok_text: &'static str) {
-        let r = match self.with_moomu().await {
+        let r = match self.for_action(false).await {
             Ok((c, k)) => c.alerts(&k, action).await.map_err(moomu_err),
             Err(e) => Err(e),
         };
@@ -981,13 +998,13 @@ impl Backend {
     }
 
     pub async fn held_tips(self: Arc<Self>) {
-        if let Ok((c, k)) = self.with_moomu().await {
+        if let Ok((c, k)) = self.for_action(false).await {
             self.send(Ev::HeldTips(c.held_tips(&k).await.map_err(moomu_err)));
         }
     }
 
     pub async fn decide_tip(self: Arc<Self>, id: String, approve: bool) {
-        let r = match self.with_moomu().await {
+        let r = match self.for_action(false).await {
             Ok((c, k)) => c.tip_action(&k, &id, if approve { "approve" } else { "reject" }).await.map_err(moomu_err),
             Err(e) => Err(e),
         };
@@ -998,7 +1015,7 @@ impl Backend {
     pub async fn replay(self: Arc<Self>, id: String) {
         let r = async {
             let seq: u64 = id.parse().map_err(|_| "This event cannot be replayed.".to_string())?;
-            let (c, k) = self.with_moomu().await?;
+            let (c, k) = self.for_action(false).await?;
             c.replay(&k, seq).await.map_err(moomu_err)
         }
         .await;
@@ -1006,6 +1023,7 @@ impl Backend {
     }
 
     pub async fn twitch_sign_out(self: Arc<Self>) {
+        self.twitch_unlent.store(true, Ordering::SeqCst);
         self.set_twitch(None).await;
         self.send_auth(None).await;
     }
@@ -1013,25 +1031,28 @@ impl Backend {
     /// Act on song requests through Moomu: `skip` what Spotify plays (`id` is the request
     /// shown playing, so a second click skips nothing more), `remove` a request, `clear` them
     /// all, or save `settings` (turning requests on or off).
-    pub async fn sr_action(self: Arc<Self>, action: &'static str, id: Option<u64>, settings: Option<SongSettings>) {
+    pub async fn sr_action(self: Arc<Self>, action: &'static str, id: Option<u64>, enabled: Option<bool>) {
         let r = async {
-            let (client, key) = self.with_moomu().await?;
-            let (path, body) = match action {
-                "skip" => ("skip".to_string(), serde_json::json!({ "id": id })),
-                "clear" => ("clear".to_string(), Value::Null),
-                "remove" => (format!("{}/remove", id.ok_or("which song?")?), Value::Null),
-                "settings" => {
-                    let s = settings.as_ref().ok_or("no settings")?;
-                    ("settings".to_string(), serde_json::to_value(s).map_err(|e| e.to_string())?)
-                }
-                other => return Err(format!("unknown action: {other}")),
-            };
-            let v = client.songs_action(&key, &path, body).await.map_err(moomu_err)?;
-            self.send(Ev::Sr(Some(v)));
+            let (client, key) = self.for_action(action == "settings").await?;
+            let version = self.song_revision.load(Ordering::SeqCst);
+            let v = if action == "settings" {
+                client.set_song_requests(&key, enabled.ok_or("Missing request setting")?).await
+            } else {
+                let (path, body) = match action {
+                    "skip" => ("skip".to_string(), serde_json::json!({ "id": id })),
+                    "clear" => ("clear".to_string(), Value::Null),
+                    "remove" => (format!("{}/remove", id.ok_or("which song?")?), Value::Null),
+                    other => return Err(format!("unknown action: {other}")),
+                };
+                client.songs_action(&key, &path, body).await
+            }.map_err(moomu_err)?;
+            if self.song_revision.compare_exchange(version, version.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                self.send(Ev::Sr(Some(v)));
+            }
             Ok(())
         }
         .await;
-        let ok_text = match (action, settings.map(|s| s.enabled)) {
+        let ok_text = match (action, enabled) {
             ("settings", Some(true)) => Some("Song requests on".to_string()),
             ("settings", _) => Some("Song requests off".to_string()),
             ("skip", _) => Some("Skipped".to_string()),
@@ -1105,12 +1126,14 @@ fn lent_tokens(l: Lent, login: &str) -> Result<TwitchTokens, LendError> {
 /// What a failed renewal from Moomu means for a lent sign-in. A step the streamer has to take
 /// or a Moomu sign-out ends the sign-in (and `told`, the current backend, tells the window);
 /// anything else is tried again later.
-fn lend_failed(told: Option<&Backend>, e: LendError) -> Error {
+fn lend_failed(told: Option<&Backend>, key: &str, e: LendError) -> Error {
     match e {
-        LendError::Needs { url, message, .. } => {
+        LendError::Needs { code, message, .. } => {
             if let Some(b) = told {
-                if !url.is_empty() {
-                    b.send(Ev::Allow(Some(url)));
+                if code == "not_linked" {
+                    b.send(Ev::TwitchLink(Some(Dashboard::Connect(Platform::Twitch).url(key))));
+                } else {
+                    b.send(Ev::Allow(Some(Dashboard::TwitchAccess.url(key))));
                 }
             }
             Error::Unauthorized { status: 409, body: message }

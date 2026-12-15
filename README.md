@@ -8,7 +8,11 @@ Control is Moomu’s native streaming companion for Windows, macOS and Linux. Ke
 
 1. [Download the latest release](https://github.com/MoomuBot/moomu-control/releases/latest). Choose the Windows x64 installer, the macOS disk image for your processor, or the Linux AppImage or Debian package.
 2. Open **Moomu Control** and choose **Sign in with Moomu**. Check that the code matches the one shown in your browser before approving. If your browser didn’t open, use **Open browser again**. You can cancel and restart the flow.
-3. Open **Settings → Accounts**. Connect the channels you use, in any combination. A platform you already linked on Moomu may appear automatically. **Manage connections** opens [Connections](https://moomu.live/app/platforms) on the dashboard.
+3. Open **Settings → Accounts**. Control uses the platforms you’ve enabled on Moomu. **Connections** takes you to the selected channel’s dashboard. **Stream check** shows what needs attention.
+
+When you have access to multiple channels, use **Switch channel** in Accounts. Control starts with a channel you own where possible and remembers your choice on this computer. Switching clears the previous channel’s feed and unsaved stream edits.
+
+Team members see broadcast status without receiving the owner’s platform credentials. Moderators can run alerts, review held tips and moderate the song queue. Editors can also turn requests on and off. Only owners can connect platforms, edit stream titles and categories, or run ads.
 
 Control stores your Moomu sign-in in Windows Credential Manager, macOS Keychain or Linux Secret Service. Choose **Sign out** on the Moomu row to end the session on this computer. You can also revoke access from [Connected apps](https://moomu.live/app/settings?section=apps).
 

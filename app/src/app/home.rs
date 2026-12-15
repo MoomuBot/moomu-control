@@ -20,7 +20,7 @@ impl App {
         } else {
             self.confirm_ad = None;
         }
-        if !self.tips.is_empty() {
+        if self.auth.role().can_moderate() && !self.tips.is_empty() {
             y += 16.0;
             y += self.held_tips(ui, x, y, w);
         }
@@ -247,20 +247,21 @@ impl App {
         let paint = ui.painter().clone();
         let right = x + width;
         let mut y = y0 + self.title(ui, x, y0, width, "Song requests");
-        if Key::new("Request settings")
-            .small()
-            .quiet()
-            .icon("sliders")
-            .tip("Open the Moomu dashboard")
-            .show_at(
-                ui,
-                &self.icons,
-                Rect::from_min_size(pos2(x - 10.0, y + 22.0), vec2(148.0, 32.0)),
-                Id::unique("songs-settings"),
-            )
-            .clicked()
+        if self.auth.role().can_edit()
+            && Key::new("Request settings")
+                .small()
+                .quiet()
+                .icon("sliders")
+                .tip("Open the Moomu dashboard")
+                .show_at(
+                    ui,
+                    &self.icons,
+                    Rect::from_min_size(pos2(x - 10.0, y + 22.0), vec2(148.0, 32.0)),
+                    Id::unique("songs-settings"),
+                )
+                .clicked()
         {
-            self.open_dashboard(ui.ctx(), "songs");
+            self.open_dashboard(ui.ctx(), Dashboard::Songs);
         }
         if self.sr_failed {
             w::galley_in(
@@ -294,7 +295,11 @@ impl App {
             return y - y0 + 60.0;
         };
         let busy = self.busy.iter().any(|k| k.starts_with("sr:"));
-        let ready = self.queue.is_some() && !busy;
+        let ready = self.auth.role().can_moderate()
+            && !self.account_cancel.is_cancelled()
+            && self.queue.is_some()
+            && !busy;
+        let editable = ready && self.auth.role().can_edit();
         let on = songs.view.settings.enabled;
         let control = Rect::from_min_size(pos2(right - 42.0, y0 + 3.0), vec2(42.0, 24.0));
         let hit = Rect::from_min_size(pos2(right - 52.0, y0), vec2(52.0, 30.0));
@@ -303,7 +308,7 @@ impl App {
             w::galley_in(&paint, right - g.size().x, y0, 30.0, g);
         } else {
             let switch = ui
-                .add_enabled_ui(ready, |ui| {
+                .add_enabled_ui(editable, |ui| {
                     w::switch(
                         ui,
                         control,
@@ -314,19 +319,19 @@ impl App {
                     )
                 })
                 .inner;
-            if switch.clicked() && ready {
-                let mut settings = songs.view.settings.clone();
-                settings.enabled = !on;
+            if switch.clicked() && editable {
                 self.busy.insert("sr:settings".into());
-                self.run(
-                    self.backend
-                        .clone()
-                        .sr_action("settings", None, Some(settings)),
-                );
+                self.run(self.backend.clone().sr_action("settings", None, Some(!on)));
             }
         }
         let hint = if self.queue.is_none() {
             "Reconnecting. Playback may be out of date."
+        } else if !self.auth.role().can_edit() {
+            if on {
+                "Song requests are on."
+            } else {
+                "Song requests are off."
+            }
         } else if on {
             "Viewers can request songs with !sr in chat."
         } else {

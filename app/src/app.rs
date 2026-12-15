@@ -18,7 +18,7 @@ use moomu_look::chrome::{self, Buttons};
 use moomu_look::theme::{self, *};
 use moomu_look::widgets::{self as w, Key, Notices, Weight};
 use moomu_look::{Icons, Images};
-use pine_core::moomu::AlertState;
+use pine_core::moomu::{AccountRole, AlertState, Dashboard};
 use pine_core::sr::Songs;
 use pine_core::twitch::{AdSchedule, Category, ChannelInfo, Health};
 use pine_core::{Activity, Platform};
@@ -310,6 +310,7 @@ pub struct App {
     scroll_top: bool,
 }
 
+const K_CHANNEL: &str = "selectedChannel";
 const K_PAGE: &str = "page";
 const K_PREFS: &str = "prefs";
 const K_SHOW: &str = "activityShow";
@@ -350,7 +351,7 @@ impl App {
             .unwrap_or_default();
         if !demo {
             let b = backend.clone();
-            rt.spawn(b.restore());
+            rt.spawn(b.restore(get(K_CHANNEL)));
         }
         let mut app = Self {
             images: Images::new(cc.egui_ctx.clone(), rt.clone()),
@@ -450,6 +451,8 @@ impl App {
     fn demo(&mut self) {
         self.auth.moomu = Some(pine_core::moomu::MoomuChannel {
             key: "demo".into(),
+            role: AccountRole::Owner,
+            profile: None,
             name: Some("Maple".into()),
             login: Some("maple".into()),
             avatar: None,
@@ -1060,6 +1063,21 @@ impl App {
                     }
                 },
                 Ev::TwitchLink(url) => self.twitch_link = url,
+                Ev::SwitchFailed(message) => {
+                    self.account_cancel = CancellationToken::new();
+                    self.busy.clear();
+                    self.feed_loading = false;
+                    self.next_viewers = 0.0;
+                    self.next_stats = 0.0;
+                    self.next_info = 0.0;
+                    self.next_ads = 0.0;
+                    self.next_tips = 0.0;
+                    for stream in self.streams.values_mut() {
+                        stream.next = 0.0;
+                    }
+                    self.error(ctx, message);
+                    self.load_feed();
+                }
                 Ev::MoomuUnauthorized => {
                     if !self.moomu_lost {
                         self.moomu_lost = true;
@@ -1172,6 +1190,7 @@ impl App {
         let twitch_changed = self.auth.twitch != a.twitch;
         let features_before = self.missing_features();
         let account_before = self.auth.twitch.as_ref().map(|t| t.login.clone());
+        let previous_role = self.auth.role();
         let platforms_before = std::mem::take(&mut self.auth.platforms);
         self.auth = a;
         self.restored = true;
@@ -1186,16 +1205,17 @@ impl App {
             self.moomu_lost = false;
             self.notices.dismiss("moomu");
         }
-        if let Some(n) = notice {
-            self.error(ctx, n);
-        }
-        if before != after {
+        if before != after || previous_role != self.auth.role() {
             if before.is_some() {
+                self.close_platform_dialog();
+                self.kick_kept = None;
                 self.account_cancel.cancel();
                 self.account_cancel = CancellationToken::new();
-                self.queue = None;
-                self.sr = None;
-                self.sr_failed = false;
+                if before != after {
+                    self.queue = None;
+                    self.sr = None;
+                    self.sr_failed = false;
+                }
                 self.skip_track = None;
                 self.streams.clear();
                 self.notices = Notices::default();
@@ -1222,6 +1242,9 @@ impl App {
                 self.load_feed();
             }
         }
+        if let Some(n) = notice {
+            self.error(ctx, n);
+        }
         if account_before != account_after || before != after {
             self.target_changed(Platform::Twitch);
             self.twitch_info = None;
@@ -1236,7 +1259,7 @@ impl App {
             self.followers = None;
             self.subs = None;
         }
-        if before != after || twitch_changed {
+        if before != after || previous_role != self.auth.role() || twitch_changed {
             self.next_viewers = now;
             self.next_stats = now;
             self.next_info = now;
@@ -1281,7 +1304,7 @@ impl App {
     }
 
     fn load_tips(&self) {
-        if self.auth.moomu.is_some() {
+        if self.auth.role().can_moderate() {
             let b = self.backend.clone();
             self.run(b.held_tips());
         }
@@ -1461,10 +1484,12 @@ impl App {
         (last <= now && now < last + length).then_some((last, length))
     }
 
-    /// Where Twitch needs the streamer's OK: Moomu's page for allowing it when Moomu has one,
-    /// otherwise Settings at Accounts. Moomu is the only sign-in Moomu Control asks for.
-    fn open_dashboard(&mut self, ctx: &egui::Context, route: &str) {
-        let url = format!("{}/app/{route}", pine_core::moomu::BASE);
+    /// Dashboard links follow the selected channel, even with multiple browser sessions.
+    fn open_dashboard(&mut self, ctx: &egui::Context, route: Dashboard) {
+        let Some(channel) = &self.auth.moomu else {
+            return;
+        };
+        let url = route.url(&channel.key);
         if open::that_detached(&url).is_err() {
             ctx.copy_text(url);
             self.error(ctx, "Couldn’t open the browser. Dashboard link copied.");
@@ -1484,11 +1509,10 @@ impl App {
 
     /// The name on the channel tag: the Moomu channel's, whichever platform it was made with.
     fn channel_name(&self) -> String {
-        let moomu = self.auth.moomu.as_ref();
-        moomu
-            .and_then(|s| s.name.clone())
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| moomu.and_then(|s| s.login.clone()))
+        self.auth
+            .moomu
+            .as_ref()
+            .map(|c| c.display_name().to_owned())
             .or_else(|| self.auth.twitch.as_ref().map(|t| t.login.clone()))
             .unwrap_or_else(|| "Your channel".into())
     }
@@ -1629,8 +1653,11 @@ impl App {
             width - 70.0,
         );
         w::galley_in(&painter, x + width - status.size().x, y, 39.0, status);
-        let locked =
-            queue.is_none() || self.moomu_lost || self.busy.iter().any(|s| s.starts_with("qa:"));
+        let locked = !self.auth.role().can_moderate()
+            || self.account_cancel.is_cancelled()
+            || queue.is_none()
+            || self.moomu_lost
+            || self.busy.iter().any(|s| s.starts_with("qa:"));
         let controls = [
             (
                 "mute",
@@ -1942,6 +1969,9 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(channel) = self.auth.moomu.as_ref().filter(|c| c.key != "demo") {
+            storage.set_string(K_CHANNEL, channel.key.clone());
+        }
         storage.set_string(K_PAGE, self.page.key().into());
         storage.set_string(K_PREFS, serde_json::json!({ "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.compact, "theme": self.prefs.theme.key() }).to_string());
         storage.set_string(K_SHOW, self.show.clone());
@@ -2245,6 +2275,72 @@ mod tests {
         assert_eq!(app.feed[1].a.id, "2000");
         assert_eq!(app.feed[2].a.id, "500");
         assert_eq!(app.feed[3].a.id, "499");
+    }
+
+    #[tokio::test]
+    async fn accounts_shows_the_selected_channel_and_current_role() {
+        let (mut app, ctx) = fixture();
+        let current: pine_core::moomu::MoomuChannel = serde_json::from_value(serde_json::json!({
+            "key": "kick:12", "role":"owner", "login":"maple_kick",
+            "profile": {"name":"Maple Studio","handle":"maple"}
+        }))
+        .unwrap();
+        let other: pine_core::moomu::MoomuChannel = serde_json::from_value(serde_json::json!({
+            "key": "youtube:UC3", "role":"moderator", "name":"Jam studio"
+        }))
+        .unwrap();
+        app.auth.moomu = Some(current.clone());
+        app.auth.channels = vec![current, other];
+        app.settings_open = true;
+        app.pane = Pane::Accounts;
+        ctx.set_embed_viewports(true);
+        let _ = draw(&mut app, &ctx, 760.0, vec![]);
+        let labels = draw(&mut app, &ctx, 760.0, vec![]);
+        for text in [
+            "Maple Studio",
+            "Owner · @maple",
+            "Stream check",
+            "Connections",
+            "Connected apps",
+            "Switch channel",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == text),
+                "missing {text} in {labels:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn team_overview_uses_web_destinations_without_owner_controls() {
+        let (mut app, ctx) = fixture();
+        let mut auth = app.auth.clone();
+        auth.moomu.as_mut().unwrap().role = AccountRole::Viewer;
+        auth.twitch = None;
+        auth.checks_ready = true;
+        auth.checks = serde_json::from_value(serde_json::json!({
+            "connections": [
+                {"platform":"kick","name":"Maple Live","enabled":true,"state":"connected","live":true,"detail":""},
+                {"platform":"youtube","name":"Music","enabled":true,"state":"paused","retryAt":12011,"detail":"Retry later"}
+            ]
+        })).unwrap();
+        app.apply_auth(&ctx, auth, None);
+        let labels = draw(&mut app, &ctx, 420.0, vec![]);
+        assert!(labels.iter().any(|s| s == "Kick"));
+        assert!(labels.iter().any(|s| s == "Maple Live"));
+        assert!(labels.iter().any(|s| s == "Details"));
+        assert!(!labels
+            .iter()
+            .any(|s| s.contains("Connect a channel") || s == "Reconnect"));
+        assert_eq!(app.auth.retry_after(Platform::YouTube, 12), Some(13));
+        assert_eq!(app.auth.retry_after(Platform::YouTube, 13), None);
+        app.replay("16".into());
+        press(&mut app, &ctx, 78.0, 728.0);
+        assert!(app.busy.is_empty());
+        app.page = Page::StreamInfo;
+        let labels = draw(&mut app, &ctx, 360.0, vec![]);
+        assert!(labels.iter().any(|s| s.contains("Only the channel owner")));
+        assert!(!labels.iter().any(|s| s == "Update on"));
     }
 
     #[tokio::test]

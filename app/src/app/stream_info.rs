@@ -186,6 +186,14 @@ impl App {
     }
 
     fn ready(&self, p: Platform) -> Ready {
+        if !self.auth.owns()
+            || self
+                .auth
+                .retry_after(p, chrono::Utc::now().timestamp())
+                .is_some()
+        {
+            return Ready::Unavailable;
+        }
         match p {
             Platform::Twitch => {
                 if !self.twitch_usable() {
@@ -558,6 +566,22 @@ impl App {
         let pl = *pal();
         let p = ui.painter().clone();
         let mut y = y0;
+        if !self.auth.owns() {
+            y += self.title(ui, x, y, w, "Stream info");
+            let text = w::para(&p, "Only the channel owner can change titles and categories on the connected platforms.", tx(14.0, 400), pl.muted, w, 0);
+            let height = text.size().y;
+            p.galley(pos2(x, y), text, pl.muted);
+            y += height + 14.0;
+            let area = Rect::from_min_size(pos2(x, y), vec2(140.0, 32.0));
+            if Key::new("Stream check")
+                .small()
+                .show_at(ui, &self.icons, area, Id::unique("info-checks"))
+                .clicked()
+            {
+                self.open_dashboard(ui.ctx(), Dashboard::Checks);
+            }
+            return y + 36.0 - y0;
+        }
         let all = self.info_platforms();
         let targets = self.info_targets();
         self.sync_info(ui.ctx(), &targets);

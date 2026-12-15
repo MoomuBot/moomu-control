@@ -13,6 +13,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
+mod workspace;
+pub use workspace::{select_channel, AccountRole, Connection, Dashboard, MoomuChannel, StreamChecks};
+
 /// Moomu's address.
 pub const BASE: &str = "https://moomu.live";
 /// The same server at its first address. Used only when moomu.live can't be reached at all,
@@ -111,19 +114,6 @@ pub async fn finish_device_flow(
     }
 }
 
-/// The streamer's channel on Moomu.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MoomuChannel {
-    pub key: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub login: Option<String>,
-    #[serde(default)]
-    pub avatar: Option<String>,
-}
-
 #[derive(Clone)]
 pub struct MoomuClient {
     http: reqwest::Client,
@@ -152,17 +142,10 @@ impl MoomuClient {
         &self.token
     }
 
-    /// The account's own channel (the first one Moomu lists).
+    /// The owner's channel, or an available team when this is a team-only account.
     pub async fn channel(&self) -> Result<MoomuChannel> {
-        let resp = self.http.get(format!("{}/v1/me", self.base)).bearer_auth(&self.token).send().await?;
-        let me: Value = check(resp).await?.json().await?;
-        let first = me
-            .get("channels")
-            .and_then(Value::as_array)
-            .and_then(|c| c.first())
-            .cloned()
-            .ok_or_else(|| Error::Other("this Moomu account has no channel yet".into()))?;
-        Ok(serde_json::from_value(first)?)
+        select_channel(&self.channels().await?, None).cloned()
+            .ok_or_else(|| Error::Other("This Moomu account has no channel yet.".into()))
     }
 
     /// Activity, newest first: everything but chat, as every Moomu list shows it.
@@ -243,7 +226,13 @@ impl MoomuClient {
         Ok(check(resp).await?.json().await?)
     }
 
-    /// Change song requests: `skip`, `clear`, `settings` or `{id}/remove`.
+    /// Only the one switch Control owns. Keep simultaneous dashboard edits
+    /// to request limits, permissions and prices intact.
+    pub async fn set_song_requests(&self, key: &str, enabled: bool) -> Result<crate::sr::SongsView> {
+        self.songs_action(key, "enabled", json!({ "enabled": enabled })).await
+    }
+
+    /// Change song requests: `skip`, `clear`, `enabled` or `{id}/remove`.
     /// Returns the view after it.
     pub async fn songs_action(&self, key: &str, action: &str, body: Value) -> Result<crate::sr::SongsView> {
         let action: String = action.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '/').collect();
@@ -351,7 +340,8 @@ impl MoomuClient {
         let status = resp.status().as_u16();
         match status {
             200 => resp.json().await.map_err(|e| LendError::Other(e.to_string())),
-            401 | 403 => Err(LendError::SignedOut),
+            401 => Err(LendError::SignedOut),
+            403 => Err(LendError::Other("Only the channel owner can use this connection.".into())),
             409 => {
                 let v: Value = resp.json().await.unwrap_or(Value::Null);
                 let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -432,6 +422,10 @@ pub enum LiveStatus {
 
 #[derive(Debug, Clone)]
 pub enum LiveEvent {
+    /// Re-read the channel identity or song settings from the authenticated API.
+    Profile,
+    SongSettings,
+    VerifyAccess,
     Status(LiveStatus),
     AlertState(AlertState),
     Recovered(Vec<Activity>),
@@ -478,9 +472,13 @@ pub async fn run_live(
             r = session(&client, &key, &mut last_seq, &tx, &mut backoff) => r,
         };
         match result {
-            Err(Error::Unauthorized { .. }) => {
+            Err(Error::Unauthorized { status: 401, .. }) => {
                 let _ = tx.send(LiveEvent::Status(LiveStatus::Unauthorized)).await;
                 return;
+            }
+            Err(Error::Unauthorized { .. }) => {
+                let _ = tx.send(LiveEvent::VerifyAccess).await;
+                let _ = tx.send(LiveEvent::Status(LiveStatus::Reconnecting { reason: "Verifying access".into() })).await;
             }
             Err(e) => {
                 let _ = tx.send(LiveEvent::Status(LiveStatus::Reconnecting { reason: e.to_string() })).await;
@@ -543,6 +541,16 @@ async fn session(
                 let Some(msg) = msg else { return Ok(()) };
                 let msg = msg.map_err(|e| Error::Other(e.to_string()))?;
                 heard = tokio::time::Instant::now();
+                if let Message::Close(Some(reason)) = &msg {
+                    if u16::from(reason.code) == 4003 {
+                        // The worker targets this exact app token. A lost team
+                        // role uses the same close code but keeps the login.
+                        if reason.reason == "app revoked" {
+                            return Err(Error::Unauthorized { status: 401, body: "app revoked".into() });
+                        }
+                        let _ = tx.send(LiveEvent::VerifyAccess).await;
+                    }
+                }
                 let Message::Text(text) = msg else {
                     if let Message::Close(_) = msg { return Ok(()); }
                     continue;
@@ -576,6 +584,10 @@ async fn session(
                         if let Ok(v) = serde_json::from_value(frame) {
                             let _ = tx.send(LiveEvent::Songs(Box::new(v))).await;
                         }
+                    }
+                    Some("profile") => { let _ = tx.send(LiveEvent::Profile).await; }
+                    Some("settings") if frame["section"] == "songs" => {
+                        let _ = tx.send(LiveEvent::SongSettings).await;
                     }
                     Some("platforms") => {
                         let platform = frame.get("platform").and_then(Value::as_str).unwrap_or_default().to_string();

@@ -398,8 +398,20 @@ impl App {
     /// The words a row shows: its label and description.
     fn row_text(&self, row: Row) -> (String, Option<String>, bool) {
         let ver = env!("CARGO_PKG_VERSION");
+        if let Some(platform) = row.platform() {
+            if let Some(detail) = self.connection_note(platform) {
+                return (platform.name().into(), Some(detail), false);
+            }
+        }
         match row {
-            Row::Moomu => ("Moomu".into(), Some(self.channel_name()), false),
+            Row::Moomu => {
+                let detail = self
+                    .auth
+                    .moomu
+                    .as_ref()
+                    .map(|c| format!("{} · {}", c.role.label(), c.address()));
+                (self.channel_name(), detail, false)
+            }
             Row::Twitch => {
                 let detail = match &self.auth.twitch {
                     None => "Not connected".to_owned(),
@@ -472,9 +484,39 @@ impl App {
         }
     }
 
-    /// The key at a row's right end, if it has one.
+    fn connection_note(&self, platform: Platform) -> Option<String> {
+        let check = self.auth.checks.connection(platform)?;
+        let status = if !check.enabled {
+            "Off on Moomu"
+        } else if check.needs_link() {
+            "Reconnect on Moomu"
+        } else if check.issue() {
+            &check.detail
+        } else if !self.auth.owns() {
+            if check.live {
+                "Live"
+            } else {
+                "Connected"
+            }
+        } else {
+            return None;
+        };
+        Some(if check.name.is_empty() {
+            status.into()
+        } else {
+            format!("{} · {status}", check.name)
+        })
+    }
+
     /// Whether an account row's sign-in needs the streamer.
     fn row_alert(&self, row: Row) -> bool {
+        if row
+            .platform()
+            .and_then(|p| self.auth.checks.connection(p))
+            .is_some_and(|c| c.needs_link())
+        {
+            return true;
+        }
         match row {
             Row::Twitch => {
                 self.allow_url.is_some()
@@ -493,9 +535,38 @@ impl App {
     }
 
     fn row_key(&self, row: Row) -> Option<(Key<'static>, &'static str)> {
+        if let Some(platform) = row.platform() {
+            if !self.auth.owns() || self.account_cancel.is_cancelled() {
+                return None;
+            }
+            if let Some(check) = self.auth.checks.connection(platform) {
+                if !check.enabled {
+                    return Some((Key::new("Manage").small(), "connections"));
+                }
+                if check.needs_link() {
+                    return Some((
+                        Key::new("Reconnect").small(),
+                        match platform {
+                            Platform::Kick => "repair-kick",
+                            Platform::Twitch => "repair-twitch",
+                            Platform::YouTube => "repair-youtube",
+                        },
+                    ));
+                }
+                if check.issue() && !(platform == Platform::Twitch && self.allow_url.is_some()) {
+                    return Some((Key::new("Details").small(), "checks"));
+                }
+            }
+        }
         match row {
             Row::Moomu => Some(match &self.auth.moomu {
-                Some(_) => (Key::new("Sign out").small().danger(), "moomu-out"),
+                Some(_) => (
+                    Key::new("Sign out")
+                        .small()
+                        .danger()
+                        .enabled(!self.account_cancel.is_cancelled()),
+                    "moomu-out",
+                ),
                 None => (
                     Key::new("Sign in")
                         .small()
@@ -553,7 +624,11 @@ impl App {
                 })
                 .small()
                 .icon("layers")
-                .enabled(!self.busy.contains("qa:reload")),
+                .enabled(
+                    !self.busy.contains("qa:reload")
+                        && self.auth.role().can_moderate()
+                        && !self.account_cancel.is_cancelled(),
+                ),
                 "reload",
             )),
             Row::Version if self.update.is_some() => Some((
@@ -658,8 +733,13 @@ impl App {
         } else if let Some((k, what)) = self.row_key(row) {
             let kw = k.measure(ui).x;
             let kr = Rect::from_min_size(pos2(right - kw, head.center().y - 16.0), vec2(kw, 32.0));
-            if k.show_at(ui, &self.icons, kr, Id::unique(("set-key", what)))
-                .clicked()
+            if k.show_at(
+                ui,
+                &self.icons,
+                kr,
+                Id::unique(("set-key", what, row.words())),
+            )
+            .clicked()
             {
                 self.row_pressed(ui.ctx(), what);
             }
@@ -711,7 +791,11 @@ impl App {
         match what {
             "moomu-out" => self.sign_out(),
             "moomu-in" => self.begin_sign_in(),
-            "connections" => self.open_dashboard(ctx, "platforms"),
+            "connections" => self.open_dashboard(ctx, Dashboard::Connections),
+            "repair-twitch" => self.open_dashboard(ctx, Dashboard::Connect(Platform::Twitch)),
+            "repair-kick" => self.open_dashboard(ctx, Dashboard::Connect(Platform::Kick)),
+            "repair-youtube" => self.open_dashboard(ctx, Dashboard::Connect(Platform::YouTube)),
+            "checks" => self.open_dashboard(ctx, Dashboard::Checks),
             "tw-allow" => self.allow_on_twitch(),
             "tw-link" => self.link_twitch(),
             "tw-out" => self.run(b.twitch_sign_out()),
@@ -721,7 +805,7 @@ impl App {
             "kick-out" => self.run(b.platform_sign_out(Platform::Kick)),
             "yt-out" => self.run(b.platform_sign_out(Platform::YouTube)),
             "reload" => {
-                if self.busy.insert("qa:reload".into()) {
+                if self.auth.role().can_moderate() && self.busy.insert("qa:reload".into()) {
                     self.run(b.alert_action(
                         "qa:reload".into(),
                         "reload",
@@ -759,22 +843,100 @@ impl App {
                         pl.muted,
                     );
                 }
+                let Some(current) = self.auth.moomu.as_ref() else {
+                    return y - y0;
+                };
+                let key = current.key.clone();
+                if !self.auth.owns() {
+                    let explanation = match self.auth.role() {
+                        AccountRole::Editor => {
+                            "You can run alerts, review tips and manage song requests."
+                        }
+                        AccountRole::Moderator => {
+                            "You can run alerts, review tips and moderate the song queue."
+                        }
+                        _ => "You have read-only access to this channel.",
+                    };
+                    note(&mut y, explanation, pl.muted);
+                }
+                let mut left = x;
                 y += 14.0;
-                let key = Key::new("Manage connections")
-                    .small()
-                    .tip("Open the Moomu dashboard");
-                if key
-                    .show_at(
-                        ui,
-                        &self.icons,
-                        Rect::from_min_size(pos2(x, y), vec2(188.0, 32.0)),
-                        Id::unique("manage-connections"),
-                    )
-                    .clicked()
-                {
-                    self.open_dashboard(ui.ctx(), "platforms");
+                for (label, destination) in [
+                    ("Stream check", Dashboard::Checks),
+                    ("Connections", Dashboard::Connections),
+                    ("Connected apps", Dashboard::Apps),
+                ] {
+                    if !self.auth.owns() && !matches!(destination, Dashboard::Checks) {
+                        continue;
+                    }
+                    let button = Key::new(label).small().tip("Open in the Moomu dashboard");
+                    let width = button.measure(ui).x.min(w);
+                    if left + width > x + w {
+                        left = x;
+                        y += 40.0;
+                    }
+                    let rect = Rect::from_min_size(pos2(left, y), vec2(width, 32.0));
+                    if button
+                        .show_at(ui, &self.icons, rect, Id::unique(("dashboard", label)))
+                        .clicked()
+                    {
+                        self.open_dashboard(ui.ctx(), destination);
+                    }
+                    left += width + 8.0;
                 }
                 y += 32.0;
+                if self.auth.channels.len() > 1 {
+                    y += 24.0;
+                    w::galley_in(
+                        &p,
+                        x,
+                        y,
+                        22.0,
+                        w::line(&p, "Switch channel", tx(14.0, 600), pl.ink, w),
+                    );
+                    y += 28.0;
+                    let mut choice = None;
+                    for channel in self.auth.channels.iter().filter(|c| c.key != key) {
+                        let waiting = self.busy.contains(&format!("switch:{}", channel.key));
+                        let button = Key::new(if waiting { "Switching…" } else { "Switch" })
+                            .small()
+                            .enabled(!self.account_cancel.is_cancelled() && self.busy.is_empty());
+                        let width = button.measure(ui).x;
+                        let area =
+                            Rect::from_min_size(pos2(x + w - width, y + 10.0), vec2(width, 32.0));
+                        let room = (w - width - 14.0).max(1.0);
+                        let name = channel.display_name();
+                        let detail = format!("{} · {}", channel.role.label(), channel.address());
+                        w::galley_in(
+                            &p,
+                            x,
+                            y + 5.0,
+                            21.0,
+                            w::line(&p, name, tx(14.0, 500), pl.ink, room),
+                        );
+                        w::galley_in(
+                            &p,
+                            x,
+                            y + 26.0,
+                            19.0,
+                            w::line(&p, detail, tx(13.0, 400), pl.muted, room),
+                        );
+                        if button
+                            .show_at(ui, &self.icons, area, Id::unique(("switch", &channel.key)))
+                            .on_hover_text(format!("Switch to {name} ({})", channel.key))
+                            .clicked()
+                        {
+                            choice = Some(channel.key.clone());
+                        }
+                        y += 52.0;
+                    }
+                    if let Some(key) = choice {
+                        self.close_platform_dialog();
+                        self.busy.insert(format!("switch:{key}"));
+                        self.account_cancel.cancel();
+                        self.rt.spawn(self.backend.clone().switch_channel(key));
+                    }
+                }
             }
             Pane::Display => {
                 y += 16.0;
