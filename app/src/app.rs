@@ -5,6 +5,7 @@
 mod feed;
 mod home;
 mod kick_hold;
+mod overview;
 mod platforms;
 mod settings;
 mod stream_info;
@@ -85,6 +86,7 @@ enum Pane {
 }
 
 struct Prefs {
+    overview: overview::Layout,
     adbar: bool,
     actions: bool,
     compact: bool,
@@ -94,6 +96,7 @@ struct Prefs {
 
 impl Prefs {
     const DEFAULT: Prefs = Prefs {
+        overview: overview::Layout::DEFAULT,
         adbar: true,
         actions: true,
         compact: false,
@@ -308,6 +311,7 @@ pub struct App {
     next_update: f64,
     stats_soon: Option<f64>,
     scroll_top: bool,
+    editing_overview: bool,
 }
 
 const K_CHANNEL: &str = "selectedChannel";
@@ -364,6 +368,7 @@ impl App {
             rx,
             page: Page::from_key(&get(K_PAGE).unwrap_or_default()),
             prefs: Prefs {
+                overview: overview::Layout::load(&prefs_raw),
                 adbar: pref("adbar", d.adbar),
                 actions: pref("actions", d.actions),
                 compact: pref("compact", d.compact),
@@ -436,6 +441,7 @@ impl App {
             next_update: 3.0,
             stats_soon: None,
             scroll_top: false,
+            editing_overview: false,
         };
         if demo {
             app.demo();
@@ -705,6 +711,7 @@ impl App {
 
     fn go(&mut self, p: Page) {
         if p != self.page {
+            self.editing_overview = false;
             self.scroll_top = true;
             // Pick up broadcasts scheduled since the last idle check before editing.
             if p == Page::StreamInfo {
@@ -1973,7 +1980,7 @@ impl eframe::App for App {
             storage.set_string(K_CHANNEL, channel.key.clone());
         }
         storage.set_string(K_PAGE, self.page.key().into());
-        storage.set_string(K_PREFS, serde_json::json!({ "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.compact, "theme": self.prefs.theme.key() }).to_string());
+        storage.set_string(K_PREFS, serde_json::json!({ "overview": self.prefs.overview, "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.compact, "theme": self.prefs.theme.key() }).to_string());
         storage.set_string(K_SHOW, self.show.clone());
         storage.set_string(K_LAYOUT, "2".into());
         let mut off: Vec<&str> = self.info.off.iter().map(|p| p.key()).collect();
@@ -2280,15 +2287,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn customize_overview_with_real_controls() {
+        let (mut app, ctx) = fixture();
+        draw(&mut app, &ctx, 420.0, vec![]);
+        press(&mut app, &ctx, 350.0, 114.0);
+        assert!(app.editing_overview);
+        draw(&mut app, &ctx, 420.0, vec![]);
+        press(&mut app, &ctx, 100.0, 234.0);
+        press(&mut app, &ctx, 100.0, 274.0);
+        press(&mut app, &ctx, 316.0, 274.0);
+        press(&mut app, &ctx, 285.0, 386.0);
+        assert_eq!(app.prefs.overview.rows, 32);
+        assert_eq!(app.prefs.overview.order[2], overview::Block::Music);
+        press(&mut app, &ctx, 360.0, 114.0);
+        assert!(!app.editing_overview);
+        for width in [340.0, 420.0, 750.0] {
+            let labels = draw(&mut app, &ctx, width, vec![]);
+            for expected in ["Open details", "Open queue", "Daylight", "Slow Motion"] {
+                assert!(labels.iter().any(|s| s == expected), "{labels:?}");
+            }
+        }
+        draw(&mut app, &ctx, 420.0, vec![]);
+        press(&mut app, &ctx, 350.0, 114.0);
+        draw(&mut app, &ctx, 420.0, vec![]);
+        press(&mut app, &ctx, 72.0, 430.0);
+        assert_eq!(app.prefs.overview, overview::Layout::DEFAULT);
+    }
+
+    #[tokio::test]
     async fn navigation_works_and_two_clicks_on_run_never_start_an_ad() {
         let (mut app, ctx) = fixture();
         let labels = draw(&mut app, &ctx, 420.0, vec![]);
         assert!(labels.iter().any(|s| s == "Run ad"));
-        // Demo has one linked destination. Ad row begins at 202.
-        press(&mut app, &ctx, 360.0, 231.0);
+        // Demo has one linked destination. Ad row begins at 250.
+        press(&mut app, &ctx, 360.0, 279.0);
         assert_eq!(app.confirm_ad, Some(90));
         draw(&mut app, &ctx, 420.0, vec![]);
-        press(&mut app, &ctx, 360.0, 231.0);
+        press(&mut app, &ctx, 360.0, 279.0);
         assert_eq!(app.confirm_ad, None);
         assert!(!app.busy.contains("ads:run"));
         assert!(app.manual_ad.is_none());

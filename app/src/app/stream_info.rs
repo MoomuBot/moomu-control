@@ -165,7 +165,7 @@ impl App {
     // ---------- State ----------
 
     /// The title and category `p` has now, as last read.
-    fn info_of(&self, p: Platform) -> Option<&ChannelInfo> {
+    pub(super) fn info_of(&self, p: Platform) -> Option<&ChannelInfo> {
         match p {
             Platform::Twitch => self.twitch_info.as_ref(),
             p => self

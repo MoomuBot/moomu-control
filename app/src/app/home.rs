@@ -5,27 +5,36 @@ use super::*;
 use crate::format;
 use eframe::egui::Stroke;
 
-const RECENT: usize = 8;
+use super::overview::Block;
 
 impl App {
     pub(super) fn home(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32, vis: Rect) -> f32 {
-        let mut y = y0 + self.stats(ui, x, y0, w);
-        if self.prefs.adbar
+        let mut y = y0 + self.overview_controls(ui, x, y0, w);
+        if self.auth.role().can_moderate() && !self.tips.is_empty() {
+            y += self.held_tips(ui, x, y, w) + 16.0;
+        }
+        let layout = self.prefs.overview;
+        let ads = self.prefs.adbar
             && self.twitch_usable()
             && self.viewers.live
-            && self.viewers.failed.is_none()
-        {
-            y += 8.0;
-            y += self.adbar(ui, x, y, w);
-        } else {
+            && self.viewers.failed.is_none();
+        if !ads {
             self.confirm_ad = None;
         }
-        if self.auth.role().can_moderate() && !self.tips.is_empty() {
+        for block in layout.order {
+            if !layout.visible(block, self.prefs.adbar) {
+                continue;
+            }
+            y += match block {
+                Block::Destinations => self.stats(ui, x, y, w),
+                Block::Stream => self.stream_summary(ui, x, y, w),
+                Block::Music => self.music_summary(ui, x, y, w),
+                Block::Recent => self.recent(ui, x, y, w, vis),
+                Block::Ads if ads => self.adbar(ui, x, y, w),
+                Block::Ads => continue,
+            };
             y += 16.0;
-            y += self.held_tips(ui, x, y, w);
         }
-        y += 16.0;
-        y += self.recent(ui, x, y, w, vis);
         y - y0
     }
 
@@ -231,7 +240,7 @@ impl App {
             .enumerate()
             .filter(|(_, f)| !activity::hidden(&f.a))
             .map(|(i, _)| i)
-            .take(RECENT)
+            .take(self.prefs.overview.rows)
             .collect();
         if rows.is_empty() {
             return y - y0 + self.feed_empty(ui, x, y, width, false);

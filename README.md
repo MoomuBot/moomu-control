@@ -20,7 +20,7 @@ Control stores your Moomu sign-in in Windows Credential Manager, macOS Keychain 
 
 | Page | What you can do |
 | --- | --- |
-| **Overview** | Check the state of each destination, review held tips and see recent activity. Each live destination shows its own uptime when the platform reports a valid start time. |
+| **Overview** | Choose **Customize** to show, hide and reorder destinations, live Twitch ad controls, stream info, music and recent activity. Pick 4, 8, 16, 32 or 64 events. The layout saves on this device. Held tips stay above the sections for moderators. Each live destination shows its own uptime when the platform reports a valid start time. |
 | **Activity** | Search names, platforms, event descriptions and messages. Filter by event type. Hover over an event for detail. For eligible events, click the replay icon that appears on hover or right-click and choose **Replay alert**. |
 | **Stream info** | Select where to apply changes, edit your title or category and check the proposed mapping before saving. Only changed fields are sent. |
 | **Music** | Enable or pause song requests, see what Spotify is playing, skip the current track, or remove an upcoming request. |
