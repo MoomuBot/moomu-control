@@ -19,7 +19,7 @@ use moomu_look::chrome::{self, Buttons};
 use moomu_look::theme::{self, *};
 use moomu_look::widgets::{self as w, Key, Notices, Weight};
 use moomu_look::{Icons, Images};
-use pine_core::moomu::{AccountRole, AlertState, Dashboard};
+use pine_core::moomu::{AccountRole, AlertState, Dashboard, HeldTip};
 use pine_core::sr::Songs;
 use pine_core::twitch::{AdSchedule, Category, ChannelInfo, Health};
 use pine_core::{Activity, Platform};
@@ -250,9 +250,9 @@ pub struct App {
     times_for: Option<bool>,
     refresh_times_at: f64,
 
-    tips: Vec<Value>,
+    tips: Vec<HeldTip>,
+    tips_request: u64,
     queue: Option<AlertState>,
-    refund: Option<String>,
     busy: HashSet<String>,
     confirm_ad: Option<u64>,
     ads_error: Option<String>,
@@ -396,8 +396,8 @@ impl App {
             times_for: None,
             refresh_times_at: 0.0,
             tips: Vec::new(),
+            tips_request: 0,
             queue: None,
-            refund: None,
             busy: HashSet::new(),
             confirm_ad: None,
             ads_error: None,
@@ -724,7 +724,6 @@ impl App {
         }
         self.page = p;
         self.confirm_ad = None;
-        self.refund = None;
     }
 
     // ---------- Events ----------
@@ -809,23 +808,24 @@ impl App {
                     }
                 }
                 Ev::TipsChanged => self.load_tips(),
-                Ev::HeldTips(result) => {
+                Ev::HeldTips { request, result } => {
+                    if request != self.tips_request || !self.auth.role().can_moderate() {
+                        continue;
+                    }
                     match result {
                         Ok(tips) => {
                             self.notices.dismiss("held-tips");
-                            if self.refund.as_ref().is_some_and(|id| {
-                                !tips.iter().any(|t| t["id"].as_str() == Some(id))
-                            }) {
-                                self.refund = None;
-                            }
                             self.tips = tips;
                         }
-                        Err(e) => self.notices.post(
-                            "held-tips",
-                            format!("Couldn’t refresh held tips. {e}"),
-                            Weight::NeedsYou,
-                            Some(("Retry", "held-tips")),
-                        ),
+                        Err(e) => {
+                            self.tips.clear();
+                            self.notices.post(
+                                "held-tips",
+                                format!("Couldn’t refresh held alerts. {e}"),
+                                Weight::NeedsYou,
+                                Some(("Retry", "held-tips")),
+                            );
+                        }
                     }
                 }
                 Ev::Stats {
@@ -1111,12 +1111,14 @@ impl App {
                     if key == "sr:skip" && result.is_err() {
                         self.skip_track = None;
                     }
+                    if let Some(id) = key.strip_prefix("tip:") {
+                        // Even a timed-out request may have arrived. Refresh
+                        // from the server without retrying the action.
+                        self.tips.retain(|t| t.id != id);
+                        self.load_tips();
+                    }
                     match result {
                         Ok(()) => {
-                            if let Some(id) = key.strip_prefix("tip:") {
-                                self.tips.retain(|t| t["id"].as_str() != Some(id));
-                            }
-
                             // The dock's keys show their own state, so they need no note.
                             let quiet = matches!(key.as_str(), "qa:mute" | "qa:pause" | "qa:skip");
                             if let Some(t) = ok_text.filter(|_| !quiet) {
@@ -1232,7 +1234,7 @@ impl App {
             self.info = stream_info::InfoEdit::with_off(std::mem::take(&mut self.info.off));
             self.kick_applying = false;
             self.busy.clear();
-            self.refund = None;
+            self.tips_request += 1;
             self.feed.clear();
 
             self.feed_loading = false;
@@ -1310,10 +1312,12 @@ impl App {
         self.run(b.feed());
     }
 
-    fn load_tips(&self) {
-        if self.auth.role().can_moderate() {
+    fn load_tips(&mut self) {
+        if self.auth.role().can_moderate() && !self.account_cancel.is_cancelled() {
+            // Feed events and periodic refreshes can race each other.
+            self.tips_request += 1;
             let b = self.backend.clone();
-            self.run(b.held_tips());
+            self.run(b.held_tips(self.tips_request));
         }
     }
 
@@ -1321,10 +1325,16 @@ impl App {
     fn timers(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let hidden = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        let b = || self.backend.clone();
         if self.account_cancel.is_cancelled() {
             return;
         }
+        if now >= self.next_tips {
+            self.next_tips = now + 60.0;
+            if !hidden {
+                self.load_tips();
+            }
+        }
+        let b = || self.backend.clone();
         if now >= self.next_viewers && self.restored {
             self.next_viewers = f64::MAX;
             if self.auth.twitch.is_some() {
@@ -1336,12 +1346,6 @@ impl App {
             self.next_stats = now + if hidden { 180.0 } else { 60.0 };
             if self.twitch_usable() {
                 self.run(b().stats());
-            }
-        }
-        if now >= self.next_tips {
-            self.next_tips = now + 60.0;
-            if !hidden {
-                self.load_tips();
             }
         }
         if now >= self.next_info {

@@ -16,6 +16,26 @@ use tokio_util::sync::CancellationToken;
 mod workspace;
 pub use workspace::{select_channel, AccountRole, Connection, Dashboard, MoomuChannel, StreamChecks};
 
+/// Only keep the fields used for moderating the stream alert.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldTip {
+    pub id: String,
+    pub name: String,
+    pub message: String,
+    pub amount: f64,
+    pub currency: String,
+    pub hold_reason: Option<String>,
+    pub risk: Option<String>,
+}
+
+/// Control can moderate an alert. Payment actions belong to the owner's dashboard.
+#[derive(Clone, Copy, Debug)]
+pub enum TipAction {
+    Show,
+    Hide,
+}
+
 /// Moomu's address.
 pub const BASE: &str = "https://moomu.live";
 /// The same server at its first address. Used only when moomu.live can't be reached at all,
@@ -192,7 +212,7 @@ impl MoomuClient {
     }
 
     /// Paid tips waiting for approval before their alert.
-    pub async fn held_tips(&self, key: &str) -> Result<Vec<Value>> {
+    pub async fn held_tips(&self, key: &str) -> Result<Vec<HeldTip>> {
         let resp = self
             .http
             .get(format!("{}/v1/channels/{}/tips/held", self.base, enc(key)))
@@ -202,16 +222,26 @@ impl MoomuClient {
         Ok(check(resp).await?.json().await?)
     }
 
-    /// Send a held tip to the stream (`approve`) or refund it (`reject`).
-    pub async fn tip_action(&self, key: &str, id: &str, action: &str) -> Result<()> {
-        let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    /// Never retry a failed hide under a legacy action name. Older servers
+    /// handled rejection as a refund.
+    pub async fn tip_action(&self, key: &str, id: &str, action: TipAction) -> Result<()> {
+        if !id.starts_with("tip_") || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return Err(Error::Other("This alert has an invalid reference.".into()));
+        }
+        let (action, expected) = match action {
+            TipAction::Show => ("approve", "shown"),
+            TipAction::Hide => ("hide", "hidden"),
+        };
         let resp = self
             .http
             .post(format!("{}/v1/channels/{}/tips/{id}/{action}", self.base, enc(key)))
             .bearer_auth(&self.token)
             .send()
             .await?;
-        check(resp).await?;
+        let result: Value = check(resp).await?.json().await?;
+        if result["id"] != id || result["status"] != expected {
+            return Err(Error::Other("The alert changed. Check its current status in Moomu.".into()));
+        }
         Ok(())
     }
 

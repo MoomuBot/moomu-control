@@ -43,7 +43,7 @@ A failed status check shows **Retry**. A disconnected account offers **Reconnect
 
 The alert controls at the foot of every page follow Moomu’s live queue, including changes made on another device. Mute affects sound, Pause holds the queue and Skip stops the alert currently playing. Skip is unavailable while idle. A replay joins the queue and may have to wait for a connected overlay or for you to resume alerts.
 
-Tips held for review appear on Overview. Check the sender, message and amount before approving. **Refund** asks you to confirm a full refund.
+Tips awaiting review appear under **Held tip alerts** on Overview. Read the full message before choosing **Show** to queue the alert or **Hide** to keep it off stream. Both actions leave the payment alone. Channel owners can open **Payments** from the held list or **Settings → Accounts** to review fraud warnings, disputes and eligible refunds in the Moomu dashboard.
 
 **Settings → Display** controls the dock, Twitch ad tools, compact event rows and the light, dark or system theme. **Reload overlays** asks connected Moomu browser sources to reload, including sources in OBS or Meld Studio.
 

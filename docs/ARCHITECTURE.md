@@ -145,3 +145,7 @@ Use `MOOMU_CONTROL_DEMO_NOTICES=1` with `MOOMU_CONTROL_DEMO=1` to check sample n
 2. Convert non-chat events into feed items and replace existing items on `updated`. Reload history after a truncated replay and refresh held tips and music on reconnect.
 3. Read the queue from `ready.state` and subsequent `state` frames. Disable controls while disconnected or a command is pending. Keep updates ordered by reading the socket instead of racing HTTP response snapshots.
 4. Ping every 10 seconds. A socket quiet for 25 seconds is dropped and reopened. Reconnect attempts back off from 0.5 to 10 seconds. An authorization failure ends the local session.
+
+## Held tip alerts
+
+Owners, editors and moderators can send `approve` or `hide` for the selected channel. Control never sends the legacy `reject` action, which could request a refund. Owners open Payments in the web dashboard to handle money. A failed request triggers a fresh read instead of another write. A request counter discards older snapshots after a newer refresh or channel change.

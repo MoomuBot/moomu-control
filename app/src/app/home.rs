@@ -4,6 +4,7 @@ use super::feed::{one_line, put_line, row_h};
 use super::*;
 use crate::format;
 use eframe::egui::Stroke;
+use pine_core::moomu::TipAction;
 
 use super::overview::Block;
 
@@ -526,10 +527,26 @@ impl App {
     fn held_tips(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, w: f32) -> f32 {
         let pl = *pal();
         let p = ui.painter().clone();
-        let mut y = y0 + self.title(ui, x, y0, w, "Tips waiting for you");
+        let mut heading = w;
+        if self.auth.owns() {
+            let payments = Key::new("Payments")
+                .small()
+                .quiet()
+                .tip("Review payments and refunds in the Moomu dashboard");
+            let size = payments.measure(ui);
+            heading -= size.x + 8.0;
+            let rect = Rect::from_min_size(pos2(x + w - size.x, y0), size);
+            if payments
+                .show_at(ui, &self.icons, rect, Id::unique("tip-payments"))
+                .clicked()
+            {
+                self.open_dashboard(ui.ctx(), Dashboard::Tips);
+            }
+        }
+        let mut y = y0 + self.title(ui, x, y0, heading, "Held tip alerts");
         let note = w::para(
             &p,
-            "Paid, not shown yet. Show each one on stream or refund it in full.",
+            "Show the alert on stream or hide it. Neither action changes the payment.",
             tx(13.0, 400),
             pl.muted,
             w,
@@ -538,12 +555,18 @@ impl App {
         let nh = note.size().y;
         p.galley(pos2(x, y), note, pl.muted);
         y += nh + 8.0;
-        let tips = &self.tips;
+        let Some(channel) = self.auth.moomu.as_ref() else {
+            return y - y0;
+        };
         let tw = w - 40.0 - 16.0;
-        for t in tips {
-            let id = t["id"].as_str().unwrap_or_default().to_string();
-            let name = t["name"].as_str().unwrap_or("Someone");
-            let amount = format::money(t["amount"].as_f64().unwrap_or(0.0), t["currency"].as_str());
+        for t in &self.tips {
+            let id = &t.id;
+            let name = if t.name.trim().is_empty() {
+                "Someone"
+            } else {
+                &t.name
+            };
+            let amount = format::money(t.amount, Some(&t.currency));
             p.line_segment([pos2(x, y), pos2(x + w, y)], Stroke::new(1.0, pl.line));
             let top = y + 8.0;
             let sq = Rect::from_min_size(pos2(x, top), vec2(40.0, 40.0));
@@ -556,79 +579,66 @@ impl App {
             let (g, m) = one_line(&p, &[(name, tx(14.0, 600), pl.ink)], tw - aw - 16.0);
             put_line(&p, &self.images, tx0, top, 20.0, g, &m);
             let mut ty = top + 20.0;
-            if let Some(msg) = t["message"].as_str().filter(|m| !m.trim().is_empty()) {
-                let g = w::para(&p, msg, tx(13.0, 400), pl.ink2, tw, 3);
+            if !t.message.trim().is_empty() {
+                // A moderator needs the entire message before releasing it.
+                let g = w::para(&p, &t.message, tx(13.0, 400), pl.ink2, tw, 0);
                 let gh = g.size().y;
                 p.galley(pos2(tx0, ty), g, pl.ink2);
                 ty += gh;
             }
-            let why: Vec<String> = [
-                t["holdReason"].as_str().map(str::to_string),
-                t["country"].as_str().map(|c| format!("from {c}")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            if !why.is_empty() {
-                let why = why.join(", ");
-                let mut c = why.chars();
-                let cap = c
-                    .next()
-                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                    .unwrap_or_default();
-                let g = w::para(&p, cap, tx(13.0, 400), pl.muted, tw, 2);
+            let warning = t.risk.as_deref() == Some("warning");
+            let reason = if warning {
+                Some("Bank fraud warning. The owner should review the payment.")
+            } else {
+                t.hold_reason.as_deref().filter(|reason| !reason.is_empty())
+            };
+            if let Some(reason) = reason {
+                let color = if warning { pl.danger } else { pl.muted };
+                let g = w::para(&p, reason, tx(13.0, 400), color, tw, 0);
                 let gh = g.size().y;
-                p.galley(pos2(tx0, ty), g, pl.muted);
+                p.galley(pos2(tx0, ty), g, color);
                 ty += gh;
             }
             ty = ty.max(top + 40.0) + 8.0;
-            let busy = self.busy.contains(&format!("tip:{id}"));
-            let pending = self.refund.as_ref() == Some(&id);
-            if pending {
-                let text = format!("Refund {amount} to {name}? This can’t be undone.");
-                let warning = w::para(&p, &text, tx(13.0, 500), pl.danger, tw, 0);
-                let h = warning.size().y;
-                p.galley(pos2(tx0, ty), warning, pl.danger);
-                ty += h + 12.0;
+            let key = format!("tip:{id}");
+            if self.busy.contains(&key) {
+                let status = w::line(&p, "Updating alert…", tx(13.0, 500), pl.muted, tw);
+                w::galley_in(&p, tx0, ty, 32.0, status);
+                y = ty + 40.0;
+                continue;
             }
-            let show = Key::new(if pending { "Cancel" } else { "Approve" })
+            let enabled = !id.is_empty() && !self.account_cancel.is_cancelled() && !self.moomu_lost;
+            let show = Key::new("Show")
                 .small()
-                .enabled(!busy && !id.is_empty());
-            let confirm = format!("Refund {amount}");
-            let refund = if pending {
-                Key::new(&confirm).danger()
-            } else {
-                Key::new("Refund").quiet()
-            }
-            .small()
-            .enabled(!busy && !id.is_empty() && t["amount"].as_f64().is_some_and(|n| n > 0.0));
-            let (ss, rs) = (show.measure(ui), refund.measure(ui));
-            let sr = Rect::from_min_size(pos2(tx0, ty), vec2(ss.x, 32.0));
-            let rr = Rect::from_min_size(pos2(sr.right() + 8.0, ty), vec2(rs.x, 32.0));
-            let approve = if show
-                .show_at(ui, &self.icons, sr, Id::unique(("tip-show", &id)))
+                .enabled(enabled)
+                .tip("Send the alert to the stream queue");
+            let hide = Key::new("Hide")
+                .quiet()
+                .small()
+                .enabled(enabled)
+                .tip("Keep this alert off stream");
+            let sr = Rect::from_min_size(pos2(tx0, ty), show.measure(ui));
+            let hr = Rect::from_min_size(pos2(sr.right() + 8.0, ty), hide.measure(ui));
+            let action = if show
+                .show_at(ui, &self.icons, sr, Id::unique(("tip-show", id)))
                 .clicked()
             {
-                self.refund = None;
-                (!pending).then_some(true)
-            } else if refund
-                .show_at(ui, &self.icons, rr, Id::unique(("tip-refund", &id)))
+                Some(TipAction::Show)
+            } else if hide
+                .show_at(ui, &self.icons, hr, Id::unique(("tip-hide", id)))
                 .clicked()
             {
-                if pending {
-                    self.refund = None;
-                    Some(false)
-                } else {
-                    self.refund = Some(id.clone());
-                    None
-                }
+                Some(TipAction::Hide)
             } else {
                 None
             };
-            if let Some(a) = approve {
-                if !id.is_empty() && self.busy.insert(format!("tip:{id}")) {
-                    let b = self.backend.clone();
-                    self.run(b.decide_tip(id.clone(), a));
+            if let Some(action) = action {
+                if enabled && self.busy.insert(key) {
+                    self.run(self.backend.clone().decide_tip(
+                        channel.key.clone(),
+                        id.clone(),
+                        action,
+                    ));
                 }
             }
             y = ty + 32.0 + 8.0;

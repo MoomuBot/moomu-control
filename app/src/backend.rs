@@ -11,6 +11,7 @@ use crate::secrets;
 pub use streams::{lost_text, lost_text_for, PlatformAuth};
 use pine_core::public::{PublicViewers, SiteViewers};
 use pine_core::sr::SongsView;
+use pine_core::moomu::{HeldTip, TipAction};
 use pine_core::moomu::{self, AccountRole, AlertState, Dashboard, StreamChecks, LendError, Lent, LiveEvent, LiveStatus, MoomuChannel, MoomuClient};
 use pine_core::twitch::{self, AdSchedule, Category, ChannelInfo, Health, TwitchClient, TwitchTokens};
 use pine_core::{Activity, Error, Platform, PlatformStatus};
@@ -160,7 +161,7 @@ pub enum Ev {
     /// An activity on the feed changed (one stream info change reached another platform).
     LiveUpdated(Box<Activity>),
     TipsChanged,
-    HeldTips(Result<Vec<Value>, String>),
+    HeldTips { request: u64, result: Result<Vec<HeldTip>, String> },
     Stats { followers: Option<u64>, subscribers: Option<u64> },
     Viewers(Result<Viewers, String>),
     ChannelInfo { info: Result<Option<ChannelInfo>, String>, quiet: bool },
@@ -997,18 +998,33 @@ impl Backend {
         self.send(Ev::Done { key, result: r.map(|_| ()), ok_text: Some(ok_text.into()) });
     }
 
-    pub async fn held_tips(self: Arc<Self>) {
-        if let Ok((c, k)) = self.for_action(false).await {
-            self.send(Ev::HeldTips(c.held_tips(&k).await.map_err(moomu_err)));
-        }
-    }
-
-    pub async fn decide_tip(self: Arc<Self>, id: String, approve: bool) {
-        let r = match self.for_action(false).await {
-            Ok((c, k)) => c.tip_action(&k, &id, if approve { "approve" } else { "reject" }).await.map_err(moomu_err),
+    pub async fn held_tips(self: Arc<Self>, request: u64) {
+        let result = match self.for_action(false).await {
+            Ok((c, k)) => c.held_tips(&k).await.map_err(|e| match e {
+                Error::Network(_) => "Check your connection to Moomu.".into(),
+                Error::Http { .. } => "Moomu is temporarily unavailable.".into(),
+                _ => moomu_err(e),
+            }),
             Err(e) => Err(e),
         };
-        let ok_text = if approve { "Tip approved" } else { "Refund requested" };
+        self.send(Ev::HeldTips { request, result });
+    }
+
+    pub async fn decide_tip(self: Arc<Self>, channel: String, id: String, action: TipAction) {
+        let r = match self.for_action(false).await {
+            Ok((c, k)) if k == channel => c.tip_action(&k, &id, action).await.map_err(|e| match e {
+                Error::Http { status: 409, .. } => "Someone already reviewed this alert.".into(),
+                Error::Http { status: 404 | 405, .. } => "This alert or action is no longer available. Check Moomu in your browser.".into(),
+                Error::Network(_) | Error::Http { .. } => "Couldn’t confirm the alert change. Check the held list before trying again.".into(),
+                _ => moomu_err(e),
+            }),
+            Ok(_) => Err("The active channel changed. Check its held alerts.".into()),
+            Err(e) => Err(e),
+        };
+        let ok_text = match action {
+            TipAction::Show => "Tip alert approved",
+            TipAction::Hide => "Alert hidden. Payment kept.",
+        };
         self.send(Ev::Done { key: format!("tip:{id}"), result: r, ok_text: Some(ok_text.into()) });
     }
 

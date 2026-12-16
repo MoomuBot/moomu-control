@@ -162,6 +162,7 @@ pub enum Dashboard {
     TwitchAccess,
     Checks,
     Songs,
+    Tips,
     Apps,
 }
 
@@ -172,6 +173,7 @@ impl Dashboard {
             Self::TwitchAccess => "reconnect",
             Self::Checks => "checks",
             Self::Songs => "songs",
+            Self::Tips => "tips",
             Self::Apps => "settings",
         };
         let mut url = url::Url::parse(&format!("{BASE}/app/{path}")).expect("fixed dashboard URL");

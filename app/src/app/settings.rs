@@ -853,10 +853,10 @@ impl App {
                 if !self.auth.owns() {
                     let explanation = match self.auth.role() {
                         AccountRole::Editor => {
-                            "You can run alerts, review tips and manage song requests."
+                            "You can run alerts, show or hide tip alerts and manage song requests."
                         }
                         AccountRole::Moderator => {
-                            "You can run alerts, review tips and moderate the song queue."
+                            "You can run alerts, show or hide tip alerts and moderate the song queue."
                         }
                         _ => "You have read-only access to this channel.",
                     };
@@ -867,6 +867,7 @@ impl App {
                 for (label, destination) in [
                     ("Stream check", Dashboard::Checks),
                     ("Connections", Dashboard::Connections),
+                    ("Payments", Dashboard::Tips),
                     ("Connected apps", Dashboard::Apps),
                 ] {
                     if !self.auth.owns() && !matches!(destination, Dashboard::Checks) {
