@@ -404,6 +404,12 @@ impl App {
         let mut checking = false;
         let mut unavailable = false;
         let mut top = y + 40.0;
+        // A single raised group separates destinations from the flat activity
+        // feed. Use a solid tile for each platform and keep its own metrics.
+        if !rows.is_empty() {
+            let group = Rect::from_min_size(pos2(x, top), vec2(width, rows.len() as f32 * 56.0));
+            paint.rect_filled(group, R_MD, p.surface);
+        }
         for &platform in &rows {
             let web = self.auth.checks.connection(platform);
             let local = if platform == Platform::Twitch {
@@ -486,23 +492,34 @@ impl App {
             unavailable |= matches!(state, Stream::Disconnected | Stream::Reconnecting);
             let row = Rect::from_min_size(pos2(x, top), vec2(width, 56.0));
             let label = platform.name();
-            let left = x + 29.0;
-            self.icons.paint(
-                &paint,
-                mark(platform),
-                pos2(x + 9.0, top + 18.0),
-                18.0,
-                hue(platform, &p).text,
-            );
+            let left = x + 54.0;
+            let right = row.right() - 10.0;
+            let tile = Rect::from_min_size(pos2(x + 10.0, top + 11.0), vec2(34.0, 34.0));
+            let color = hue(platform, &p);
+            paint.rect_filled(tile, R_SM, color.bright);
+            self.icons
+                .paint(&paint, mark(platform), tile.center(), 20.0, color.deep);
+            if top > y + 40.0 {
+                paint.line_segment(
+                    [pos2(left, top), pos2(right, top)],
+                    egui::Stroke::new(1.0, p.line),
+                );
+            }
             w::galley_in(
                 &paint,
                 left,
                 top + 7.0,
                 21.0,
-                w::line(&paint, label, tx(14.0, 600), p.ink, width - 150.0),
+                w::line(&paint, label, tx(14.0, 600), p.ink, 72.0),
             );
             if let Some(duration) = row_uptime(state, start, clock.timestamp()) {
-                let time = paint.layout_no_wrap(duration, mo(12.0, 400), p.muted);
+                let time = w::line(
+                    &paint,
+                    duration,
+                    mo(12.0, 400),
+                    p.muted,
+                    right - left - 182.0,
+                );
                 w::galley_in(&paint, left + 78.0, top + 7.0, 21.0, time);
                 ticking |= row.intersects(ui.clip_rect());
             }
@@ -528,13 +545,20 @@ impl App {
             let actionable = issue.is_some()
                 || needs_access
                 || matches!(state, Stream::Disconnected | Stream::Reconnecting);
-            let right = x + width;
             let desc = w::line(
                 &paint,
                 &subline,
                 tx(12.0, 400),
                 p.muted,
-                width - if actionable { 130.0 } else { 34.0 },
+                right
+                    - left
+                    - if limit.is_some() {
+                        128.0
+                    } else if actionable {
+                        100.0
+                    } else {
+                        0.0
+                    },
             );
             w::galley_in(&paint, left, top + 28.0, 18.0, desc);
             if let Some(c) = issue {
@@ -619,7 +643,7 @@ impl App {
                 } else {
                     tx(13.0, 500)
                 };
-                let text = w::line(&paint, label, font, ink, width - 160.0);
+                let text = w::line(&paint, label, font, ink, 96.0);
                 w::galley_in(&paint, right - text.size().x, top + 7.0, 21.0, text);
                 let detail = if let Some(n) = count {
                     Some(if n == 1 {
@@ -637,8 +661,8 @@ impl App {
                     None
                 };
                 if let Some(detail) = detail {
-                    let room = width
-                        - 29.0
+                    let room = right
+                        - left
                         - paint
                             .layout_no_wrap(subline.clone(), tx(12.0, 400), p.muted)
                             .size()

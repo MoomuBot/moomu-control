@@ -20,7 +20,7 @@ Control stores your Moomu sign-in in Windows Credential Manager, macOS Keychain 
 
 | Page | What you can do |
 | --- | --- |
-| **Overview** | Choose **Customize** to show, hide and reorder destinations, live Twitch ad controls, stream info, music and recent activity. Pick 4, 8, 16, 32 or 64 events. The layout saves on this device. Held tips stay above the sections for moderators. Each live destination shows its own uptime when the platform reports a valid start time. |
+| **Overview** | Choose **Customize** to show, hide and reorder destinations, live Twitch ad controls, predictions, polls, stream info, music and recent activity. Pick 4, 8, 16, 32 or 64 events. The layout saves on this device. Held tips stay above the sections for moderators. Each live destination shows its own uptime when the platform reports a valid start time. |
 | **Activity** | Search names, platforms, event descriptions and messages. Filter by event type. Hover over an event for detail. For eligible events, click the replay icon that appears on hover or right-click and choose **Replay alert**. |
 | **Stream info** | Select where to apply changes, edit your title or category and check the proposed mapping before saving. Only changed fields are sent. |
 | **Music** | Enable or pause song requests, see what Spotify is playing, skip the current track, or remove an upcoming request. |
@@ -49,6 +49,7 @@ Tips awaiting review appear under **Held tip alerts** on Overview. Read the full
 
 ### Platform controls
 
+- While live, channel owners can follow Twitch predictions and polls in Overview. Each choice shows the points committed or votes cast and its share of the total. Open rounds count down, locked predictions stay visible and results disappear after 30 seconds. Start and settle rounds on Twitch. Control only reads them.
 - While live on Twitch, **Run ad** shows the duration and asks for confirmation. **Snooze** delays an upcoming break by five minutes when Twitch allows it. The number in parentheses is the remaining snooze count. If access is missing, the ad panel offers a permission action.
 - If Kick needs extra permission, choose **Allow title edits** in Accounts. Control can hold an offline edit for the next time you go live. Keep Control running at go-live to apply it.
 - YouTube edits apply to the live broadcast or the next scheduled one. Schedule a broadcast first if neither exists. If the target changes mid-edit, review the new destination before including it.
@@ -74,7 +75,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-For sample data without signing in, set `MOOMU_CONTROL_DEMO=1` before launching. Set `MOOMU_CONTROL_DEMO_PLATFORMS=1` for all three destinations. Set `MOOMU_CONTROL_THEME=light` or `dark` to check a specific theme.
+For sample data without signing in, set `MOOMU_CONTROL_DEMO=1` before launching. Set `MOOMU_CONTROL_DEMO_PLATFORMS=1` for all three destinations or `MOOMU_CONTROL_DEMO_AUDIENCE=1` for a prediction and a poll. Set `MOOMU_CONTROL_THEME=light` or `dark` to check a specific theme.
 
 A checkout can use `update-and-run.bat` on Windows. The source updater checks for changes and builds locally. See [Architecture](docs/ARCHITECTURE.md) for the view, network and session boundaries. History starts with the newest 100 events. Live updates extend that list to 500 in memory.
 
