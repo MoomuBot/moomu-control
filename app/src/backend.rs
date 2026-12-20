@@ -163,7 +163,11 @@ pub enum Ev {
     TipsChanged,
     HeldTips { request: u64, result: Result<Vec<HeldTip>, String> },
     Stats { followers: Option<u64>, subscribers: Option<u64> },
-    Round { kind: twitch::Audience, request: u64, result: Result<Option<twitch::Round>, String> },
+    Round {
+        kind: twitch::Audience,
+        request: u64,
+        result: Result<Option<twitch::Round>, String>,
+    },
     Viewers(Result<Viewers, String>),
     ChannelInfo { info: Result<Option<ChannelInfo>, String>, quiet: bool },
     ChannelSaved(Result<ChannelInfo, String>),
@@ -770,7 +774,11 @@ impl Backend {
             Some(c) => c.latest_round(kind).await.map_err(|e| twitch_err(&c, e)),
             None => Ok(None),
         };
-        self.send(Ev::Round { kind, request, result });
+        self.send(Ev::Round {
+            kind,
+            request,
+            result,
+        });
     }
 
     pub async fn viewers(self: Arc<Self>) {
