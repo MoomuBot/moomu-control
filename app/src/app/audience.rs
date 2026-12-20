@@ -65,6 +65,30 @@ fn channel_switch_discards_in_flight_rounds() {
     assert_eq!(view.next, 112.0);
 }
 
+#[tokio::test]
+async fn failed_channel_switch_restarts_both_audience_reads() {
+    let (mut app, ctx) = super::tests::fixture();
+    // Exercise the real scheduler with the fixture's offline backend.
+    app.auth.moomu.as_mut().unwrap().key = "twitch:42".into();
+    app.audience_timers(10.0, false);
+    assert!(app.audience.iter().all(|view| view.next == f64::MAX));
+    let pending = app.audience.each_ref().map(|view| view.request);
+
+    app.account_cancel.cancel();
+    (app.backend.notify)(Ev::SwitchFailed("Unavailable".into()));
+    app.drain(&ctx);
+    assert!(app.audience.iter().all(|view| view.next == 0.0));
+
+    app.audience_timers(11.0, false);
+    for (view, old) in app.audience.iter_mut().zip(pending) {
+        assert_ne!(view.request, old);
+        view.receive(old, Err("cancelled".into()), 12.0);
+        assert_eq!(view.next, f64::MAX);
+        view.receive(view.request, Ok(None), 13.0);
+        assert_eq!(view.next, 23.0);
+    }
+}
+
 impl App {
     pub(super) fn demo_audience(&mut self) {
         let prediction = serde_json::json!({

@@ -1087,6 +1087,8 @@ impl App {
                 Ev::TwitchLink(url) => self.twitch_link = url,
                 Ev::SwitchFailed(message) => {
                     self.account_cancel = CancellationToken::new();
+                    // Cancelled reads may never return, even though the channel stayed the same.
+                    self.audience.iter_mut().for_each(audience::View::clear);
                     self.busy.clear();
                     self.feed_loading = false;
                     self.next_viewers = 0.0;
@@ -2096,7 +2098,7 @@ mod tests {
     use eframe::App as _;
 
     /// A real Control UI pass with no native window, keychain, or network.
-    fn fixture() -> (App, egui::Context) {
+    pub(super) fn fixture() -> (App, egui::Context) {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = App::new(&cc, tokio::runtime::Handle::current());
