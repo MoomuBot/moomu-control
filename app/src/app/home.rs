@@ -30,6 +30,17 @@ impl App {
                 Block::Destinations => self.stats(ui, x, y, w),
                 Block::Stream => self.stream_summary(ui, x, y, w),
                 Block::Music => self.music_summary(ui, x, y, w),
+                Block::Predictions | Block::Polls => {
+                    let kind = if block == Block::Predictions {
+                        Audience::Prediction
+                    } else {
+                        Audience::Poll
+                    };
+                    let Some(height) = self.audience_panel(ui, x, y, w, kind) else {
+                        continue;
+                    };
+                    height
+                }
                 Block::Recent => self.recent(ui, x, y, w, vis),
                 Block::Ads if ads => self.adbar(ui, x, y, w),
                 Block::Ads => continue,

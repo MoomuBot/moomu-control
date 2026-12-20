@@ -163,6 +163,7 @@ pub enum Ev {
     TipsChanged,
     HeldTips { request: u64, result: Result<Vec<HeldTip>, String> },
     Stats { followers: Option<u64>, subscribers: Option<u64> },
+    Round { kind: twitch::Audience, request: u64, result: Result<Option<twitch::Round>, String> },
     Viewers(Result<Viewers, String>),
     ChannelInfo { info: Result<Option<ChannelInfo>, String>, quiet: bool },
     ChannelSaved(Result<ChannelInfo, String>),
@@ -756,6 +757,20 @@ impl Backend {
         let followers = followers.ok().and_then(|p| p.total);
         let subscribers = subscribers.ok().and_then(|p| p.total);
         self.send(Ev::Stats { followers, subscribers });
+    }
+
+    pub async fn round(self: Arc<Self>, key: String, kind: twitch::Audience, request: u64) {
+        // Bind the read to the selected owner. Do not hold a workspace lock over HTTP.
+        let client = if let Some(_guard) = self.owning_channel(&key).await {
+            self.twitch_usable().await
+        } else {
+            None
+        };
+        let result = match client {
+            Some(c) => c.latest_round(kind).await.map_err(|e| twitch_err(&c, e)),
+            None => Ok(None),
+        };
+        self.send(Ev::Round { kind, request, result });
     }
 
     pub async fn viewers(self: Arc<Self>) {

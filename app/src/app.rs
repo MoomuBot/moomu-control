@@ -2,6 +2,7 @@
 //! and the alert controls. Keep interactive elements outside scroll clips
 //! when they should remain reachable throughout a live broadcast.
 
+mod audience;
 mod feed;
 mod home;
 mod kick_hold;
@@ -21,7 +22,7 @@ use moomu_look::widgets::{self as w, Key, Notices, Weight};
 use moomu_look::{Icons, Images};
 use pine_core::moomu::{AccountRole, AlertState, Dashboard, HeldTip};
 use pine_core::sr::Songs;
-use pine_core::twitch::{AdSchedule, Category, ChannelInfo, Health};
+use pine_core::twitch::{AdSchedule, Audience, Category, ChannelInfo, Health};
 use pine_core::{Activity, Platform};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -40,13 +41,15 @@ const SCOPE_ADS: &str = "channel:read:ads";
 const SCOPE_EDIT: &str = "channel:manage:broadcast";
 const SCOPE_RUN_ADS: &str = "channel:edit:commercial";
 const SCOPE_SNOOZE: &str = "channel:manage:ads";
-const SCOPE_FEATURES: [(&str, &str); 6] = [
+const SCOPE_FEATURES: [(&str, &str); 8] = [
     (SCOPE_ADS, "ad breaks"),
     (SCOPE_EDIT, "title and category changes"),
     ("moderator:read:followers", "follower totals"),
     ("channel:read:subscriptions", "subscriber totals"),
     (SCOPE_RUN_ADS, "running ads"),
     (SCOPE_SNOOZE, "snoozing ads"),
+    (Audience::Prediction.scope(), "predictions"),
+    (Audience::Poll.scope(), "polls"),
 ];
 const UPDATE_CHECK_S: f64 = 15.0 * 60.0;
 const DOCK_H: f32 = 90.0;
@@ -262,6 +265,7 @@ pub struct App {
     info: stream_info::InfoEdit,
 
     ads: Option<AdSchedule>,
+    audience: [audience::View; 2],
     ad_lengths: Vec<(i64, u64)>,
 
     sr: Option<Songs>,
@@ -408,6 +412,7 @@ impl App {
                     .unwrap_or_default(),
             ),
             ads: None,
+            audience: Default::default(),
             ad_lengths: Vec::new(),
             sr: None,
             sr_failed: false,
@@ -664,6 +669,9 @@ impl App {
             game_art: String::new(),
         });
         if live {
+            if !cfg!(test) && std::env::var_os("MOOMU_CONTROL_DEMO_AUDIENCE").is_some() {
+                self.demo_audience();
+            }
             self.ads = Some(AdSchedule {
                 next_ad_at: Some(wall + 200),
                 last_ad_at: Some(wall - 1500),
@@ -834,6 +842,13 @@ impl App {
                 } => {
                     self.followers = followers;
                     self.subs = subscribers;
+                }
+                Ev::Round {
+                    kind,
+                    request,
+                    result,
+                } => {
+                    self.audience[kind as usize].receive(request, result, now);
                 }
                 Ev::Viewers(r) => {
                     let v = &mut self.viewers;
@@ -1197,6 +1212,15 @@ impl App {
         let before = self.auth.moomu.as_ref().map(|s| s.key.clone());
         let after = a.moomu.as_ref().map(|s| s.key.clone());
         let twitch_changed = self.auth.twitch != a.twitch;
+        let link_changed = self
+            .auth
+            .checks
+            .connection(Platform::Twitch)
+            .zip(a.checks.connection(Platform::Twitch))
+            .is_some_and(|(old, new)| new.changed_link(old));
+        if twitch_changed || link_changed || before != after || self.auth.role() != a.role() {
+            self.audience.iter_mut().for_each(audience::View::clear);
+        }
         let features_before = self.missing_features();
         let account_before = self.auth.twitch.as_ref().map(|t| t.login.clone());
         let previous_role = self.auth.role();
@@ -1371,6 +1395,7 @@ impl App {
         }
         let info_due = self.info_timers(now);
         let platforms = self.platform_timers(now, hidden);
+        let audience = self.audience_timers(now, hidden);
         let soonest = [
             self.next_viewers,
             self.next_stats,
@@ -1381,6 +1406,7 @@ impl App {
             info_due,
             self.stats_soon.unwrap_or(f64::MAX),
             platforms,
+            audience,
         ]
         .into_iter()
         .fold(f64::MAX, f64::min);
@@ -2291,6 +2317,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn narrow_overview_only_displays_live_authorized_rounds() {
+        let (mut app, ctx) = fixture();
+        app.prefs.adbar = false;
+        let labels = draw(&mut app, &ctx, 380.0, vec![]);
+        assert!(!labels
+            .iter()
+            .any(|s| s == "Twitch prediction" || s == "Twitch poll"));
+        assert!(labels.iter().any(|s| s == "Recent activity"));
+        app.demo_audience();
+        let labels = draw(&mut app, &ctx, 380.0, vec![]);
+        for expected in [
+            "Twitch prediction",
+            "Locked",
+            "2,400 pts",
+            "0 pts",
+            "Twitch poll",
+            "1 vote",
+            "4 votes",
+        ] {
+            assert!(
+                labels.iter().any(|s| s == expected),
+                "Missing {expected} from {labels:?}"
+            );
+        }
+        app.auth.twitch.as_mut().unwrap().health =
+            Health::MissingScopes(vec![Audience::Poll.scope().into()]);
+        let labels = draw(&mut app, &ctx, 380.0, vec![]);
+        assert!(labels.iter().any(|s| s == "Twitch prediction"));
+        assert!(!labels.iter().any(|s| s == "Twitch poll"));
+        app.auth.moomu.as_mut().unwrap().role = AccountRole::Viewer;
+        let labels = draw(&mut app, &ctx, 380.0, vec![]);
+        assert!(!labels.iter().any(|s| s == "Twitch prediction"));
+    }
+
+    #[tokio::test]
     async fn customize_overview_with_real_controls() {
         let (mut app, ctx) = fixture();
         draw(&mut app, &ctx, 420.0, vec![]);
@@ -2300,7 +2361,7 @@ mod tests {
         press(&mut app, &ctx, 100.0, 234.0);
         press(&mut app, &ctx, 100.0, 274.0);
         press(&mut app, &ctx, 316.0, 274.0);
-        press(&mut app, &ctx, 285.0, 386.0);
+        press(&mut app, &ctx, 285.0, 466.0);
         assert_eq!(app.prefs.overview.rows, 32);
         assert_eq!(app.prefs.overview.order[2], overview::Block::Music);
         press(&mut app, &ctx, 360.0, 114.0);
@@ -2314,7 +2375,7 @@ mod tests {
         draw(&mut app, &ctx, 420.0, vec![]);
         press(&mut app, &ctx, 350.0, 114.0);
         draw(&mut app, &ctx, 420.0, vec![]);
-        press(&mut app, &ctx, 72.0, 430.0);
+        press(&mut app, &ctx, 72.0, 510.0);
         assert_eq!(app.prefs.overview, overview::Layout::DEFAULT);
     }
 

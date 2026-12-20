@@ -17,10 +17,14 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+mod audience;
+pub use audience::{Audience, Round, RoundState};
+
 pub const ID_BASE: &str = "https://id.twitch.tv";
 pub const API_BASE: &str = "https://api.twitch.tv/helix";
 pub const SCOPES: &str = "channel:read:subscriptions moderator:read:followers moderator:read:chatters \
-     channel:manage:broadcast channel:read:ads channel:edit:commercial channel:manage:ads";
+     channel:manage:broadcast channel:read:ads channel:edit:commercial channel:manage:ads \
+     channel:read:predictions channel:read:polls";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TwitchTokens {
@@ -1229,7 +1233,7 @@ mod tests {
             let first = head.lines().next().unwrap();
             if first.starts_with("GET /oauth2/validate") {
                 assert!(head.contains("OAuth old"));
-                return (200, r#"{"client_id":"cid","login":"renamed","scopes":["channel:read:subscriptions","moderator:read:followers","moderator:read:chatters","channel:manage:broadcast","channel:edit:commercial","channel:manage:ads"],"user_id":"42","expires_in":14000}"#.into());
+                return (200, r#"{"client_id":"cid","login":"renamed","scopes":["channel:read:subscriptions","moderator:read:followers","moderator:read:chatters","channel:manage:broadcast","channel:edit:commercial","channel:manage:ads","channel:read:predictions","channel:read:polls"],"user_id":"42","expires_in":14000}"#.into());
             }
             (404, "{}".into())
         })

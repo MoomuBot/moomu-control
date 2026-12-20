@@ -9,6 +9,8 @@ pub(super) enum Block {
     Ads,
     Stream,
     Music,
+    Predictions,
+    Polls,
     Recent,
 }
 use Block::*;
@@ -21,27 +23,45 @@ impl Block {
             Ads => "Twitch ad breaks",
             Stream => "Stream info",
             Music => "Music",
+            Predictions => "Twitch predictions",
+            Polls => "Twitch polls",
             Recent => "Recent activity",
         }
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Layout {
-    pub(super) order: [Block; 5],
+    pub(super) order: [Block; 7],
     hidden: [bool; 4],
+    #[serde(default)]
+    hide_predictions: bool,
+    #[serde(default)]
+    hide_polls: bool,
     pub(super) rows: usize,
 }
 impl Layout {
     pub(super) const DEFAULT: Self = Self {
-        order: [Destinations, Ads, Stream, Music, Recent],
+        order: [Destinations, Ads, Stream, Music, Predictions, Polls, Recent],
         hidden: [false, true, true, false],
+        hide_predictions: false,
+        hide_polls: false,
         rows: 8,
     };
     pub(super) fn load(prefs: &Value) -> Self {
-        let Some(mut saved) = prefs
-            .get("overview")
-            .and_then(|v| serde_json::from_value::<Self>(v.clone()).ok())
-        else {
+        let mut raw = prefs["overview"].clone();
+        // Preserve all five original sections and their relative order.
+        if let Some(order) = raw
+            .get_mut("order")
+            .and_then(Value::as_array_mut)
+            .filter(|v| v.len() == 5)
+        {
+            let at = order
+                .iter()
+                .position(|b| b == "Recent")
+                .unwrap_or(order.len());
+            order.splice(at..at, [Value::from("Predictions"), Value::from("Polls")]);
+        }
+        let Ok(mut saved) = serde_json::from_value::<Self>(raw) else {
             return Self::DEFAULT;
         };
         if !Self::DEFAULT.order.iter().all(|b| saved.order.contains(b))
@@ -60,19 +80,27 @@ impl Layout {
             Stream => Some(1),
             Music => Some(2),
             Recent => Some(3),
-            Ads => None,
+            Ads | Predictions | Polls => None,
         }
     }
     pub(super) fn visible(self, block: Block, ads: bool) -> bool {
-        Self::slot(block).map_or(ads, |i| !self.hidden[i])
+        match block {
+            Predictions => !self.hide_predictions,
+            Polls => !self.hide_polls,
+            _ => Self::slot(block).map_or(ads, |i| !self.hidden[i]),
+        }
     }
     fn toggle(&mut self, block: Block, ads: &mut bool) {
         if let Some(i) = Self::slot(block) {
             if self.hidden[i] || self.hidden.iter().filter(|v| !**v).count() > 1 {
                 self.hidden[i] = !self.hidden[i];
             }
+        } else if block == Predictions {
+            self.hide_predictions = !self.hide_predictions;
+        } else if block == Polls {
+            self.hide_polls = !self.hide_polls;
         } else {
-            *ads = !*ads
+            *ads = !*ads;
         }
     }
 }
@@ -129,7 +157,9 @@ impl App {
         for (i, b) in layout.order.into_iter().enumerate() {
             let on = layout.visible(b, prefs.adbar);
             let label = b.label();
-            let last = b != Ads && on && layout.hidden.iter().filter(|v| !**v).count() == 1;
+            let last = Layout::slot(b).is_some()
+                && on
+                && layout.hidden.iter().filter(|v| !**v).count() == 1;
             let hit = rect(x, y, width - 116.0, 40.0);
             w::galley_in(
                 &paint,
@@ -384,6 +414,29 @@ impl App {
         60.0
     }
 }
+#[test]
+fn upgrades_saved_overviews_without_reordering_previous_sections() {
+    let mut layout = Layout::load(&serde_json::json!({"overview":{
+        "order":["Music","Recent","Ads","Stream","Destinations"],
+        "hidden":[true,true,false,false], "rows":32
+    }}));
+    assert_eq!(
+        layout.order,
+        [Music, Predictions, Polls, Recent, Ads, Stream, Destinations]
+    );
+    assert_eq!(layout.rows, 32);
+    let mut ads = true;
+    layout.toggle(Music, &mut ads);
+    layout.toggle(Recent, &mut ads);
+    assert!(layout.visible(Recent, ads));
+    layout.toggle(Polls, &mut ads);
+    assert!(layout.visible(Predictions, ads) && !layout.visible(Polls, ads) && ads);
+    assert_eq!(
+        Layout::load(&serde_json::json!({"overview":layout})),
+        layout
+    );
+}
+
 #[test]
 fn layouts_restore_validate_and_preserve_one_permanent_section() {
     let mut v = Layout::DEFAULT;
