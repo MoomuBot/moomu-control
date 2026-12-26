@@ -4,7 +4,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 const SCALES: [u16; 5] = [90, 100, 110, 125, 150];
-const FACES: [&str; 2] = ["JetBrains Mono", "Inter"];
+const FACES: [&str; 2] = ["Inter", "JetBrains Mono"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -25,7 +25,7 @@ impl Default for Typography {
 
 impl Typography {
     pub const STANDARD: Self = Self {
-        inter: false,
+        inter: true,
         scale: 100,
         reading_inter: None,
         size: 14,
@@ -34,7 +34,15 @@ impl Typography {
     };
 
     pub fn load(raw: &Value) -> Self {
-        let mut settings: Self = serde_json::from_value(raw["typeV1"].clone()).unwrap_or_default();
+        // 0.30.0 saved inter=false even when the user never opened Settings.
+        // Preserve independent activity choices and the rest of the layout.
+        let mut settings: Self = if let Some(current) = raw.get("typeV2") {
+            serde_json::from_value(current.clone()).unwrap_or_default()
+        } else {
+            let mut old: Self = serde_json::from_value(raw["typeV1"].clone()).unwrap_or_default();
+            old.inter = true;
+            old
+        };
         if !SCALES.contains(&settings.scale) {
             settings.scale = 100;
         }
@@ -162,9 +170,9 @@ impl App {
             left(y, 40.),
             Id::unique("interface-font"),
             &FACES,
-            draft.inter as usize,
+            usize::from(!draft.inter),
         ) {
-            draft.inter = i == 1;
+            draft.inter = i == 0;
         }
         y += 48.;
         label(ui, y, "Interface scale");
@@ -184,7 +192,7 @@ impl App {
         y += 28.;
         let face = draft
             .reading_inter
-            .map_or(0, |inter| if inter { 2 } else { 1 });
+            .map_or(0, |inter| if inter { 1 } else { 2 });
         // Display full family names, even when Settings is narrow.
         let families = ["Follow interface", FACES[0], FACES[1]];
         let drop = Key::new(families[face])
@@ -204,8 +212,8 @@ impl App {
                 .clicked()
                 {
                     draft.reading_inter = match i {
-                        1 => Some(false),
-                        2 => Some(true),
+                        1 => Some(true),
+                        2 => Some(false),
                         _ => None,
                     };
                     ui.close();
@@ -239,7 +247,7 @@ impl App {
                 mid - 12.,
                 y,
                 32.,
-                w::line(ui.painter(), display, mo(14., 600), p.ink, 42.),
+                w::line(ui.painter(), display, tx(14., 600), p.ink, 42.),
             );
             for (step, symbol, word) in [(-1, "−", "Decrease"), (1, "+", "Increase")] {
                 let next = v.saturating_add_signed(step).clamp(start, end);
@@ -335,6 +343,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_and_upgraded_devices_default_to_inter() {
+        let old = serde_json::json!({"typeV1":{
+            "inter":false, "scale":100, "reading_inter":null,
+            "size":14, "strong":false, "spacing":14
+        }});
+        for prefs in [Value::Null, old] {
+            let t = Typography::load(&prefs);
+            assert_eq!(t, Typography::STANDARD);
+            assert!(t.inter);
+            assert_eq!(t.reading(false), theme::face(true, 14., 400));
+        }
+    }
+
+    #[test]
+    fn explicit_activity_choices_survive_upgrade_and_new_mono_choices_persist() {
+        for inter in [false, true] {
+            let old = serde_json::json!({"typeV1":{
+                "inter":true, "scale":125, "reading_inter":inter,
+                "size":20, "strong":true, "spacing":16
+            }});
+            let mut t = Typography::load(&old);
+            assert!(t.inter);
+            assert_eq!((t.scale, t.size, t.strong, t.spacing), (125, 20, true, 16));
+            assert_eq!(t.reading(false), theme::face(inter, 20., 600));
+            t.inter = false;
+            let saved = serde_json::json!({"typeV2":t});
+            assert_eq!(Typography::load(&saved), t);
+        }
+    }
+
     #[test]
     fn old_compact_rows_and_bounded_type_settings() {
         let raw = serde_json::json!({"compact":true, "typeV1":{"inter":true,"scale":900,"size":1,"spacing":99}});

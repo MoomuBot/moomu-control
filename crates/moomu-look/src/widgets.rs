@@ -361,7 +361,11 @@ impl<'a> Key<'a> {
         } else if self.on && self.tog {
             (
                 if hover || down {
-                    lerp(p.steel, p.accent.text, 0.09)
+                    if p.dark {
+                        lerp(p.steel, p.ink, 0.04)
+                    } else {
+                        lerp(p.steel, p.accent.text, 0.09)
+                    }
                 } else {
                     p.steel
                 },
@@ -548,7 +552,7 @@ pub fn segmented(
     // Moomu Chat and on the site.
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 40.0));
     let painter = ui.painter().clone();
-    painter.rect_filled(track, R_SM, p.bar);
+    painter.rect_filled(track, R_SM, if p.dark { p.paper } else { p.bar });
     let inner = track.shrink(4.0);
     let w = (inner.width() - 4.0 * (options.len() - 1) as f32) / options.len() as f32;
     let mut out = None;
@@ -587,10 +591,8 @@ pub fn segmented(
 /// The same face one step heavier (400 to 500), for what is picked.
 fn medium(f: &FontId) -> FontId {
     match &f.family {
-        FontFamily::Name(n) if n.ends_with('4') => FontId::new(
-            f.size,
-            FontFamily::Name(format!("{}6", &n[..n.len() - 1]).into()),
-        ),
+        FontFamily::Name(n) if n.as_ref() == "tx4" => face(true, f.size, 500),
+        FontFamily::Name(n) if n.as_ref() == "jb4" => mo(f.size, 600),
         _ => f.clone(),
     }
 }
@@ -1005,7 +1007,7 @@ impl Notices {
                     if needs > 0 {
                         let g =
                             ui.painter()
-                                .layout_no_wrap(needs.to_string(), mo(12.0, 500), p.danger);
+                                .layout_no_wrap(needs.to_string(), tx(12.0, 500), p.danger);
                         let pill = Rect::from_min_size(
                             pos2(head.left() + 16.0 + tw + 8.0, head.center().y - 10.0),
                             vec2((g.size().x + 12.0).max(20.0), 20.0),

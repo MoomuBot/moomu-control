@@ -648,7 +648,7 @@ impl App {
         let n = self.info.title.trim().chars().count();
         label(&p, x, y, w, "Title");
         let count = format!("{n}/{limit}");
-        let cfont = mo(13.0, 400);
+        let cfont = tx(13.0, 400);
         let cw = w::tabular_width(&p, &count, &cfont);
         let ccol = if n > limit {
             pl.danger

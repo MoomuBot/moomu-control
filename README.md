@@ -45,7 +45,7 @@ The alert controls at the foot of every page follow Moomu’s live queue, includ
 
 Tips awaiting review appear under **Held tip alerts** on Overview. Read the full message before choosing **Show** to queue the alert or **Hide** to keep it off stream. Both actions leave the payment alone. Channel owners can open **Payments** from the held list or **Settings → Accounts** to review fraud warnings, disputes and eligible refunds in the Moomu dashboard.
 
-**Settings → Appearance** starts with JetBrains Mono. Preview the interface font and scale, then set the activity font, size and weight separately. Choose **Apply** to keep the new typography or **Cancel** to discard the preview. Use **Ctrl+0** to return to 100% scale.
+**Settings → Appearance** defaults to Inter with Plus Jakarta Sans for large headings. JetBrains Mono keeps timers and sign-in codes aligned and remains available as a font choice. Preview the interface font and scale, then set the activity font, size and weight separately. Choose **Apply** to keep the new typography or **Cancel** to discard the preview. Use **Ctrl+0** to return to 100% scale.
 
 **Settings → Layout** controls the alert dock, Twitch ad tools and activity row spacing. **Reload overlays** asks connected Moomu browser sources to reload, including sources in OBS or Meld Studio.
 

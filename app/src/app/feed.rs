@@ -153,7 +153,7 @@ fn paint_row(
         let info = w::line(
             &paint,
             meta,
-            mo(12., if name { 600 } else { 400 }),
+            tx(12., if name { 600 } else { 400 }),
             ink,
             ((right - left) * 0.55).max(1.),
         );

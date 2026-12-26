@@ -221,7 +221,12 @@ impl App {
             RoundState::Final => "Final".into(),
             RoundState::Canceled => "Canceled".into(),
         };
-        let time = paint.layout_no_wrap(status, mo(12.0, 500), p.twitch.text);
+        let font = if matches!(state, RoundState::Open(1..)) {
+            mo(12.0, 500)
+        } else {
+            tx(12.0, 500)
+        };
+        let time = paint.layout_no_wrap(status, font, p.twitch.text);
         self.title(ui, x, y, width - time.size().x - 8.0, title);
         w::galley_in(paint, x + width - time.size().x, y, 30.0, time);
         let question = w::para(paint, &round.title, tx(14.0, 500), p.ink2, width, 0);
@@ -239,7 +244,7 @@ impl App {
                     unit
                 };
                 let score = format!("{amount} {unit}");
-                let score = w::line(paint, score, mo(12.0, 400), p.ink2, width * 0.55);
+                let score = w::line(paint, score, tx(12.0, 400), p.ink2, width * 0.55);
                 let right = x + width - score.size().x;
                 let label = if won {
                     format!("Winner · {}", choice.title)

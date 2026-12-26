@@ -525,7 +525,7 @@ impl App {
                 x,
                 top,
                 54.0,
-                w::line(&paint, count, mo(12.0, 400), p.muted, 24.0),
+                w::line(&paint, count, tx(12.0, 400), p.muted, 24.0),
             );
             let (g, marks) = one_line(
                 &paint,
@@ -614,8 +614,8 @@ impl App {
             self.icons
                 .paint(&p, "dollar", sq.center(), 30.0, pl.accent.deep);
             let tx0 = sq.right() + 16.0;
-            let aw = w::tabular_width(&p, &amount, &mo(14.0, 500));
-            w::tabular(&p, x + w - aw, top, 20.0, &amount, mo(14.0, 500), pl.ink);
+            let aw = w::tabular_width(&p, &amount, &tx(14.0, 500));
+            w::tabular(&p, x + w - aw, top, 20.0, &amount, tx(14.0, 500), pl.ink);
             let (g, m) = one_line(&p, &[(name, tx(14.0, 600), pl.ink)], tw - aw - 16.0);
             put_line(&p, &self.images, tx0, top, 20.0, g, &m);
             let mut ty = top + 20.0;

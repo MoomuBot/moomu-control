@@ -2180,7 +2180,7 @@ impl eframe::App for App {
             storage.set_string(K_CHANNEL, channel.key.clone());
         }
         storage.set_string(K_PAGE, self.page.key().into());
-        storage.set_string(K_PREFS, serde_json::json!({ "overview": self.prefs.overview, "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.density==Density::Compact, "density": self.prefs.density, "typeV1": self.prefs.typography, "theme": self.prefs.theme.key() }).to_string());
+        storage.set_string(K_PREFS, serde_json::json!({ "overview": self.prefs.overview, "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.density==Density::Compact, "density": self.prefs.density, "typeV2": self.prefs.typography, "theme": self.prefs.theme.key() }).to_string());
         storage.set_string(K_SHOW, self.show.clone());
         storage.set_string(K_LAYOUT, "2".into());
         let mut off: Vec<&str> = self.info.off.iter().map(|p| p.key()).collect();

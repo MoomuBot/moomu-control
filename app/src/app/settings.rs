@@ -978,7 +978,7 @@ impl App {
                 if let Some((step, text)) = self.update_dialog.clone() {
                     if step == "error" {
                         note(&mut y, "The update did not finish. Moomu Control is still on the version you had.", pl.danger);
-                        let g = w::para(&p, text, mo(13.0, 400), pl.muted, w, 8);
+                        let g = w::para(&p, text, tx(13.0, 400), pl.muted, w, 8);
                         let gh = g.size().y;
                         p.galley(pos2(x, y + 8.0), g, pl.muted);
                         y += 8.0 + gh + 8.0;

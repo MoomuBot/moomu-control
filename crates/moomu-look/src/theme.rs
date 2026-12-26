@@ -5,12 +5,16 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 /// Notices travel with the standalone binary, including offline installs.
-pub const FONT_LICENSES: [(&str, &str); 3] = [
+pub const FONT_LICENSES: [(&str, &str); 4] = [
+    ("Inter", include_str!("../assets/fonts/LICENSE-Inter.txt")),
+    (
+        "Plus Jakarta Sans",
+        include_str!("../assets/fonts/LICENSE-PlusJakartaSans.txt"),
+    ),
     (
         "JetBrains Mono",
         include_str!("../assets/fonts/LICENSE-JetBrainsMono.txt"),
     ),
-    ("Inter", include_str!("../assets/fonts/LICENSE-Inter.txt")),
     (
         "Twemoji Mozilla",
         include_str!("../assets/fonts/LICENSE-Twemoji.md"),
@@ -75,30 +79,30 @@ const fn rgb(hex: u32) -> Color32 {
 pub const ON: Color32 = rgb(0x0b0d12);
 
 impl Palette {
-    /// Dark: the light greys turned down, as on Moomu's dashboard.
+    /// Neutral charcoal surfaces keep interactive and platform colours distinct.
     pub const fn dark() -> Self {
         Self {
             dark: true,
-            paper: rgb(0x00060f),
-            surface: rgb(0x0a1018),
-            sunk: rgb(0x141a22),
-            raised: rgb(0x0a1018),
-            bar: rgb(0x1f2732),
-            barh: rgb(0x283344),
-            barp: rgb(0x364456),
-            line: rgb(0x1f242c),
-            edge: rgb(0x657083),
-            ink: rgb(0xffffff),
-            ink2: rgb(0xccced5),
-            muted: rgb(0x8f9296),
-            steel: rgb(0x1a2348),
+            paper: rgb(0x121212),
+            surface: rgb(0x1c1c1c),
+            sunk: rgb(0x1c1c1c),
+            raised: rgb(0x1c1c1c),
+            bar: rgb(0x252525),
+            barh: rgb(0x323232),
+            barp: rgb(0x484848),
+            line: rgb(0x323232),
+            edge: rgb(0x484848),
+            ink: rgb(0xf5f5f5),
+            ink2: rgb(0xcccccc),
+            muted: rgb(0xa3a3a3),
+            steel: rgb(0x252525),
             red: rgb(0x8f1f33),
             onred: rgb(0xfaf8f3),
             danger: rgb(0xff867c),
             focusbar: rgb(0x4d94ff),
-            side: rgb(0x0a1018),
-            pane: rgb(0x00060f),
-            panel: rgb(0x0a1018),
+            side: rgb(0x1c1c1c),
+            pane: rgb(0x121212),
+            panel: rgb(0x1c1c1c),
             // rgba(0,0,0,.48), premultiplied.
             shade: Color32::from_rgba_premultiplied(0, 0, 0, 122),
             accent: Hue {
@@ -107,9 +111,9 @@ impl Palette {
                 text: rgb(0x4d94ff),
             },
             grey: Hue {
-                bright: rgb(0x364456),
+                bright: rgb(0x484848),
                 deep: rgb(0xffffff),
-                text: rgb(0xccced5),
+                text: rgb(0xcccccc),
             },
             twitch: Hue {
                 bright: rgb(0x9146ff),
@@ -216,7 +220,7 @@ pub const TITLEBAR: f32 = 42.0;
 
 // The two native windows share an egui context. Keep the role choices local
 // to its UI thread so one preview cannot change another context's font.
-thread_local! { static INTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! { static INTER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
 
 pub fn interface(ctx: &egui::Context, inter: bool) {
     if INTER.replace(inter) != inter {
@@ -225,24 +229,32 @@ pub fn interface(ctx: &egui::Context, inter: bool) {
 }
 
 pub fn face(inter: bool, size: f32, weight: u16) -> FontId {
-    let name = match (inter, weight >= 550) {
-        (false, false) => "jb4",
-        (false, true) => "jb6",
-        (true, false) => "tx4",
-        (true, true) => "tx6",
+    let name = match (inter, weight) {
+        (false, 0..=549) => "jb4",
+        (false, _) => "jb6",
+        (true, 0..=449) => "tx4",
+        (true, 450..=549) => "tx5",
+        (true, 550..=649) => "tx6",
+        (true, _) => "tx7",
     };
     FontId::new(size, FontFamily::Name(name.into()))
 }
 
-pub fn hd(size: f32, _weight: u16) -> FontId {
-    tx(size, 600)
+/// Plus Jakarta Sans for large headings when using the default interface.
+pub fn hd(size: f32, weight: u16) -> FontId {
+    if INTER.get() && size >= 18.0 {
+        let name = if weight >= 600 { "hd7" } else { "hd6" };
+        FontId::new(size, FontFamily::Name(name.into()))
+    } else {
+        tx(size, weight)
+    }
 }
 
 pub fn tx(size: f32, weight: u16) -> FontId {
     face(INTER.get(), size, weight)
 }
 
-/// Times, amounts and identifiers stay tabular with either interface.
+/// Keep ticking clocks and sign-in codes fixed-width with either interface.
 pub fn mo(size: f32, weight: u16) -> FontId {
     face(false, size, weight)
 }
@@ -353,8 +365,28 @@ pub fn install(ctx: &egui::Context) {
     );
     add(
         &mut fonts,
+        "tx5",
+        include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    );
+    add(
+        &mut fonts,
         "tx6",
         include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    );
+    add(
+        &mut fonts,
+        "tx7",
+        include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    );
+    add(
+        &mut fonts,
+        "hd6",
+        include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf"),
+    );
+    add(
+        &mut fonts,
+        "hd7",
+        include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf"),
     );
     // Twemoji in color, so emoji typed or pasted anywhere (the stream title included) show as
     // pictures, matching the Twemoji pictures in the activity feed.
@@ -371,14 +403,14 @@ pub fn install(ctx: &egui::Context) {
         v.extend(fallbacks.iter().cloned());
         v
     };
-    for name in ["jb4", "jb6", "tx4", "tx6"] {
+    for name in ["jb4", "jb6", "tx4", "tx5", "tx6", "tx7", "hd6", "hd7"] {
         fonts
             .families
             .insert(FontFamily::Name(name.into()), family(name));
     }
     fonts
         .families
-        .insert(FontFamily::Proportional, family("jb4"));
+        .insert(FontFamily::Proportional, family("tx4"));
     let mut mono_family = vec!["jb4".to_string(), "emoji".to_string()];
     mono_family.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
     fonts.families.insert(FontFamily::Monospace, mono_family);
@@ -405,7 +437,7 @@ fn style(ctx: &egui::Context) {
         v.hyperlink_color = p.ink;
         // Selected text: a soft wash of the text colour, as on the site.
         v.selection.bg_fill = if p.dark {
-            Color32::from_rgba_unmultiplied(0xec, 0xec, 0xed, 51)
+            p.ink.gamma_multiply(0.2)
         } else {
             Color32::from_rgba_unmultiplied(0x19, 0x1a, 0x1c, 36)
         };
@@ -513,11 +545,32 @@ mod tests {
     }
 
     #[test]
-    fn weights_pick_a_face() {
-        assert_eq!(hd(22., 600), face(false, 22., 600));
+    fn inter_and_jakarta_are_default_and_mono_is_opt_in() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        assert_eq!(hd(22., 500).family, FontFamily::Name("hd6".into()));
+        assert_eq!(hd(22., 700).family, FontFamily::Name("hd7".into()));
+        assert_eq!(hd(15., 500), tx(15., 500));
+        for (weight, name) in [(400, "tx4"), (500, "tx5"), (600, "tx6"), (700, "tx7")] {
+            assert_eq!(tx(14., weight).family, FontFamily::Name(name.into()));
+        }
+        assert_eq!(mo(14., 400).family, FontFamily::Name("jb4".into()));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().fonts_mut(|f| {
+                for font in [FontId::proportional(16.), tx(16., 400), hd(22., 500)] {
+                    assert!(f.glyph_width(&font, 'W') > f.glyph_width(&font, 'i'));
+                }
+                for font in [FontId::monospace(16.), mo(16., 400)] {
+                    assert_eq!(f.glyph_width(&font, 'W'), f.glyph_width(&font, 'i'));
+                }
+            });
+        });
+        out.textures_delta.clear();
+        interface(&ctx, false);
+        assert_eq!(hd(22., 700), mo(22., 700));
         assert_eq!(tx(14., 400), mo(14., 400));
-        assert_ne!(face(true, 14., 600), tx(14., 600));
-        assert_ne!(tx(14., 400), tx(14., 600));
+        interface(&ctx, true);
+        assert_ne!(tx(14., 400), mo(14., 400));
     }
 
     #[test]
@@ -528,6 +581,43 @@ mod tests {
         assert_eq!(Choice::from_key("Dark "), Choice::Dark);
         assert_eq!(Choice::from_key("purple"), Choice::System);
         assert_eq!(Choice::from_key(""), Choice::System);
+    }
+
+    #[test]
+    fn dark_surfaces_and_text_are_neutral() {
+        let p = Palette::dark();
+        assert_eq!(p.paper, rgb(0x121212));
+        assert_eq!(p.surface, rgb(0x1c1c1c));
+        assert_eq!(p.bar, rgb(0x252525));
+        assert_eq!(p.line, rgb(0x323232));
+        assert_eq!(p.edge, rgb(0x484848));
+        assert_eq!(p.muted, rgb(0xa3a3a3));
+        assert_eq!(p.ink, rgb(0xf5f5f5));
+        for c in [
+            p.paper,
+            p.surface,
+            p.sunk,
+            p.raised,
+            p.bar,
+            p.barh,
+            p.barp,
+            p.line,
+            p.edge,
+            p.ink,
+            p.ink2,
+            p.muted,
+            p.steel,
+            p.side,
+            p.pane,
+            p.panel,
+            p.shade,
+            p.grey.bright,
+            p.grey.text,
+        ] {
+            assert_eq!((c.r(), c.g()), (c.g(), c.b()));
+        }
+        assert_eq!(p.accent.text, rgb(0x4d94ff));
+        assert_eq!(p.focusbar, p.accent.text);
     }
 
     #[test]
