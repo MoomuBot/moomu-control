@@ -479,8 +479,7 @@ fn other_words(a: &Activity) -> Desc {
     }
 }
 
-/// The hue of an event's square, by category: blue for live and stream changes, lilac for the
-/// community (follows, subs, raids), sun for money and hype, moss for the bot and rewards.
+/// Use the platform colour for service events and Moomu green for native activity.
 /// Neutral is only for events Moomu Control has no word for yet.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hue {

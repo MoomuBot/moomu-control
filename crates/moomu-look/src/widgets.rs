@@ -123,14 +123,28 @@ pub fn keyboard_focus(ctx: &egui::Context) -> bool {
     on
 }
 
-/// The focus ring: 2px of ink, 2px outside the control. Never on text fields.
+/// Two pixels of accent ink outside the control. Text fields use an underline.
 pub fn focus_ring(ui: &egui::Ui, resp: &Response, rect: Rect, radius: CornerRadius) {
     if resp.has_focus() && keyboard_focus(ui.ctx()) {
         ui.painter().rect_stroke(
             rect.expand(2.0),
             radius,
-            Stroke::new(2.0, pal().ink),
+            Stroke::new(2.0, pal().focusbar),
             StrokeKind::Outside,
+        );
+    }
+}
+
+/// Lime alone has little contrast against white. Keep the control's
+/// silhouette visible in light mode, including when the pointer is over it.
+pub fn accent_outline(painter: &egui::Painter, rect: Rect, radius: CornerRadius) {
+    let p = pal();
+    if !p.dark {
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, p.accent.text),
+            StrokeKind::Inside,
         );
     }
 }
@@ -381,7 +395,7 @@ impl<'a> Key<'a> {
             )
         } else {
             match self.kind {
-                KeyKind::Primary => (accent_key(down, hover), Color32::WHITE),
+                KeyKind::Primary => (accent_key(down, hover), p.accent.deep),
                 KeyKind::Bar => (
                     if down {
                         p.barp
@@ -416,6 +430,9 @@ impl<'a> Key<'a> {
         };
         let painter = ui.painter().clone();
         painter.rect_filled(rect, R_SM, fill);
+        if self.kind == KeyKind::Primary && self.enabled && !self.on {
+            accent_outline(&painter, rect, R_SM);
+        }
         let font = if self.on && self.enabled {
             medium(&self.font)
         } else {
@@ -530,7 +547,11 @@ pub fn switch(
         lerp(p.edge, p.accent.bright, t),
     );
     let knob = pos2(track.left() + 11.0 + 16.0 * t, track.center().y);
-    painter.circle_filled(knob, 8.0, Color32::WHITE);
+    if on {
+        accent_outline(painter, track, CornerRadius::same(12));
+    }
+    let knob_color = if on { p.accent.deep } else { Color32::WHITE };
+    painter.circle_filled(knob, 8.0, knob_color);
     focus_ring(ui, &resp, track, CornerRadius::same(12));
     hand(ui, &resp);
     resp
@@ -888,7 +909,7 @@ impl Notices {
         self.said.as_ref().is_some_and(|s| s.until > now)
     }
 
-    /// Red for unresolved errors and blue for news.
+    /// Red for unresolved errors and green for news.
     fn dot(&self) -> Option<Color32> {
         let p = pal();
         if self.list.iter().any(|n| n.weight == Weight::NeedsYou) {

@@ -53,7 +53,7 @@ pub struct Palette {
     pub pane: Color32,
     pub panel: Color32,
     pub shade: Color32,
-    /// Moomu blue for actions and active selections.
+    /// Moomu green for actions and active selections.
     pub accent: Hue,
     /// A quiet grey for states that need no colour.
     pub grey: Hue,
@@ -76,7 +76,9 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 /// Dark ink, for text on light fills in both sets.
-pub const ON: Color32 = rgb(0x0b0d12);
+pub const ON: Color32 = rgb(0x121212);
+const LIME: Color32 = rgb(0xbbf714);
+const GREEN_INK: Color32 = rgb(0x426000);
 
 impl Palette {
     /// Neutral charcoal surfaces keep interactive and platform colours distinct.
@@ -99,16 +101,16 @@ impl Palette {
             red: rgb(0x8f1f33),
             onred: rgb(0xfaf8f3),
             danger: rgb(0xff867c),
-            focusbar: rgb(0x4d94ff),
+            focusbar: LIME,
             side: rgb(0x1c1c1c),
             pane: rgb(0x121212),
             panel: rgb(0x1c1c1c),
             // rgba(0,0,0,.48), premultiplied.
             shade: Color32::from_rgba_premultiplied(0, 0, 0, 122),
             accent: Hue {
-                bright: rgb(0x165fcc),
-                deep: rgb(0xffffff),
-                text: rgb(0x4d94ff),
+                bright: LIME,
+                deep: ON,
+                text: LIME,
             },
             grey: Hue {
                 bright: rgb(0x484848),
@@ -149,20 +151,20 @@ impl Palette {
             ink: rgb(0x0b0d12),
             ink2: rgb(0x3c3f44),
             muted: rgb(0x5a5f6b),
-            steel: rgb(0xe6ebff),
+            steel: rgb(0xeaf6cc),
             red: rgb(0xbf3028),
             onred: rgb(0xfaf8f3),
             danger: rgb(0xbf3028),
-            focusbar: rgb(0x165fcc),
+            focusbar: GREEN_INK,
             side: rgb(0xffffff),
             pane: rgb(0xf8f9fa),
             panel: rgb(0xffffff),
             // rgba(25,26,28,.12), premultiplied.
             shade: Color32::from_rgba_premultiplied(3, 3, 3, 31),
             accent: Hue {
-                bright: rgb(0x165fcc),
-                deep: rgb(0xffffff),
-                text: rgb(0x165fcc),
+                bright: LIME,
+                deep: ON,
+                text: GREEN_INK,
             },
             grey: Hue {
                 bright: rgb(0xdcdee1),
@@ -434,7 +436,7 @@ fn style(ctx: &egui::Context) {
         v.extreme_bg_color = p.surface;
         v.faint_bg_color = p.surface;
         v.override_text_color = Some(p.ink);
-        v.hyperlink_color = p.ink;
+        v.hyperlink_color = p.accent.text;
         // Selected text: a soft wash of the text colour, as on the site.
         v.selection.bg_fill = if p.dark {
             p.ink.gamma_multiply(0.2)
@@ -442,6 +444,8 @@ fn style(ctx: &egui::Context) {
             Color32::from_rgba_unmultiplied(0x19, 0x1a, 0x1c, 36)
         };
         v.selection.stroke.color = p.ink;
+        v.ime_composition.active_underline_stroke.color = p.focusbar;
+        v.ime_composition.inactive_underline_stroke.color = p.focusbar.linear_multiply(0.5);
         v.text_cursor.stroke.color = p.ink;
         v.text_cursor.stroke.width = 2.0;
         v.window_stroke.width = 0.0;
@@ -616,8 +620,29 @@ mod tests {
         ] {
             assert_eq!((c.r(), c.g()), (c.g(), c.b()));
         }
-        assert_eq!(p.accent.text, rgb(0x4d94ff));
+        assert_eq!(p.accent.text, LIME);
         assert_eq!(p.focusbar, p.accent.text);
+    }
+
+    #[test]
+    fn lime_actions_and_accent_text_have_contrast_in_both_themes() {
+        let luminance = |c: Color32| {
+            let linear = egui::Rgba::from(c);
+            0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b()
+        };
+        let contrast = |a, b| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(p.accent.bright, rgb(0xbbf714));
+            assert_eq!(p.focusbar, p.accent.text);
+            assert!(contrast(p.accent.bright, p.accent.deep) >= 7.0);
+            for bg in [p.paper, p.surface, p.bar, p.steel, p.barh, p.barp] {
+                assert!(contrast(p.accent.text, bg) >= 4.5);
+            }
+        }
+        assert_eq!(Palette::light().accent.text, rgb(0x426000));
     }
 
     #[test]

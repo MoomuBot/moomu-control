@@ -20,7 +20,7 @@ MoomuBot/moomu-control.
 | Layer | Choice | Reason |
 | --- | --- | --- |
 | Window | egui (eframe, glow) | Native drawing, no webview: starts fast, small, and the same on every OS. Up to 0.7 it was Tauri with an HTML UI; 0.8.0 redraws the same design natively. |
-| Appearance | `crates/moomu-look` | Inter for controls and activity, Plus Jakarta Sans for headings, JetBrains Mono for timers and codes, Twemoji, resvg icons and the light and dark palettes. Dark surfaces use neutral charcoal with blue actions and platform accents. About includes the embedded font licenses. |
+| Appearance | `crates/moomu-look` | Inter for controls and activity, Plus Jakarta Sans for headings, JetBrains Mono for timers and codes, Twemoji, resvg icons and the light and dark palettes. Dark surfaces use neutral charcoal. Actions use lime with dark text, and light mode uses dark green for links and focus indicators. Platform accents keep their own colours. About includes the embedded font licenses. |
 | HTTP | reqwest with the OS TLS stack | Uses the Windows and macOS certificate stores, so corporate proxies and antivirus TLS work. |
 | Realtime | tokio-tungstenite | Moomu's live socket is a plain JSON websocket. |
 | Secrets | keyring | Tokens go in Windows Credential Manager, macOS Keychain or Linux Secret Service. Never in files. |

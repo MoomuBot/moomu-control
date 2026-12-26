@@ -790,6 +790,7 @@ impl App {
             let check = Rect::from_center_size(pos2(x + w - 9.0, cy), vec2(17.0, 17.0));
             if on {
                 p.rect_filled(check, CornerRadius::same(5), pl.accent.bright);
+                w::accent_outline(&p, check, CornerRadius::same(5));
                 self.icons
                     .paint(&p, "check", check.center(), 14.0, pl.accent.deep);
             } else if ready == Ready::Yes {

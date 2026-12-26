@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Moomu Control</title>
-  <rect x="32" y="32" width="960" height="960" rx="232" fill="#0B1926"/>
+  <rect x="32" y="32" width="960" height="960" rx="232" fill="#101010"/>
   <g transform="translate(152 206) scale(1.2)">
-    <path fill="#64CAFF" fill-rule="evenodd" d="M181 510 C85 510 10 438 10 344 C10 278 48 219 107 193 Q112 191 111 185 C103 116 70 68 14 43 C-12 32 0 -6 27 1 C107 20 160 76 188 164 Q190 171 198 171 H402 Q410 171 412 164 C440 76 493 20 573 1 C600 -6 612 32 586 43 C530 68 497 116 489 185 Q488 191 493 193 C552 219 590 278 590 344 C590 438 515 510 419 510 Z"/>
-    <path d="M208 258v164" stroke="#0B1926" stroke-width="35" stroke-linecap="round"/><circle cx="208" cy="306" r="55" fill="#0B1926"/><path d="M392 258v164" stroke="#0B1926" stroke-width="35" stroke-linecap="round"/><circle cx="392" cy="374" r="55" fill="#0B1926"/>
+    <path fill="#BBF714" fill-rule="evenodd" d="M181 510 C85 510 10 438 10 344 C10 278 48 219 107 193 Q112 191 111 185 C103 116 70 68 14 43 C-12 32 0 -6 27 1 C107 20 160 76 188 164 Q190 171 198 171 H402 Q410 171 412 164 C440 76 493 20 573 1 C600 -6 612 32 586 43 C530 68 497 116 489 185 Q488 191 493 193 C552 219 590 278 590 344 C590 438 515 510 419 510 Z"/>
+    <path d="M208 258v164" stroke="#101010" stroke-width="35" stroke-linecap="round"/><circle cx="208" cy="306" r="55" fill="#101010"/><path d="M392 258v164" stroke="#101010" stroke-width="35" stroke-linecap="round"/><circle cx="392" cy="374" r="55" fill="#101010"/>
   </g>
 </svg>
