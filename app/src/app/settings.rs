@@ -1,4 +1,4 @@
-//! The Settings window: a native floating window with Accounts, Display and About, and a
+//! The Settings window: a native floating window with Accounts, Appearance, Layout and About, and a
 //! search across all of them.
 
 use super::*;
@@ -13,14 +13,13 @@ enum Row {
     YouTube,
     AdBar,
     Actions,
-    Compact,
     Theme,
     Reload,
     Version,
 }
 
 // The platforms in alphabetical order: none of them is the main one.
-const ROWS: [Row; 10] = [
+const ROWS: [Row; 9] = [
     Row::Moomu,
     Row::Kick,
     Row::Twitch,
@@ -28,7 +27,6 @@ const ROWS: [Row; 10] = [
     Row::Theme,
     Row::AdBar,
     Row::Actions,
-    Row::Compact,
     Row::Reload,
     Row::Version,
 ];
@@ -37,8 +35,9 @@ impl Row {
     fn pane(self) -> Pane {
         match self {
             Row::Moomu | Row::Twitch | Row::Kick | Row::YouTube => Pane::Accounts,
-            Row::Theme | Row::AdBar | Row::Actions | Row::Compact | Row::Reload => Pane::Display,
-            Row::Version => Pane::About,
+            Row::Theme => Pane::Appearance,
+            Row::AdBar | Row::Actions => Pane::Layout,
+            Row::Reload | Row::Version => Pane::About,
         }
     }
 
@@ -49,10 +48,9 @@ impl Row {
             Row::Twitch => "Twitch account link connect disconnect reconnect allow",
             Row::Kick => "Kick account link connect disconnect reconnect",
             Row::YouTube => "YouTube Google account link connect disconnect reconnect",
-            Row::Theme => "Theme appearance look light dark mode system",
+            Row::Theme => "Theme appearance display look light dark mode system type typography font size interface scale activity text line spacing weight reading JetBrains Mono Inter",
             Row::AdBar => "Twitch ads ad break countdown snooze run overview",
-            Row::Actions => "Alert controls mute pause skip quick actions dock",
-            Row::Compact => "Compact rows smaller activity rows so more fit",
+            Row::Actions => "Alert controls mute pause skip quick actions dock layout density compact standard spacious activity rows",
             Row::Reload => "Reload overlays OBS Meld browser sources",
             Row::Version => "Version about update check for updates",
         }
@@ -68,7 +66,7 @@ impl Row {
     }
 }
 
-const PANES: [(Pane, &str, &str, &str); 3] = [
+const PANES: [(Pane, &str, &str, &str); 4] = [
     (
         Pane::Accounts,
         "Accounts",
@@ -76,9 +74,15 @@ const PANES: [(Pane, &str, &str, &str); 3] = [
         "Manage channels connected to Moomu.",
     ),
     (
-        Pane::Display,
-        "Display",
+        Pane::Appearance,
+        "Appearance",
         "sliders",
+        "Preview type changes here, then apply to this app.",
+    ),
+    (
+        Pane::Layout,
+        "Layout",
+        "layers",
         "Choose what stays visible while you stream.",
     ),
     (Pane::About, "About", "about", "Moomu Control for desktop"),
@@ -90,14 +94,6 @@ const NARROW: f32 = 640.0;
 const SIDEBAR: f32 = 224.0;
 /// One section in the list.
 const NAV_ROW: f32 = 36.0;
-
-/// How wide a section is when the sections sit in a row on top.
-fn nav_width(ui: &egui::Ui, label: &str) -> f32 {
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), tx(14.0, 500), pal().ink);
-    12.0 + 16.0 + 8.0 + g.size().x + 12.0
-}
 
 impl App {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
@@ -121,7 +117,7 @@ impl App {
             return;
         }
         let builder = ViewportBuilder::default()
-            .with_title("Moomu Settings")
+            .with_title("Moomu Control Settings")
             .with_inner_size([754.0, 542.0])
             .with_min_inner_size([480.0, 400.0])
             .with_decorations(false)
@@ -147,6 +143,8 @@ impl App {
     }
 
     fn finish_settings(&mut self) {
+        self.confirm = None;
+        self.type_draft = None;
         self.settings_open = false;
         self.close_platform_dialog();
         if self
@@ -167,35 +165,43 @@ impl App {
             ui,
             &self.icons,
             bar,
-            Some("Settings"),
+            Some("Control Settings"),
             Buttons::CLOSE,
             || {},
         );
-        let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
+        self.identity(
+            ui,
+            Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(full.width(), 32.)),
+            false,
+        );
+        let body = Rect::from_min_max(pos2(full.left(), bar.bottom() + 32.), full.max);
         let narrow = full.width() < NARROW;
         let content = if narrow {
-            // Search and the sections on top, the pane under them.
+            let x = body.left() + 12.;
+            let y = body.top() + 8.;
+            let sw = (body.width() * 0.38).clamp(138., 190.);
+            let name = PANES.iter().find(|p| p.0 == self.pane).unwrap().1;
+            let drop = Key::new(name).small().icon_after("caret").spread().show_at(
+                ui,
+                &self.icons,
+                Rect::from_min_size(pos2(x, y), vec2(sw, 32.)),
+                Id::unique("settings-picker"),
+            );
+            egui::Popup::menu(&drop).frame(w::menu_frame()).show(|ui| {
+                for (pane, label, icon, _) in PANES {
+                    if w::menu_item(ui, &self.icons, label, Some(icon), false, true).clicked() {
+                        self.close_platform_dialog();
+                        self.pane = pane;
+                        self.set_query.clear();
+                        ui.close();
+                    }
+                }
+            });
             self.search_field(
                 ui,
-                Rect::from_min_size(
-                    pos2(body.left() + 16.0, body.top() + 8.0),
-                    vec2((body.width() - 32.0).min(320.0), 32.0),
-                ),
+                Rect::from_min_size(pos2(x + sw + 8., y), vec2(body.width() - sw - 32., 32.)),
             );
-            let mut x = body.left() + 16.0;
-            let y = body.top() + 8.0 + 32.0 + 8.0;
-            for pane in PANES {
-                let tw = nav_width(ui, pane.1);
-                self.nav_item(
-                    ui,
-                    Rect::from_min_size(pos2(x, y), vec2(tw, NAV_ROW)),
-                    pane.0,
-                    pane.1,
-                    pane.2,
-                );
-                x += tw + 4.0;
-            }
-            Rect::from_min_max(pos2(body.left(), y + NAV_ROW + 8.0), body.max)
+            Rect::from_min_max(pos2(body.left(), y + 40.), body.max)
         } else {
             // 16 each side, lined up with the title bar's logo.
             let side = Rect::from_min_size(body.min, vec2(SIDEBAR, body.height()));
@@ -229,7 +235,7 @@ impl App {
         ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
             ui.set_clip_rect(content.intersect(ui.clip_rect()));
             egui::ScrollArea::vertical()
-                .id_salt("settings-pane")
+                .id_salt(("settings-pane", self.pane as u8, self.set_query.is_empty()))
                 .auto_shrink([false, false])
                 .show_viewport(ui, |ui, _viewport| {
                     let origin = ui.min_rect().min;
@@ -240,6 +246,7 @@ impl App {
                     ui.set_min_size(vec2(content.width(), 24.0 + h + 32.0));
                 });
         });
+        self.confirmation(ui.ctx());
         closed
     }
 
@@ -270,6 +277,7 @@ impl App {
         let pl = *pal();
         let resp = ui.interact(r, Id::unique(("nav", label)), Sense::click());
         let open = self.set_query.is_empty() && self.pane == pane;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, open, label));
         let p = ui.painter();
         let (fill, ink) = if open {
             (pl.steel, pl.accent.text)
@@ -361,16 +369,18 @@ impl App {
         };
         w::galley_in(&p, x, y, 32.0, w::line(&p, title, hd(24.0, 500), pl.ink, w));
         y += 32.0;
-        w::galley_in(
-            &p,
-            x,
-            y,
-            20.0,
-            w::line(&p, line, tx(13.0, 400), pl.muted, w),
-        );
-        y += 20.0 + 16.0;
+        let lead = w::para(&p, line, tx(13., 400), pl.muted, w, 0);
+        let height = lead.size().y;
+        p.galley(pos2(x, y), lead, pl.muted);
+        y += height + 12.;
         if !rows.is_empty() {
             y += self.panel(ui, x, y, w, &rows);
+            if rows.contains(&Row::Theme) {
+                y += self.type_editor(ui, x, y, w);
+            }
+            if rows.contains(&Row::Actions) {
+                y += self.density_row(ui, x, y + 12., w) + 12.;
+            }
         }
         if query.is_empty() {
             y += self.pane_foot(ui, x, y, w);
@@ -445,13 +455,8 @@ impl App {
                 Some("Keep alerts visible on every page".into()),
                 false,
             ),
-            Row::Compact => (
-                "Compact rows".into(),
-                Some("Fit more events into the activity feed".into()),
-                false,
-            ),
             Row::Reload => (
-                "Reload overlays".into(),
+                "Browser sources".into(),
                 Some("Refresh connected browser sources".into()),
                 false,
             ),
@@ -472,7 +477,9 @@ impl App {
     }
 
     fn row_height(&self, ui: &egui::Ui, row: Row, w: f32) -> f32 {
-        let base = if self.row_text(row).1.is_some() {
+        let base = if self.stack_key(row, ui, w) {
+            96.
+        } else if self.row_text(row).1.is_some() {
             56.0
         } else {
             44.0
@@ -482,6 +489,11 @@ impl App {
         } else {
             base
         }
+    }
+
+    fn stack_key(&self, row: Row, ui: &egui::Ui, width: f32) -> bool {
+        self.row_key(row)
+            .is_some_and(|(k, _)| width < k.measure(ui).x + 204.)
     }
 
     fn connection_note(&self, platform: Platform) -> Option<String> {
@@ -623,7 +635,7 @@ impl App {
                 Key::new(if self.busy.contains("qa:reload") {
                     "Reloading…"
                 } else {
-                    "Reload"
+                    "Reload all overlays"
                 })
                 .small()
                 .icon("layers")
@@ -635,7 +647,7 @@ impl App {
                 "reload",
             )),
             Row::Version if self.update.is_some() => Some((
-                Key::new("Update")
+                Key::new("Update and restart")
                     .small()
                     .primary()
                     .icon("dl")
@@ -693,7 +705,6 @@ impl App {
         match row {
             Row::AdBar => switch_on = Some(self.prefs.adbar),
             Row::Actions => switch_on = Some(self.prefs.actions),
-            Row::Compact => switch_on = Some(self.prefs.compact),
             _ => {}
         }
         if row == Row::Theme {
@@ -729,13 +740,19 @@ impl App {
                         self.next_ads = 0.0;
                     }
                     Row::Actions => self.prefs.actions = !on,
-                    _ => self.prefs.compact = !on,
+                    _ => unreachable!(),
                 }
             }
             right -= 48.0 + 16.0;
         } else if let Some((k, what)) = self.row_key(row) {
             let kw = k.measure(ui).x;
-            let kr = Rect::from_min_size(pos2(right - kw, head.center().y - 16.0), vec2(kw, 32.0));
+            let stack = self.stack_key(row, ui, r.width());
+            let pos = if stack {
+                pos2(lx, head.top() + 56.)
+            } else {
+                pos2(right - kw, head.center().y - 16.)
+            };
+            let kr = Rect::from_min_size(pos, vec2(kw, 32.));
             if k.show_at(
                 ui,
                 &self.icons,
@@ -746,7 +763,9 @@ impl App {
             {
                 self.row_pressed(ui.ctx(), what);
             }
-            right -= kw + 16.0;
+            if !stack {
+                right -= kw + 16.0;
+            }
         }
         let tw = (right - lx).max(40.0);
         if let Some(d) = desc {
@@ -792,7 +811,7 @@ impl App {
     fn row_pressed(&mut self, ctx: &egui::Context, what: &str) {
         let b = self.backend.clone();
         match what {
-            "moomu-out" => self.sign_out(),
+            "moomu-out" => self.request(Intent::SignOut),
             "moomu-in" => self.begin_sign_in(),
             "connections" => self.open_dashboard(ctx, Dashboard::Connections),
             "repair-twitch" => self.open_dashboard(ctx, Dashboard::Connect(Platform::Twitch)),
@@ -807,16 +826,8 @@ impl App {
             "kick-edits" => self.open_platform_ask(Platform::Kick, true),
             "kick-out" => self.run(b.platform_sign_out(Platform::Kick)),
             "yt-out" => self.run(b.platform_sign_out(Platform::YouTube)),
-            "reload" => {
-                if self.auth.role().can_moderate() && self.busy.insert("qa:reload".into()) {
-                    self.run(b.alert_action(
-                        "qa:reload".into(),
-                        "reload",
-                        "Overlay reload requested",
-                    ));
-                }
-            }
-            "update" => self.start_update(),
+            "reload" => self.request(Intent::Reload),
+            "update" => self.request(Intent::Update),
             "check" if self.busy.insert("check-update".into()) => {
                 self.run(updater::check(self.backend.notify.clone(), true))
             }
@@ -862,6 +873,7 @@ impl App {
                     };
                     note(&mut y, explanation, pl.muted);
                 }
+                note(&mut y, &format!("Open {} in the Moomu dashboard", self.channel_name()), pl.muted);
                 let mut left = x;
                 y += 14.0;
                 for (label, destination) in [
@@ -904,7 +916,7 @@ impl App {
                         let waiting = self.busy.contains(&format!("switch:{}", channel.key));
                         let button = Key::new(if waiting { "Switching…" } else { "Switch" })
                             .small()
-                            .enabled(!self.account_cancel.is_cancelled() && self.busy.is_empty());
+                            .enabled(!self.writing());
                         let width = button.measure(ui).x;
                         let area =
                             Rect::from_min_size(pos2(x + w - width, y + 10.0), vec2(width, 32.0));
@@ -935,29 +947,32 @@ impl App {
                         y += 52.0;
                     }
                     if let Some(key) = choice {
-                        self.close_platform_dialog();
-                        self.busy.insert(format!("switch:{key}"));
-                        self.account_cancel.cancel();
-                        self.rt.spawn(self.backend.clone().switch_channel(key));
+                        self.request(Intent::Switch(key));
                     }
                 }
             }
-            Pane::Display => {
-                y += 16.0;
-                let k = Key::new("Reset to defaults").quiet().small();
-                let kw = k.measure(ui).x;
-                if k.show_at(
-                    ui,
-                    &self.icons,
-                    Rect::from_min_size(pos2(x - 8.0, y), vec2(kw, 44.0)),
-                    Id::unique("reset-display"),
-                )
-                .clicked()
+            Pane::Appearance => note(
+                &mut y,
+                "Ctrl/Cmd +, − or 0 changes interface scale outside text fields. Typography reset leaves your layout and theme intact.",
+                pl.muted,
+            ),
+            Pane::Layout => {
+                if Key::new("Customize Overview")
+                    .small()
+                    .show_at(
+                        ui,
+                        &self.icons,
+                        Rect::from_min_size(pos2(x, y), vec2(182., 32.)),
+                        Id::unique("layout-overview"),
+                    )
+                    .clicked()
                 {
-                    self.prefs = Prefs::DEFAULT;
-                    self.next_ads = 0.0;
+                    self.settings_open = false;
+                    self.go(Page::Home);
+                    self.editing_overview = true;
+                    self.scroll_top = true;
                 }
-                y += 44.0;
+                y += 40.;
             }
             Pane::About => {
                 if let Some((step, text)) = self.update_dialog.clone() {
@@ -994,6 +1009,25 @@ impl App {
                         "Moomu Control checks for updates on its own every 15 minutes.",
                         pl.muted,
                     );
+                }
+                let id = Id::unique("font-licenses");
+                let mut expanded = ui.data(|data| data.get_temp::<bool>(id).unwrap_or_default());
+                y += 16.;
+                let label = if expanded { "Hide font licenses" } else { "Font licenses" };
+                if Key::new(label)
+                    .small()
+                    .show_at(ui, &self.icons, Rect::from_min_size(pos2(x, y), vec2(174., 32.)), id)
+                    .clicked()
+                {
+                    expanded = !expanded;
+                    ui.data_mut(|data| data.insert_temp(id, expanded));
+                }
+                y += 32.;
+                if expanded {
+                    for (family, license) in theme::FONT_LICENSES {
+                        note(&mut y, family, pl.ink);
+                        note(&mut y, license, pl.ink2);
+                    }
                 }
             }
         }

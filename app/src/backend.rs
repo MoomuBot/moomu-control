@@ -1011,9 +1011,20 @@ impl Backend {
     }
 
     /// Pause, resume, mute, unmute or skip Moomu's alert queue, or reload overlays.
-    pub async fn alert_action(self: Arc<Self>, key: String, action: &'static str, ok_text: &'static str) {
+    pub async fn alert_action(
+        self: Arc<Self>,
+        key: String,
+        action: &'static str,
+        expected_seq: Option<u64>,
+        ok_text: &'static str,
+    ) {
         let r = match self.for_action(false).await {
-            Ok((c, k)) => c.alerts(&k, action).await.map_err(moomu_err),
+            Ok((c, k)) => c.alerts(&k, action, expected_seq).await.map_err(|e| match e {
+                Error::Http { status: 409, .. } if action == "skip" => {
+                    "The alert changed. Nothing was skipped.".into()
+                }
+                e => moomu_err(e),
+            }),
             Err(e) => Err(e),
         };
         // State frames are ordered. An HTTP response can arrive after a newer

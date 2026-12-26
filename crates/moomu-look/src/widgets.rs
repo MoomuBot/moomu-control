@@ -336,6 +336,12 @@ impl<'a> Key<'a> {
                 Sense::hover()
             },
         );
+        let label = if self.text.is_empty() {
+            self.tip.or(self.icon).unwrap_or_default()
+        } else {
+            self.text
+        };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, self.enabled, label));
         self.paint(ui, icons, rect, resp)
     }
 
@@ -412,7 +418,13 @@ impl<'a> Key<'a> {
             self.font.clone()
         };
         let g = painter.layout_no_wrap(self.text.to_string(), font.clone(), ink);
-        let gap = if self.text.is_empty() || self.icon.is_none() {
+        // Prefer the complete action label over a redundant glyph in tight slots.
+        let icon = self.icon.filter(|_| {
+            self.text.is_empty()
+                || self.align_left
+                || g.size().x + self.icon_size + 24.0 <= rect.width()
+        });
+        let gap = if self.text.is_empty() || icon.is_none() {
             0.0
         } else {
             8.0
@@ -422,7 +434,7 @@ impl<'a> Key<'a> {
         } else {
             g.size().x
         };
-        let total = tw + self.icon.map_or(0.0, |_| self.icon_size + gap);
+        let total = tw + icon.map_or(0.0, |_| self.icon_size + gap);
         let cy = rect.center().y;
         let mut x = if self.align_left {
             rect.left() + self.pad
@@ -430,7 +442,7 @@ impl<'a> Key<'a> {
             rect.center().x - total / 2.0
         };
         x = x.max(rect.left() + 4.0);
-        if let (Some(name), false) = (self.icon, self.icon_after) {
+        if let (Some(name), false) = (icon, self.icon_after) {
             icons.paint(
                 &painter,
                 name,
@@ -444,7 +456,7 @@ impl<'a> Key<'a> {
             let max_w = (rect.right()
                 - self.pad.min(8.0)
                 - x
-                - if self.icon_after {
+                - if self.icon_after && icon.is_some() {
                     self.icon_size + gap
                 } else {
                     0.0
@@ -459,7 +471,7 @@ impl<'a> Key<'a> {
             painter.galley(pos2(x, cy - g.size().y / 2.0), g, ink);
             x += gw + gap;
         }
-        if let (Some(name), true) = (self.icon, self.icon_after) {
+        if let (Some(name), true) = (icon, self.icon_after) {
             let ix = if self.align_left {
                 rect.right() - self.pad - self.icon_size
             } else {
@@ -497,6 +509,9 @@ pub fn switch(
 ) -> Response {
     let p = *pal();
     let resp = ui.interact(hit, id, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), on, label)
+    });
     let resp = if label.is_empty() {
         resp
     } else {
@@ -545,6 +560,7 @@ pub fn segmented(
         let hit = Rect::from_center_size(r.center(), vec2(w + 4.0, 44.0));
         let resp = ui.interact(hit, id.with(i), Sense::click());
         let on = i == picked;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
         if on {
             painter.rect_filled(r, R_SM, p.steel);
         } else if resp.is_pointer_button_down_on() {
@@ -573,7 +589,7 @@ fn medium(f: &FontId) -> FontId {
     match &f.family {
         FontFamily::Name(n) if n.ends_with('4') => FontId::new(
             f.size,
-            FontFamily::Name(format!("{}5", &n[..n.len() - 1]).into()),
+            FontFamily::Name(format!("{}6", &n[..n.len() - 1]).into()),
         ),
         _ => f.clone(),
     }

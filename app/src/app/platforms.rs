@@ -202,6 +202,9 @@ impl App {
                 self.target_changed(old.platform);
                 if old.platform == Platform::Kick {
                     self.kick_applying = false;
+                    if let Some(k) = self.kick_kept.as_mut() {
+                        k.retry = None;
+                    }
                 }
                 if self.info.saving.contains(&old.platform) {
                     self.on_info_saved(
@@ -316,6 +319,11 @@ impl App {
             Err(e) => {
                 log::warn!("{}: {e}", p.name());
                 v.failed = Some(e);
+                if p == Platform::Kick {
+                    if let Some(k) = self.kick_kept.as_mut() {
+                        k.retry = None;
+                    }
+                }
             }
         }
     }
@@ -330,7 +338,19 @@ impl App {
         held: bool,
     ) {
         if p == Platform::Kick && self.kick_applying {
-            self.kick_applied(ctx, r);
+            self.kick_applied(
+                ctx,
+                r.and_then(|s| {
+                    if held || !s.live {
+                        Err("Kick is offline".into())
+                    } else {
+                        Ok(s)
+                    }
+                }),
+            );
+            return;
+        }
+        if !self.info.saving.contains(&p) {
             return;
         }
         let r = r.map(|mut s| {
@@ -404,10 +424,12 @@ impl App {
         let mut checking = false;
         let mut unavailable = false;
         let mut top = y + 40.0;
+        let narrow = width < 320.;
+        let row_h = if narrow { 88. } else { 56. };
         // A single raised group separates destinations from the flat activity
         // feed. Use a solid tile for each platform and keep its own metrics.
         if !rows.is_empty() {
-            let group = Rect::from_min_size(pos2(x, top), vec2(width, rows.len() as f32 * 56.0));
+            let group = Rect::from_min_size(pos2(x, top), vec2(width, rows.len() as f32 * row_h));
             paint.rect_filled(group, R_MD, p.surface);
         }
         for &platform in &rows {
@@ -490,7 +512,7 @@ impl App {
             live |= state == Stream::Live;
             checking |= state == Stream::Connecting;
             unavailable |= matches!(state, Stream::Disconnected | Stream::Reconnecting);
-            let row = Rect::from_min_size(pos2(x, top), vec2(width, 56.0));
+            let row = Rect::from_min_size(pos2(x, top), vec2(width, row_h));
             let label = platform.name();
             let left = x + 54.0;
             let right = row.right() - 10.0;
@@ -518,9 +540,13 @@ impl App {
                     duration,
                     mo(12.0, 400),
                     p.muted,
-                    right - left - 182.0,
+                    if narrow { 86. } else { right - left - 182.0 },
                 );
-                w::galley_in(&paint, left + 78.0, top + 7.0, 21.0, time);
+                if narrow {
+                    w::galley_in(&paint, left, top + 27., 18., time);
+                } else {
+                    w::galley_in(&paint, left + 78.0, top + 7.0, 21.0, time);
+                }
                 ticking |= row.intersects(ui.clip_rect());
             }
             let limit = self
@@ -545,22 +571,34 @@ impl App {
             let actionable = issue.is_some()
                 || needs_access
                 || matches!(state, Stream::Disconnected | Stream::Reconnecting);
-            let desc = w::line(
-                &paint,
-                &subline,
-                tx(12.0, 400),
-                p.muted,
-                right
-                    - left
-                    - if limit.is_some() {
-                        128.0
-                    } else if actionable {
-                        100.0
-                    } else {
-                        0.0
-                    },
-            );
-            w::galley_in(&paint, left, top + 28.0, 18.0, desc);
+            if narrow {
+                let desc = w::para(
+                    &paint,
+                    subline.as_str(),
+                    tx(12., 400),
+                    p.muted,
+                    width - 20.,
+                    2,
+                );
+                paint.galley(pos2(x + 10., top + 49.), desc, p.muted);
+            } else {
+                let desc = w::line(
+                    &paint,
+                    &subline,
+                    tx(12.0, 400),
+                    p.muted,
+                    right
+                        - left
+                        - if limit.is_some() {
+                            128.0
+                        } else if actionable {
+                            100.0
+                        } else {
+                            0.0
+                        },
+                );
+                w::galley_in(&paint, left, top + 28.0, 18.0, desc);
+            }
             if let Some(c) = issue {
                 let label = if self.auth.owns() && c.needs_link() {
                     "Reconnect"
@@ -632,7 +670,16 @@ impl App {
                 }
             } else {
                 let count = viewers.filter(|_| state == Stream::Live);
-                let label = count.map_or_else(|| state.word().to_owned(), |n| num(Some(n)));
+                let label = count.map_or_else(
+                    || {
+                        if state == Stream::Live {
+                            "—".into()
+                        } else {
+                            state.word().to_owned()
+                        }
+                    },
+                    |n| num(Some(n)),
+                );
                 let ink = if state == Stream::Live {
                     p.ink
                 } else {
@@ -643,9 +690,11 @@ impl App {
                 } else {
                     tx(13.0, 500)
                 };
-                let text = w::line(&paint, label, font, ink, 96.0);
+                let text = w::line(&paint, label, font, ink, (right - left - 66.).min(96.0));
                 w::galley_in(&paint, right - text.size().x, top + 7.0, 21.0, text);
-                let detail = if let Some(n) = count {
+                let detail = if state == Stream::Live && count.is_none() {
+                    Some("Unavailable".to_string())
+                } else if let Some(n) = count {
                     Some(if n == 1 {
                         "viewer".to_owned()
                     } else {
@@ -669,7 +718,7 @@ impl App {
                             .x
                         - 10.0;
                     let label = paint.layout_no_wrap(detail, tx(12.0, 400), p.muted);
-                    if label.size().x <= room {
+                    if label.size().x <= (if narrow { right - left - 72. } else { room }) {
                         w::galley_in(&paint, right - label.size().x, top + 28.0, 18.0, label);
                     }
                 }
@@ -681,7 +730,7 @@ impl App {
                 ui.interact(row, Id::unique(("destination", platform)), Sense::hover())
                     .on_hover_text(format!("{} · {account}\n{subline}{note}", platform.name()));
             }
-            top += 56.0;
+            top += row_h;
         }
         if ticking {
             let wait = 1000 - clock.timestamp_subsec_millis().min(999);
@@ -709,8 +758,13 @@ impl App {
                 right -= 16.0;
             }
         }
-        let channel = self.channel_name();
-        let title = w::line(&paint, &channel, hd(22.0, 600), p.ink, right - x - 12.0);
+        let title = w::line(
+            &paint,
+            "Destinations",
+            tx(16.0, 600),
+            p.ink,
+            right - x - 12.0,
+        );
         w::galley_in(&paint, x, y, 30.0, title);
         if rows.is_empty() {
             let message = if !self.auth.checks_ready {

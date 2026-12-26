@@ -128,7 +128,7 @@ impl App {
             x,
             y0,
             width - size,
-            if open {
+            if open && width >= 270. {
                 "Customize overview"
             } else {
                 "Overview"
@@ -160,7 +160,8 @@ impl App {
             let last = Layout::slot(b).is_some()
                 && on
                 && layout.hidden.iter().filter(|v| !**v).count() == 1;
-            let hit = rect(x, y, width - 116.0, 40.0);
+            let stack = width < 320.;
+            let hit = rect(x, y, width - 116.0, if stack { 64. } else { 40. });
             w::galley_in(
                 &paint,
                 x,
@@ -171,9 +172,12 @@ impl App {
                     label,
                     tx(13.0, 500),
                     if on { pal().ink } else { pal().muted },
-                    width - 170.0,
+                    if stack { width } else { width - 170. },
                 ),
             );
+            if stack {
+                y += 24.;
+            }
             let response = w::switch(
                 ui,
                 rect(right - 162.0, y + 8.0, 44.0, 24.0),
@@ -245,13 +249,13 @@ impl App {
             }
             y += 48.0;
         }
-        if Key::new("Restore defaults")
+        if Key::new("Restore Overview")
             .quiet()
             .small()
             .show_at(
                 ui,
                 &self.icons,
-                rect(x, y, 140.0, 32.0),
+                rect(x, y, 164.0, 32.0),
                 Id::unique("overview-reset"),
             )
             .clicked()

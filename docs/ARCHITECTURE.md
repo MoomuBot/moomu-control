@@ -20,7 +20,7 @@ MoomuBot/moomu-control.
 | Layer | Choice | Reason |
 | --- | --- | --- |
 | Window | egui (eframe, glow) | Native drawing, no webview: starts fast, small, and the same on every OS. Up to 0.7 it was Tauri with an HTML UI; 0.8.0 redraws the same design natively. |
-| Appearance | `crates/moomu-look` | Inter controls, Plus Jakarta Sans headings, Geist Mono times, Twemoji, resvg icons and the light and dark palettes shared with Chat. |
+| Appearance | `crates/moomu-look` | JetBrains Mono, optional Inter, Twemoji, resvg icons and the light and dark palettes. About includes the embedded font licenses. |
 | HTTP | reqwest with the OS TLS stack | Uses the Windows and macOS certificate stores, so corporate proxies and antivirus TLS work. |
 | Realtime | tokio-tungstenite | Moomu's live socket is a plain JSON websocket. |
 | Secrets | keyring | Tokens go in Windows Credential Manager, macOS Keychain or Linux Secret Service. Never in files. |
@@ -49,7 +49,10 @@ app/                    The desktop app (Cargo package `pine`)
   src/app/stream_info.rs    Stream info: one title and category for every ticked platform,
                             category covers side by side, closest matches where one is missing
   src/app/feed.rs           Activity rows and the Activity page
-  src/app/settings.rs       The Settings window (Accounts, Display, About) and search
+  src/app/settings.rs       Settings (Accounts, Appearance, Layout, About) and search
+  src/app/appearance.rs     Typography preview, bounded text controls and density
+  src/app/safeguards.rs     Channel and role, draft checks and maintenance confirmations
+  src/app/kick_hold.rs      Deferred edits and conflict checks at go-live
   src/app/platforms.rs      Per-platform audience rows, status reads and connection flows
   src/backend/streams.rs    Kick and YouTube sessions: sign-in, status, edits, sign-out
   src/backend.rs            Signed-in sessions and every network call, answering with events
@@ -137,13 +140,18 @@ Use `MOOMU_CONTROL_DEMO_NOTICES=1` with `MOOMU_CONTROL_DEMO=1` to check sample n
   through Moomu removes them.
   Kick is read every 30 seconds and YouTube every 60 (its reads come from a daily quota), twice
   as long while the window is minimized.
+  Control keeps offline Kick edits and their prior values locally, tied to the Kick broadcaster ID.
+  A fresh live read compares only the edited fields before applying a change. A conflict or
+  unsuccessful write requires review. A retry reads Kick again and checks the reviewed values
+  before writing. Legacy entries without a baseline also require review. The review step is local
+  and cannot prevent edits made between a platform read and write.
 
 ## Realtime flow
 
 1. Connect to Moomu's socket with the API token and say hello as `feed` with the last event
    seen, so a reconnect gets what it missed.
 2. Convert non-chat events into feed items and replace existing items on `updated`. Reload history after a truncated replay and refresh held tips and music on reconnect.
-3. Read the queue from `ready.state` and subsequent `state` frames. Disable controls while disconnected or a command is pending. Keep updates ordered by reading the socket instead of racing HTTP response snapshots.
+3. Read the queue from `ready.state` and subsequent `state` frames. Disable controls while disconnected or a command is pending. Keep updates ordered by reading the socket instead of racing HTTP response snapshots. Skip alert sends the playing sequence as `expectedSeq` and waits for a different sequence before rearming. A server conflict leaves the new alert alone.
 4. Ping every 10 seconds. A socket quiet for 25 seconds is dropped and reopened. Reconnect attempts back off from 0.5 to 10 seconds. An authorization failure ends the local session.
 
 ## Held tip alerts

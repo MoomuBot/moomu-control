@@ -2,6 +2,10 @@
 //! and the alert controls. Keep interactive elements outside scroll clips
 //! when they should remain reachable throughout a live broadcast.
 
+mod appearance;
+use appearance::{Density, Typography};
+mod safeguards;
+use safeguards::Intent;
 mod audience;
 mod feed;
 mod home;
@@ -52,7 +56,7 @@ const SCOPE_FEATURES: [(&str, &str); 8] = [
     (Audience::Poll.scope(), "polls"),
 ];
 const UPDATE_CHECK_S: f64 = 15.0 * 60.0;
-const DOCK_H: f32 = 90.0;
+const DOCK_H: f32 = 88.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -84,7 +88,8 @@ impl Page {
 #[derive(Clone, Copy, PartialEq)]
 enum Pane {
     Accounts,
-    Display,
+    Appearance,
+    Layout,
     About,
 }
 
@@ -92,7 +97,8 @@ struct Prefs {
     overview: overview::Layout,
     adbar: bool,
     actions: bool,
-    compact: bool,
+    density: Density,
+    typography: Typography,
     /// Light, dark, or the system's look.
     theme: theme::Choice,
 }
@@ -102,7 +108,8 @@ impl Prefs {
         overview: overview::Layout::DEFAULT,
         adbar: true,
         actions: true,
-        compact: false,
+        density: Density::Standard,
+        typography: Typography::STANDARD,
         theme: theme::Choice::System,
     };
 }
@@ -241,6 +248,8 @@ pub struct App {
     feed_loading: bool,
     feed_failed: bool,
     feed_query: String,
+    // First event in view, its clipped fraction, and previous row height.
+    feed_anchor: Option<(String, f32, f32)>,
 
     followers: Option<u64>,
     subs: Option<u64>,
@@ -271,7 +280,14 @@ pub struct App {
     sr: Option<Songs>,
     sr_failed: bool,
     skip_track: Option<String>,
+    skip_alert: Option<u64>,
+    reconnecting: bool,
+    confirm: Option<Intent>,
+    closing: bool,
+    detail_id: Option<String>,
 
+    type_draft: Option<Typography>,
+    type_undo: Option<Typography>,
     settings_open: bool,
     pane: Pane,
     set_query: String,
@@ -329,6 +345,7 @@ const K_INFO_OFF: &str = "infoOff";
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Handle) -> Self {
         theme::install(&cc.egui_ctx);
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let notify: crate::backend::Notify = Arc::new(move |e| {
@@ -375,7 +392,8 @@ impl App {
                 overview: overview::Layout::load(&prefs_raw),
                 adbar: pref("adbar", d.adbar),
                 actions: pref("actions", d.actions),
-                compact: pref("compact", d.compact),
+                density: Density::load(&prefs_raw),
+                typography: Typography::load(&prefs_raw),
                 theme: theme::Choice::from_key(&theme_key),
             },
             show,
@@ -391,6 +409,7 @@ impl App {
             feed_loading: false,
             feed_failed: false,
             feed_query: String::new(),
+            feed_anchor: None,
             followers: None,
             subs: None,
             viewers: ViewerView::default(),
@@ -417,6 +436,13 @@ impl App {
             sr: None,
             sr_failed: false,
             skip_track: None,
+            skip_alert: None,
+            reconnecting: false,
+            confirm: None,
+            closing: false,
+            detail_id: None,
+            type_draft: None,
+            type_undo: None,
             settings_open: false,
             pane: Pane::Accounts,
             set_query: String::new(),
@@ -919,6 +945,10 @@ impl App {
                     }
                 },
                 Ev::SavedPendingRefresh(p) => {
+                    if !(self.info.saving.contains(&p) || p == Platform::Kick && self.kick_applying)
+                    {
+                        continue;
+                    }
                     if p == Platform::Twitch {
                         self.next_info = now;
                         self.twitch_info = None;
@@ -939,6 +969,9 @@ impl App {
                     );
                 }
                 Ev::ChannelSaved(r) => {
+                    if !self.info.saving.contains(&Platform::Twitch) {
+                        continue;
+                    }
                     let r = r.map(|info| {
                         self.twitch_info = Some(info);
                         false
@@ -1016,9 +1049,14 @@ impl App {
                         self.load_feed();
                     }
                     self.notices.dismiss("live-feed");
+                    self.reconnecting = false;
+                    if s.playing != self.skip_alert {
+                        self.skip_alert = None;
+                    }
                     self.queue = Some(s);
                 }
                 Ev::FeedOffline => {
+                    self.reconnecting = true;
                     if self.queue.take().is_some() {
                         self.notices.post(
                             "live-feed",
@@ -1125,6 +1163,9 @@ impl App {
                     ok_text,
                 } => {
                     self.busy.remove(&key);
+                    if key == "qa:skip" && result.is_err() {
+                        self.skip_alert = None;
+                    }
                     if key == "sr:skip" && result.is_err() {
                         self.skip_track = None;
                     }
@@ -1257,6 +1298,10 @@ impl App {
                 self.allow_url = None;
                 self.twitch_link = None;
             }
+            self.confirm = None;
+            self.detail_id = None;
+            self.skip_alert = None;
+            self.reconnecting = false;
             self.info = stream_info::InfoEdit::with_off(std::mem::take(&mut self.info.off));
             self.kick_applying = false;
             self.busy.clear();
@@ -1266,6 +1311,7 @@ impl App {
             self.feed_loading = false;
             self.feed_failed = false;
             self.feed_query.clear();
+            self.feed_anchor = None;
             self.followers = None;
             self.subs = None;
             self.viewers = ViewerView::default();
@@ -1465,15 +1511,12 @@ impl App {
     fn notice_action(&mut self, id: &str) {
         match id {
             "held-tips" => self.load_tips(),
-            "update" => self.start_update(),
+            "update" => self.request(Intent::Update),
             "reconnect" => self.open_twitch_dialog(),
             "allow" => self.allow_on_twitch(),
             "lost-kick" => self.open_platform_dialog(Platform::Kick),
             "lost-youtube" => self.open_platform_dialog(Platform::YouTube),
-            "moomu" => {
-                self.moomu_lost = false;
-                self.sign_out();
-            }
+            "moomu" => self.request(Intent::SignOut),
             _ => {}
         }
     }
@@ -1581,6 +1624,44 @@ impl App {
         let labels =
             items.map(|(_, label, _)| paint.layout_no_wrap(label.to_owned(), tx(13.0, 600), p.ink));
         let sum: f32 = labels.iter().map(|g| g.size().x).sum();
+        if row.width() < sum + 56. {
+            let active = items.iter().find(|it| it.0 == self.page).unwrap();
+            let button = Key::new(active.1)
+                .icon_after("caret")
+                .spread()
+                .tip("Switch page · Ctrl+1–4")
+                .show_at(
+                    ui,
+                    &self.icons,
+                    row.shrink2(vec2(12., 4.)),
+                    Id::unique("compact-navigation"),
+                );
+            egui::Popup::menu(&button)
+                .frame(w::menu_frame())
+                .show(|ui| {
+                    for (i, (page, name, _)) in items.iter().enumerate() {
+                        if w::menu_item(
+                            ui,
+                            &self.icons,
+                            &format!("{}  {name}", i + 1),
+                            (*page == self.page).then_some("check"),
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.go(*page);
+                            ui.close();
+                        }
+                    }
+                });
+            for (page, _, key) in items {
+                if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+                    self.go(page);
+                }
+            }
+            return;
+        }
         let space = ((row.width() - 32.0 - sum) / 3.0).clamp(6.0, 36.0);
         let mut x = row.left() + 16.0;
         for (i, (page, label, key)) in items.iter().copied().enumerate() {
@@ -1592,6 +1673,7 @@ impl App {
                 vec2(width + offset * 2.0, row.height()),
             );
             let resp = ui.interact(r, Id::unique(("navigation", i)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
             let ink = if active {
                 p.accent.text
             } else if resp.hovered() {
@@ -1625,6 +1707,7 @@ impl App {
             .id_salt(("main", self.page.key()))
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.scroll_top) {
+            self.feed_anchor = None;
             area = area.vertical_scroll_offset(0.0);
         }
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
@@ -1659,102 +1742,165 @@ impl App {
         });
     }
 
-    /// One small, persistent transport for the alert queue. No optimistic state.
+    fn dock_height(&self, width: f32) -> f32 {
+        let fault = self
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.overlays_connected == 0)
+            || !self.auth.role().can_moderate();
+        DOCK_H + if fault { 24. } else { 0. } + if width < 314. { 40. } else { 0. }
+    }
+
+    /// Only ordered live frames update this transport, never a late HTTP response.
     fn dock(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = *pal();
         let painter = ui.painter().clone();
-        painter.rect_filled(rect, 0.0, p.surface);
-        painter.line_segment([rect.left_top(), rect.right_top()], (1.0, p.line));
-        let x = rect.left() + 16.0;
+        painter.rect_filled(rect, 0., p.surface);
+        painter.line_segment([rect.left_top(), rect.right_top()], (1., p.line));
+        let width = rect.width() - 24.;
+        let x = rect.left() + 12.;
         let y = rect.top();
-        let width = rect.width() - 32.0;
-        w::galley_in(
-            &painter,
-            x,
-            y,
-            39.0,
-            w::line(&painter, "Alerts", tx(14.0, 600), p.ink, 70.0),
-        );
         let queue = self.queue.as_ref();
-        let muted = queue.is_some_and(|s| s.muted);
-        let paused = queue.is_some_and(|s| s.paused);
-        let playing = queue.is_some_and(|s| s.playing.is_some());
-        let label = queue_label(queue);
+        let playing = queue.and_then(|q| q.playing);
+        let muted = queue.is_some_and(|q| q.muted);
+        let paused = queue.is_some_and(|q| q.paused);
+        let state = queue_label(queue, self.reconnecting);
+        let heading = if width < 300. && state.len() > 22 {
+            ""
+        } else {
+            "Alerts"
+        };
+        let name = painter.layout_no_wrap(heading.into(), tx(14., 600), p.ink);
+        let ink = if paused || muted || queue.is_none() {
+            p.accent.text
+        } else {
+            p.muted
+        };
         let status = w::line(
             &painter,
-            &label,
-            tx(12.0, 500),
-            if paused || muted {
-                p.accent.text
-            } else {
-                p.muted
-            },
-            width - 70.0,
+            &state,
+            tx(12., 500),
+            ink,
+            width - name.size().x - 4.,
         );
-        w::galley_in(&painter, x + width - status.size().x, y, 39.0, status);
-        let locked = !self.auth.role().can_moderate()
+        w::galley_in(&painter, x, y, 36., name);
+        w::galley_in(&painter, x + width - status.size().x, y, 36., status);
+        let read_only = !self.auth.role().can_moderate();
+        let disconnected = queue.is_some_and(|q| q.overlays_connected == 0);
+        let note = match (disconnected, read_only) {
+            (false, false) => "",
+            (true, false) if width >= 320. => "No overlay connected · Open the source in OBS",
+            (true, false) => "No overlay · Open the OBS source",
+            (true, true) => "No overlay connected · Read only",
+            (false, true) => "Read only · Moderator access needed",
+        };
+        if !note.is_empty() {
+            w::galley_in(
+                &painter,
+                x,
+                y + 32.,
+                24.,
+                w::line(&painter, note, tx(12., 400), p.ink2, width),
+            );
+        }
+        let locked = read_only
             || self.account_cancel.is_cancelled()
             || queue.is_none()
             || self.moomu_lost
             || self.busy.iter().any(|s| s.starts_with("qa:"));
-        let controls = [
-            (
-                "mute",
-                if muted { "unmute" } else { "mute" },
-                if muted { "Unmute" } else { "Mute" },
-                "mute",
-                muted,
-                "Toggle alert audio",
-            ),
+        let wide = width >= 385.;
+        let labels = [
             (
                 "pause",
                 if paused { "resume" } else { "pause" },
-                if paused { "Resume" } else { "Pause" },
+                if paused {
+                    "Resume alerts"
+                } else {
+                    "Pause alerts"
+                },
                 if paused { "play" } else { "pause" },
                 paused,
-                "Hold or resume the queue",
+                "Pause holds the queue until you resume",
+            ),
+            (
+                "mute",
+                if muted { "unmute" } else { "mute" },
+                if muted {
+                    "Unmute alerts"
+                } else {
+                    "Mute alerts"
+                },
+                "mute",
+                muted,
+                "Mute turns off alert audio",
             ),
             (
                 "skip",
                 "skip",
-                "Skip",
+                "Skip alert",
                 "skip",
                 false,
-                if playing {
-                    "Skip the current alert"
+                if playing.is_some() {
+                    "End this alert"
                 } else {
                     "No alert is playing"
                 },
             ),
         ];
-        let cell = (width - 16.0) / 3.0;
-        for (i, (key, action, label, icon, active, tip)) in controls.into_iter().enumerate() {
-            let r = Rect::from_min_size(
-                pos2(x + i as f32 * (cell + 8.0), y + 39.0),
-                vec2(cell, 36.0),
-            );
-            let code = format!("qa:{key}");
-            let key_ui = Key::new(if self.busy.contains(&code) {
-                "Sending…"
+        let split = rect.width() < 314.;
+        let cols = if split { 2. } else { 3. };
+        let cell = (width - 8. * (cols - 1.)) / cols;
+        for (i, (key, action, label, icon, on, tip)) in labels.into_iter().enumerate() {
+            let last = key == "skip";
+            let top = rect.bottom() - 48.;
+            let r = if split && last {
+                Rect::from_min_size(pos2(x, top), vec2(width, 36.))
             } else {
+                Rect::from_min_size(
+                    pos2(
+                        x + i as f32 * (cell + 8.),
+                        if split { top - 40. } else { top },
+                    ),
+                    vec2(cell, 36.),
+                )
+            };
+            let code = format!("qa:{key}");
+            let pending = self.busy.contains(&code)
+                || (last && playing.is_some() && self.skip_alert == playing);
+            let caption = if pending {
+                "Sending…"
+            } else if wide || last {
                 label
-            })
-            .icon(icon)
-            .toggle(active)
-            .enabled(!locked && (key != "skip" || playing))
-            .tip(tip);
-            if key_ui
-                .show_at(ui, &self.icons, r, Id::unique(("dock", key)))
+            } else {
+                label.split_once(' ').unwrap().0
+            };
+            let expected = if last { playing } else { None };
+            let enabled = !locked && !pending && (!last || playing.is_some());
+            if Key::new(caption)
+                .icon(icon)
+                .toggle(on)
+                .enabled(enabled)
+                .tip(tip)
+                .show_at(ui, &self.icons, r, Id::unique(("dock", action, expected)))
                 .clicked()
+                && enabled
             {
+                if last {
+                    self.skip_alert = expected;
+                }
                 self.busy.insert(code.clone());
-                self.run(self.backend.clone().alert_action(code, action, ""));
+                self.run(
+                    self.backend
+                        .clone()
+                        .alert_action(code, action, expected, ""),
+                );
                 break;
             }
         }
     }
 
     fn sign_out(&mut self) {
+        self.moomu_lost = false;
         self.settings_open = false;
         self.login_cancel.cancel();
         self.queue = None;
@@ -1930,6 +2076,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.prefs.typography.apply(&ctx);
         theme::set_choice(self.prefs.theme);
         theme::follow_system(&ctx);
         if std::mem::take(&mut self.resize_once) {
@@ -1944,10 +2091,15 @@ impl eframe::App for App {
         ui.painter().rect_filled(full, 0.0, p.paper);
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
         let hwnd = self.hwnd;
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
         if chrome::titlebar(ui, &self.icons, bar, Some("Control"), Buttons::ALL, || {
             crate::drag::keep_current_size(hwnd)
-        }) {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }) || (close_requested && !self.closing)
+        {
+            if close_requested {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+            self.request(Intent::Close);
         }
         let utility = |i: f32| {
             Rect::from_center_size(
@@ -1973,9 +2125,18 @@ impl eframe::App for App {
         if self.restored && self.auth.moomu.is_none() {
             self.welcome(ui, body);
         } else if self.restored {
-            let row = Rect::from_min_size(body.min, vec2(body.width(), 40.0));
+            self.identity(
+                ui,
+                Rect::from_min_size(body.min, vec2(body.width(), 32.)),
+                true,
+            );
+            let row = Rect::from_min_size(body.min + vec2(0., 32.), vec2(body.width(), 40.0));
             self.navigation(ui, row);
-            let dock_h = if self.prefs.actions { DOCK_H } else { 0.0 };
+            let dock_h = if self.prefs.actions {
+                self.dock_height(body.width())
+            } else {
+                0.0
+            };
             let content = Rect::from_min_max(
                 pos2(body.left(), row.bottom()),
                 pos2(body.right(), (body.bottom() - dock_h).max(row.bottom())),
@@ -1990,13 +2151,20 @@ impl eframe::App for App {
         if self.notices.speaking(&ctx) {
             let bottom = body.bottom()
                 - if self.prefs.actions && self.auth.moomu.is_some() {
-                    DOCK_H
+                    self.dock_height(body.width())
                 } else {
                     0.0
                 };
             self.notices.toast(ui, bottom - 8.0);
         }
+        self.activity_detail(&ctx);
         self.settings_window(&ctx);
+        if !self.settings_open {
+            self.confirmation(&ctx);
+        }
+        if self.closing {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         let (pressed, cleared) = self.notices.panel(&ctx, &self.icons, bell);
         for id in pressed {
             self.notice_action(&id);
@@ -2012,7 +2180,7 @@ impl eframe::App for App {
             storage.set_string(K_CHANNEL, channel.key.clone());
         }
         storage.set_string(K_PAGE, self.page.key().into());
-        storage.set_string(K_PREFS, serde_json::json!({ "overview": self.prefs.overview, "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.compact, "theme": self.prefs.theme.key() }).to_string());
+        storage.set_string(K_PREFS, serde_json::json!({ "overview": self.prefs.overview, "adbar": self.prefs.adbar, "actions": self.prefs.actions, "compact": self.prefs.density==Density::Compact, "density": self.prefs.density, "typeV1": self.prefs.typography, "theme": self.prefs.theme.key() }).to_string());
         storage.set_string(K_SHOW, self.show.clone());
         storage.set_string(K_LAYOUT, "2".into());
         let mut off: Vec<&str> = self.info.off.iter().map(|p| p.key()).collect();
@@ -2032,32 +2200,32 @@ impl eframe::App for App {
     }
 }
 
-fn queue_label(state: Option<&AlertState>) -> String {
+fn queue_label(state: Option<&AlertState>, reconnecting: bool) -> String {
     let Some(s) = state else {
-        return "Connecting…".into();
-    };
-    let mut parts = Vec::with_capacity(4);
-    if s.muted {
-        parts.push("Muted".to_string());
-    }
-    if s.paused {
-        parts.push("Paused".to_string());
-    }
-    if s.overlays_connected == 0 {
-        parts.push("No overlay connected".to_string());
-    } else if s.playing.is_some() {
-        parts.push("Playing".to_string());
-    } else if !s.paused && !s.muted && s.queued == 0 {
-        parts.push(if s.overlays_connected == 1 {
-            "Overlay connected".into()
+        return if reconnecting {
+            "Reconnecting to Moomu…"
         } else {
-            format!("{} overlays connected", s.overlays_connected)
-        });
+            "Connecting…"
+        }
+        .into();
+    };
+    let mut parts = Vec::new();
+    if s.paused {
+        parts.push("Paused".into());
+    }
+    if s.muted {
+        parts.push("Muted".into());
+    }
+    if s.playing.is_some() && !s.paused {
+        parts.push("Playing".into());
     }
     if s.queued > 0 {
         parts.push(format!("{} queued", s.queued));
     }
-    parts.join("  ·  ")
+    if parts.is_empty() && s.overlays_connected > 0 {
+        parts.push("Ready".into());
+    }
+    parts.join(" · ")
 }
 
 fn wall_s() -> f64 {
@@ -2357,16 +2525,16 @@ mod tests {
     async fn customize_overview_with_real_controls() {
         let (mut app, ctx) = fixture();
         draw(&mut app, &ctx, 420.0, vec![]);
-        press(&mut app, &ctx, 350.0, 114.0);
+        press(&mut app, &ctx, 350.0, 146.0);
         assert!(app.editing_overview);
         draw(&mut app, &ctx, 420.0, vec![]);
-        press(&mut app, &ctx, 100.0, 234.0);
-        press(&mut app, &ctx, 100.0, 274.0);
-        press(&mut app, &ctx, 316.0, 274.0);
-        press(&mut app, &ctx, 285.0, 466.0);
+        press(&mut app, &ctx, 100.0, 266.0);
+        press(&mut app, &ctx, 100.0, 306.0);
+        press(&mut app, &ctx, 316.0, 306.0);
+        press(&mut app, &ctx, 285.0, 498.0);
         assert_eq!(app.prefs.overview.rows, 32);
         assert_eq!(app.prefs.overview.order[2], overview::Block::Music);
-        press(&mut app, &ctx, 360.0, 114.0);
+        press(&mut app, &ctx, 360.0, 146.0);
         assert!(!app.editing_overview);
         for width in [340.0, 420.0, 750.0] {
             let labels = draw(&mut app, &ctx, width, vec![]);
@@ -2375,9 +2543,9 @@ mod tests {
             }
         }
         draw(&mut app, &ctx, 420.0, vec![]);
-        press(&mut app, &ctx, 350.0, 114.0);
+        press(&mut app, &ctx, 350.0, 146.0);
         draw(&mut app, &ctx, 420.0, vec![]);
-        press(&mut app, &ctx, 72.0, 510.0);
+        press(&mut app, &ctx, 72.0, 542.0);
         assert_eq!(app.prefs.overview, overview::Layout::DEFAULT);
     }
 
@@ -2386,11 +2554,11 @@ mod tests {
         let (mut app, ctx) = fixture();
         let labels = draw(&mut app, &ctx, 420.0, vec![]);
         assert!(labels.iter().any(|s| s == "Run ad"));
-        // Demo has one linked destination. Ad row begins at 250.
-        press(&mut app, &ctx, 360.0, 279.0);
+        // Demo has one linked destination. The compact ad actions are on the second line.
+        press(&mut app, &ctx, 360.0, 349.0);
         assert_eq!(app.confirm_ad, Some(90));
         draw(&mut app, &ctx, 420.0, vec![]);
-        press(&mut app, &ctx, 360.0, 279.0);
+        press(&mut app, &ctx, 360.0, 349.0);
         assert_eq!(app.confirm_ad, None);
         assert!(!app.busy.contains("ads:run"));
         assert!(app.manual_ad.is_none());
@@ -2400,7 +2568,7 @@ mod tests {
             (322.0, Page::Music),
             (43.0, Page::Home),
         ] {
-            press(&mut app, &ctx, x, 63.0);
+            press(&mut app, &ctx, x, 95.0);
             assert!(app.page == page);
             assert!(Page::from_key(app.page.key()) == page);
         }
@@ -2501,17 +2669,131 @@ mod tests {
         app.info.off.insert(Platform::Kick);
         app.feed_query = "private search".into();
         app.feed_loading = true;
-        app.prefs.compact = true;
+        app.prefs.density = Density::Compact;
         app.busy.insert("qa:skip".into());
         let old = app.account_cancel.clone();
         app.apply_auth(&ctx, AuthState::default(), None);
         assert!(old.is_cancelled());
         assert!(app.info.title.is_empty() && !app.info.title_dirty);
-        assert!(app.info.off.contains(&Platform::Kick) && app.prefs.compact);
+        assert!(app.info.off.contains(&Platform::Kick) && app.prefs.density == Density::Compact);
         assert!(app.feed_query.is_empty() && app.feed.is_empty() && !app.feed_loading);
         assert!(app.sr.is_none() && app.queue.is_none() && app.busy.is_empty());
         let labels = draw(&mut app, &ctx, 420.0, vec![]);
         assert!(labels.iter().any(|s| s == "Sign in with Moomu"));
+    }
+
+    #[tokio::test]
+    async fn unsaved_stream_edits_and_in_flight_writes_guard_context_changes() {
+        let (mut app, ctx) = fixture();
+        app.info.title = "Private draft".into();
+        app.info.title_dirty = true;
+        let other: pine_core::moomu::MoomuChannel = serde_json::from_value(serde_json::json!({
+            "key":"youtube:UC3","name":"Jam studio","role":"moderator"
+        }))
+        .unwrap();
+        app.auth.channels.push(other);
+        for intent in [
+            Intent::SignOut,
+            Intent::Close,
+            Intent::Switch("youtube:UC3".into()),
+        ] {
+            app.request(intent.clone());
+            assert_eq!(app.confirm, Some(intent));
+            assert!(!app.closing && !app.account_cancel.is_cancelled());
+            draw(&mut app, &ctx, 380., vec![]);
+            let labels = draw(&mut app, &ctx, 380., vec![]);
+            assert!(labels.iter().any(|s| s == "Keep editing"));
+            app.confirm = None;
+        }
+        app.discard_info();
+        app.info.saving.insert(Platform::Twitch);
+        app.request(Intent::Switch("youtube:UC3".into()));
+        assert!(app.writing() && app.confirm.is_some());
+        assert!(!app.account_cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn maintenance_is_visible_in_about_and_waits_for_confirmation() {
+        let (mut app, ctx) = fixture();
+        app.update = Some(UpdateInfo {
+            supported: true,
+            behind: 1,
+            changes: vec!["Moomu Control 1.0".into()],
+        });
+        app.settings_open = true;
+        app.pane = Pane::About;
+        ctx.set_embed_viewports(true);
+        draw(&mut app, &ctx, 480., vec![]);
+        let labels = draw(&mut app, &ctx, 480., vec![]);
+        for name in ["Update and restart", "Reload all overlays"] {
+            assert!(
+                labels.iter().any(|s| s == name),
+                "Missing {name} in {labels:?}"
+            );
+        }
+        for intent in [Intent::Reload, Intent::Update] {
+            app.request(intent.clone());
+            assert_eq!(app.confirm, Some(intent));
+            draw(&mut app, &ctx, 480., vec![]);
+            let labels = draw(&mut app, &ctx, 480., vec![]);
+            assert!(labels.iter().any(|s| s == "Later"));
+            assert!(app.update_dialog.is_none() && !app.busy.contains("qa:reload"));
+            app.confirm = None;
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_navigation_and_alert_controls_fit_at_maximum_scale() {
+        let (mut app, ctx) = fixture();
+        app.prefs.typography =
+            Typography::load(&serde_json::json!({"typeV1":{"size":26,"spacing":18}}));
+        app.queue = Some(AlertState {
+            paused: true,
+            muted: true,
+            queued: 2,
+            ..Default::default()
+        });
+        for (page, title) in [
+            (Page::Home, "Overview"),
+            (Page::Activity, "Activity"),
+            (Page::StreamInfo, "Stream info"),
+            (Page::Music, "Music"),
+        ] {
+            app.page = page;
+            // The smallest supported native window at 150% interface scale.
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    pos2(0., 0.),
+                    vec2(380. / 1.5, 600. / 1.5),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()));
+            out.textures_delta.clear();
+            let mut labels = Vec::new();
+            for shape in out.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    if !t.galley.elided
+                        && t.pos.x >= 0.
+                        && t.pos.x + t.galley.size().x <= 380. / 1.5 + 1.
+                    {
+                        labels.push(t.galley.text().to_string());
+                    }
+                }
+            }
+            for label in [
+                title,
+                "Resume",
+                "Unmute",
+                "Skip alert",
+                "Paused · Muted · 2 queued",
+            ] {
+                assert!(
+                    labels.iter().any(|s| s == label),
+                    "Missing {label} in {labels:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -2527,7 +2809,7 @@ mod tests {
             ..Default::default()
         });
         let labels = draw(&mut app, &ctx, 420.0, vec![]);
-        assert!(labels.iter().any(|s| s == "Resume"));
+        assert!(labels.iter().any(|s| s == "Resume alerts"));
         press(&mut app, &ctx, 350.0, 728.0);
         assert!(!app.busy.contains("qa:skip"));
     }
@@ -2545,14 +2827,15 @@ mod tests {
     #[test]
     fn queue_distinguishes_no_connection_no_source_and_empty_queue() {
         let mut q = AlertState::default();
-        assert_eq!(queue_label(None), "Connecting…");
-        assert_eq!(queue_label(Some(&q)), "No overlay connected");
+        assert_eq!(queue_label(None, false), "Connecting…");
+        assert_eq!(queue_label(None, true), "Reconnecting to Moomu…");
+        assert_eq!(queue_label(Some(&q), false), "");
         q.overlays_connected = 1;
-        assert_eq!(queue_label(Some(&q)), "Overlay connected");
+        assert_eq!(queue_label(Some(&q), false), "Ready");
         q.playing = Some(5);
         q.paused = true;
         q.queued = 2;
-        assert_eq!(queue_label(Some(&q)), "Paused  ·  Playing  ·  2 queued");
+        assert_eq!(queue_label(Some(&q), false), "Paused · 2 queued");
     }
 
     #[test]

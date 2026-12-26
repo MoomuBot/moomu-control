@@ -10,7 +10,7 @@ Control is Moomu’s native streaming companion for Windows, macOS and Linux. Ke
 2. Open **Moomu Control** and choose **Sign in with Moomu**. Check that the code matches the one shown in your browser before approving. If your browser didn’t open, use **Open browser again**. You can cancel and restart the flow.
 3. Open **Settings → Accounts**. Control uses the platforms you’ve enabled on Moomu. **Connections** takes you to the selected channel’s dashboard. **Stream check** shows what needs attention.
 
-When you have access to multiple channels, use **Switch channel** in Accounts. Control starts with a channel you own where possible and remembers your choice on this computer. Switching clears the previous channel’s feed and unsaved stream edits.
+When you have access to multiple channels, use **Switch channel** in Accounts. Control starts with a channel you own where possible and remembers your choice on this computer. The channel name and role stay visible while you work. Select the channel name to open Accounts. Control warns you before leaving unsaved edits or a pending Kick update.
 
 Team members see broadcast status without receiving the owner’s platform credentials. Moderators can run alerts, review held tips and moderate the song queue. Editors can also turn requests on and off. Only owners can connect platforms, edit stream titles and categories, or run ads.
 
@@ -21,9 +21,9 @@ Control stores your Moomu sign-in in Windows Credential Manager, macOS Keychain 
 | Page | What you can do |
 | --- | --- |
 | **Overview** | Choose **Customize** to show, hide and reorder destinations, live Twitch ad controls, predictions, polls, stream info, music and recent activity. Pick 4, 8, 16, 32 or 64 events. The layout saves on this device. Held tips stay above the sections for moderators. Each live destination shows its own uptime when the platform reports a valid start time. |
-| **Activity** | Search names, platforms, event descriptions and messages. Filter by event type. Hover over an event for detail. For eligible events, click the replay icon that appears on hover or right-click and choose **Replay alert**. |
-| **Stream info** | Select where to apply changes, edit your title or category and check the proposed mapping before saving. Only changed fields are sent. |
-| **Music** | Enable or pause song requests, see what Spotify is playing, skip the current track, or remove an upcoming request. |
+| **Activity** | Search names, platforms, event descriptions and messages. Filter by event type. Select a row for details. Eligible rows show a replay control. You can also right-click to replay an alert or redemption. |
+| **Stream info** | Select where to apply changes, edit your title or category and check the proposed mapping before saving. Only changed fields are sent. Check the result for each destination and review pending Kick edits. |
+| **Music** | Enable or pause song requests, see what Spotify is playing, choose **Skip song** for the current track, or remove an upcoming request. |
 
 Use **Ctrl+1** through **Ctrl+4** to switch pages, or **Ctrl+,** to open Settings. Use **Command** on macOS.
 
@@ -41,11 +41,13 @@ A failed status check shows **Retry**. A disconnected account offers **Reconnect
 
 ### Alerts and tips
 
-The alert controls at the foot of every page follow Moomu’s live queue, including changes made on another device. Mute affects sound, Pause holds the queue and Skip stops the alert currently playing. Skip is unavailable while idle. A replay joins the queue and may have to wait for a connected overlay or for you to resume alerts.
+The alert controls at the foot of every page follow Moomu’s live queue, including changes made on another device. Mute affects sound, Pause holds the queue and **Skip alert** stops the alert you saw when you clicked. It is unavailable while idle. If the queue advances first, the next alert stays on screen. A replay joins the queue and may have to wait for a connected overlay or for you to resume alerts.
 
 Tips awaiting review appear under **Held tip alerts** on Overview. Read the full message before choosing **Show** to queue the alert or **Hide** to keep it off stream. Both actions leave the payment alone. Channel owners can open **Payments** from the held list or **Settings → Accounts** to review fraud warnings, disputes and eligible refunds in the Moomu dashboard.
 
-**Settings → Display** controls the dock, Twitch ad tools, compact event rows and the light, dark or system theme. **Reload overlays** asks connected Moomu browser sources to reload, including sources in OBS or Meld Studio.
+**Settings → Appearance** starts with JetBrains Mono. Preview the interface font and scale, then set the activity font, size and weight separately. Choose **Apply** to keep the new typography or **Cancel** to discard the preview. Use **Ctrl+0** to return to 100% scale.
+
+**Settings → Layout** controls the alert dock, Twitch ad tools and activity row spacing. **Reload overlays** asks connected Moomu browser sources to reload, including sources in OBS or Meld Studio.
 
 ### Platform controls
 

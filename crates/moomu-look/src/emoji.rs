@@ -79,7 +79,10 @@ pub fn paint(p: &egui::Painter, images: &Images, pos: Pos2, galley: &Galley, mar
     for m in marks {
         let c = galley.pos_from_cursor(CCursor::new(m.at));
         // Gaps cut off by an ellipsis or a row limit are not laid out any more.
-        if c.min.x.is_nan() || c.max.y > galley.size().y + 1.0 {
+        if c.min.x.is_nan()
+            || c.max.y > galley.size().y + 1.0
+            || c.min.x + m.size > galley.size().x + 1.0
+        {
             continue;
         }
         let r = Rect::from_min_size(pos2(pos.x + c.min.x + 1.0, pos.y + c.center().y - m.size / 2.0), egui::vec2(m.size, m.size));

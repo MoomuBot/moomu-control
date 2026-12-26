@@ -7,12 +7,8 @@ use eframe::egui::{Align2, Color32, FontId, Galley, Popup, Sense};
 use moomu_look::emoji;
 use pine_core::ActivityKind;
 
-pub(super) fn row_h(compact: bool) -> f32 {
-    if compact {
-        34.0
-    } else {
-        50.0
-    }
+pub(super) fn row_h(ui: &egui::Ui, prefs: &Prefs) -> f32 {
+    (2. * prefs.typography.line(ui.painter()) + prefs.density.padding() * 2.).max(40.)
 }
 
 /// Text in one line, cut with an ellipsis, with its emoji gaps.
@@ -72,133 +68,102 @@ fn distinguish_platforms_from_internal_and_payment_events() {
     assert_eq!(source(None), Some(Platform::Twitch));
 }
 
-fn paint_row(ui: &mut egui::Ui, app: &App, a: &Activity, r: Rect, busy: bool, salt: &str) -> bool {
+fn detail(a: &Activity) -> String {
+    let d = activity::describe(a);
+    let mut full: String = d.parts.iter().map(|v| v.0.as_str()).collect();
+    for pill in &d.pills {
+        full.push_str(" · ");
+        full.push_str(pill);
+    }
+    if let Some(message) = d.message.filter(|m| !m.is_empty()) {
+        full.push('\n');
+        full.push_str(message.trim());
+    }
+    if let Some(t) = a.created_at.as_deref().and_then(format::parse) {
+        full.push_str(&format!(
+            "\n{}",
+            t.with_timezone(&chrono::Local)
+                .format("%A %-d %B, %-I:%M %p")
+        ));
+    }
+    full
+}
+
+fn paint_row(
+    ui: &mut egui::Ui,
+    app: &App,
+    a: &Activity,
+    r: Rect,
+    busy: bool,
+    salt: &str,
+) -> (bool, bool) {
     let p = *pal();
     let paint = ui.painter().clone();
-    let compact = app.prefs.compact;
     let row = activity::row_of(a);
     let id = Id::unique(("event", salt, &a.id));
-    let resp = ui.interact(r, id, Sense::click());
-    if resp.hovered() {
-        paint.rect_filled(r.expand2(vec2(6.0, 0.0)), R_SM, p.surface);
-    }
-    let cy = r.center().y;
-    let glyph = pos2(r.left() + 9.0, cy);
     let can_replay = app.auth.role().can_moderate()
         && !app.account_cancel.is_cancelled()
+        && !app.moomu_lost
         && a.kind != ActivityKind::Other
         && a.id.parse::<u64>().is_ok();
-    let slot = Rect::from_center_size(glyph, vec2(28.0, 28.0));
-    let focus = ui.ctx().memory(|m| m.has_focus(id.with("replay")));
-    let show_action =
-        can_replay && (resp.contains_pointer() || ui.rect_contains_pointer(slot) || busy || focus);
-    // Hover swaps the source glyph for replay without moving amounts or ages.
-    if !show_action {
-        if let Some(plat) = source(a.provider.as_deref()) {
-            app.icons.paint(
-                &paint,
-                platforms::mark(plat),
-                glyph,
-                16.0,
-                platforms::hue(plat, &p).text,
-            );
-        } else {
-            app.icons
-                .paint(&paint, row.icon.0, glyph, 16.0, p.accent.text);
-        }
+    let right = r.right() - if can_replay { 40. } else { 0. };
+    let body = Rect::from_min_max(r.min, pos2(right, r.bottom()));
+    let resp = ui.interact(body, id, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            format!("Event details: {} {}", row.who, row.what),
+        )
+    });
+    if resp.hovered() {
+        paint.rect_filled(body, R_SM, p.surface);
+        resp.clone().on_hover_text(detail(a));
     }
+    w::hand(ui, &resp);
+    w::focus_ring(ui, &resp, body, R_SM);
+    let glyph = pos2(r.left() + 9., r.center().y);
+    if let Some(plat) = source(a.provider.as_deref()) {
+        app.icons.paint(
+            &paint,
+            platforms::mark(plat),
+            glyph,
+            16.,
+            platforms::hue(plat, &p).text,
+        );
+    } else {
+        app.icons
+            .paint(&paint, row.icon.0, glyph, 16., p.accent.text);
+    }
+    let left = r.left() + 28.;
+    let font = app.prefs.typography;
+    let line = font.line(&paint);
+    let mid = r.center().y;
     let time = if a.test {
         "Test".into()
     } else {
         format::ago(a.created_at.as_deref())
     };
-    let time = paint.layout_no_wrap(time, tx(12.0, 400), p.muted);
-    let right = r.right();
-    let amount = row
-        .amount
-        .as_deref()
-        .filter(|v| !v.is_empty())
-        .map(|v| w::line(&paint, v, tx(13.0, 600), p.ink, r.width() * 0.3));
-    let aw = amount.as_ref().map_or(0.0, |v| v.size().x);
-    let tw = time.size().x;
-    let amount_x = if compact {
-        right - aw - tw - 8.0
-    } else {
-        right - aw
-    };
-    let left = r.left() + 29.0;
-    let text_width = (amount_x.min(right - tw) - left - 10.0).max(40.0);
-    if compact {
-        let (g, m) = one_line(
+    let amount = row.amount.as_deref().unwrap_or_default();
+    for (top, text, name, meta) in [
+        (mid - line, row.who.as_str(), true, amount),
+        (mid, row.what.as_str(), false, &time),
+    ] {
+        let ink = if name { p.ink } else { p.muted };
+        let info = w::line(
             &paint,
-            &[
-                (&row.who, tx(13.0, 600), p.ink),
-                ("  ", tx(13.0, 400), p.ink),
-                (&row.what, tx(12.0, 400), p.muted),
-            ],
-            text_width,
+            meta,
+            mo(12., if name { 600 } else { 400 }),
+            ink,
+            ((right - left) * 0.55).max(1.),
         );
-        put_line(&paint, &app.images, left, cy - 10.0, 20.0, g, &m);
-    } else {
-        let (g, m) = one_line(&paint, &[(&row.who, tx(13.5, 600), p.ink)], text_width);
-        put_line(
-            &paint,
-            &app.images,
-            left,
-            if row.what.is_empty() {
-                cy - 10.0
-            } else {
-                cy - 19.0
-            },
-            20.0,
-            g,
-            &m,
-        );
-        let (g, m) = one_line(
-            &paint,
-            &[(&row.what, tx(12.5, 400), p.muted)],
-            right - tw - left - 10.0,
-        );
-        put_line(&paint, &app.images, left, cy + 1.0, 18.0, g, &m);
-    }
-    if let Some(g) = amount {
-        w::galley_in(
-            &paint,
-            amount_x,
-            if compact { cy - 10.0 } else { cy - 19.0 },
-            20.0,
-            g,
-        );
-    }
-    let t = if compact || aw == 0.0 {
-        cy - 9.0
-    } else {
-        cy + 1.0
-    };
-    w::galley_in(&paint, right - tw, t, 18.0, time);
-
-    if resp.hovered() {
-        let d = activity::describe(a);
-        let mut full: String = d.parts.iter().map(|v| v.0.as_str()).collect();
-        for pill in &d.pills {
-            full.push_str(" · ");
-            full.push_str(pill);
-        }
-        if let Some(message) = d.message.filter(|m| !m.is_empty()) {
-            full.push('\n');
-            full.push_str(message.trim());
-        }
-        if let Some(t) = a.created_at.as_deref().and_then(format::parse) {
-            full.push_str(&format!(
-                "\n{}",
-                t.with_timezone(&chrono::Local)
-                    .format("%A %-d %B, %-I:%M %p")
-            ));
-        }
-        resp.clone().on_hover_text(full);
+        let end = right - info.size().x;
+        let (g, m) = one_line(&paint, &[(text, font.reading(name), ink)], end - left - 12.);
+        put_line(&paint, &app.images, left, top, line, g, &m);
+        w::galley_in(&paint, end, top, line, info);
     }
     if !can_replay {
-        return false;
+        return (resp.clicked(), false);
     }
     let label = if busy {
         "Queuing…"
@@ -207,34 +172,15 @@ fn paint_row(ui: &mut egui::Ui, app: &App, a: &Activity, r: Rect, busy: bool, sa
     } else {
         "Replay alert"
     };
-    let response = ui.interact(
-        slot,
-        id.with("replay"),
-        if busy { Sense::hover() } else { Sense::click() },
-    );
-    if response.hovered() {
-        paint.rect_filled(slot, R_SM, p.bar);
-    }
-    if show_action {
-        app.icons.paint(
-            &paint,
-            "refresh",
-            slot.center(),
-            15.0,
-            if response.hovered() {
-                p.ink
-            } else if busy {
-                p.accent.text
-            } else {
-                p.muted
-            },
-        );
-    }
-    w::focus_ring(ui, &response, slot, R_SM);
-    if !busy {
-        w::hand(ui, &response);
-    }
-    let mut replay = response.on_hover_text(label).clicked();
+    let slot = Rect::from_center_size(pos2(r.right() - 16., mid), vec2(32., 32.));
+    let mut replay = Key::new("")
+        .small()
+        .quiet()
+        .icon("refresh")
+        .enabled(!busy)
+        .tip(label)
+        .show_at(ui, &app.icons, slot, id.with("replay"))
+        .clicked();
     Popup::context_menu(&resp)
         .frame(w::menu_frame())
         .show(|ui| {
@@ -243,10 +189,46 @@ fn paint_row(ui: &mut egui::Ui, app: &App, a: &Activity, r: Rect, busy: bool, sa
                 ui.close();
             }
         });
-    replay && !busy
+    (resp.clicked(), replay && !busy)
 }
 
 impl App {
+    pub(super) fn activity_detail(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.detail_id.as_ref() else {
+            return;
+        };
+        let Some(item) = self.feed.iter().find(|f| &f.a.id == id) else {
+            self.detail_id = None;
+            return;
+        };
+        let provider = item.a.provider.as_deref();
+        let label = match provider {
+            Some("moomu" | "sylva") => "Moomu",
+            Some("stripe") => "Stripe",
+            _ => source(provider).map_or(provider.unwrap_or("Twitch"), |p| p.name()),
+        };
+        let modal = egui::Modal::new(Id::unique(("event-detail", id)))
+            .frame(w::menu_frame().inner_margin(16))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 64.).clamp(160., 420.));
+                ui.heading("Activity details");
+                ui.colored_label(pal().accent.text, label);
+                ui.add_space(4.);
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() * 0.5)
+                    .show(ui, |ui| {
+                        let text = egui::RichText::new(detail(&item.a))
+                            .font(self.prefs.typography.reading(false));
+                        ui.add(egui::Label::new(text).selectable(true).wrap());
+                    });
+                ui.add_space(8.);
+                ui.button("Close").clicked()
+            });
+        if modal.inner || modal.should_close() {
+            self.detail_id = None;
+        }
+    }
+
     /// Asks Moomu to play an activity's alert again.
     pub(super) fn replay(&mut self, id: String) {
         if !self.auth.role().can_moderate() || self.account_cancel.is_cancelled() {
@@ -270,7 +252,7 @@ impl App {
         vis: Rect,
         salt: &str,
     ) {
-        let h = row_h(self.prefs.compact);
+        let h = row_h(ui, &self.prefs);
         let mut replay = None;
         for (i, &idx) in rows.iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, y + i as f32 * h), vec2(w, h));
@@ -282,7 +264,11 @@ impl App {
             };
             let busy =
                 !self.busy.is_empty() && self.busy.contains(&format!("replay:{}", item.a.id));
-            if paint_row(ui, self, &item.a, r, busy, salt) {
+            let (open, queue) = paint_row(ui, self, &item.a, r, busy, salt);
+            if open {
+                self.detail_id = Some(item.a.id.clone());
+            }
+            if queue {
                 replay = Some(item.a.id.clone());
             }
         }
@@ -342,7 +328,9 @@ impl App {
     ) -> f32 {
         let pl = *pal();
         let p = ui.painter().clone();
-        let field = Rect::from_min_size(pos2(x, y0), vec2(w - 120.0, 36.0));
+        let stack = w < 343.;
+        let field = Rect::from_min_size(pos2(x, y0), vec2(if stack { w } else { w - 112. }, 36.));
+        let empty = self.feed_query.is_empty();
         let resp = w::field(
             ui,
             &self.icons,
@@ -351,9 +339,9 @@ impl App {
             &mut self.feed_query,
             w::FieldOpts {
                 icon: Some("search"),
-                hint: "Search activity",
+                hint: "Search recent activity",
                 size: 13.0,
-                right: 32.0,
+                right: if empty { 4. } else { 32. },
                 ..Default::default()
             },
         );
@@ -378,13 +366,21 @@ impl App {
             .find(|it| it.0 == self.show)
             .map_or("All", |it| it.1);
         let button = Key::new(name)
+            .pad(8.)
             .icon_after("caret")
             .spread()
             .toggle(self.show != "all")
             .show_at(
                 ui,
                 &self.icons,
-                Rect::from_min_size(pos2(field.right() + 8.0, y0), vec2(112.0, 36.0)),
+                Rect::from_min_size(
+                    if stack {
+                        pos2(x, y0 + 44.)
+                    } else {
+                        pos2(field.right() + 8., y0)
+                    },
+                    vec2(if stack { w } else { 104. }, 36.0),
+                ),
                 Id::unique("filter"),
             );
         Popup::menu(&button).frame(w::menu_frame()).show(|ui| {
@@ -397,7 +393,7 @@ impl App {
                 }
             }
         });
-        let mut y = y0 + 42.0;
+        let mut y = y0 + if stack { 86. } else { 42. };
         let query = self.feed_query.trim().to_lowercase();
         let shown: Vec<usize> = self
             .feed
@@ -407,7 +403,7 @@ impl App {
             .map(|(idx, _)| idx)
             .collect();
         if shown.is_empty() {
-            return 42.0 + self.feed_empty(ui, x, y, w, !query.is_empty() || self.show != "all");
+            return y - y0 + self.feed_empty(ui, x, y, w, !query.is_empty() || self.show != "all");
         }
         // Group by day, keeping the feed's order.
         let mut days: Vec<(Option<chrono::NaiveDate>, Vec<usize>)> = Vec::new();
@@ -418,7 +414,11 @@ impl App {
                 _ => days.push((key, vec![idx])),
             }
         }
-        let h = row_h(self.prefs.compact);
+        let h = row_h(ui, &self.prefs);
+        let previous = self
+            .feed_anchor
+            .take()
+            .filter(|(_, _, old_h)| (*old_h - h).abs() > 0.5);
         for (_, rows) in days {
             y += 14.0;
             let name = format::day_name(self.feed[rows[0]].a.created_at.as_deref());
@@ -430,6 +430,21 @@ impl App {
                 pl.muted,
             );
             y += 16.0 + 8.0;
+            if let Some((event, fraction, _)) = &previous {
+                if let Some(index) = rows.iter().position(|i| self.feed[*i].a.id == *event) {
+                    let top = y + (index as f32 + fraction) * h;
+                    ui.scroll_to_rect(
+                        Rect::from_min_size(pos2(x, top), vec2(w, h)),
+                        Some(egui::Align::TOP),
+                    );
+                }
+            }
+            if y <= vis.top() {
+                let offset = (vis.top() - y) / h;
+                if let Some(index) = rows.get(offset as usize) {
+                    self.feed_anchor = Some((self.feed[*index].a.id.clone(), offset.fract(), h));
+                }
+            }
             self.paint_rows(ui, x, y, w, &rows, vis, "all");
             y += rows.len() as f32 * h;
         }

@@ -14,6 +14,9 @@ impl App {
         if self.auth.role().can_moderate() && !self.tips.is_empty() {
             y += self.held_tips(ui, x, y, w) + 16.0;
         }
+        if self.auth.owns() {
+            y += self.kick_notice(ui, x, y, w);
+        }
         let layout = self.prefs.overview;
         let ads = self.prefs.adbar
             && self.twitch_usable()
@@ -101,7 +104,8 @@ impl App {
             .unwrap_or(60);
         let planned_length = schedule.map(|s| s.duration).filter(|n| *n != 0);
         let mut right = x + width - 10.0;
-        let panel = Rect::from_min_size(pos2(x, y), vec2(width, 56.0));
+        let stacked = width < 440. && running.is_none();
+        let panel = Rect::from_min_size(pos2(x, y), vec2(width, if stacked { 94. } else { 56. }));
         paint.rect_filled(panel, R_MD, p.surface);
         self.icons.paint(
             &paint,
@@ -111,9 +115,12 @@ impl App {
             p.twitch.text,
         );
         let mut button = |key: Key<'_>, salt: &'static str| {
-            let b = key.small();
+            let b = key.small().pad(if width < 275. { 5. } else { 10. });
             let w = b.measure(ui).x;
-            let r = Rect::from_min_size(pos2(right - w, y + 12.0), vec2(w, 32.0));
+            let r = Rect::from_min_size(
+                pos2(right - w, if stacked { y + 52. } else { y + 12. }),
+                vec2(w, 32.0),
+            );
             right -= w + 6.0;
             b.show_at(ui, &self.icons, r, Id::unique(salt)).clicked()
         };
@@ -209,7 +216,11 @@ impl App {
                 ("Twitch ads".into(), detail.into())
             }
         };
-        let room = right - x - 35.0;
+        let room = if stacked {
+            width - 44.
+        } else {
+            right - x - 35.
+        };
         w::galley_in(
             &paint,
             x + 34.0,
@@ -258,7 +269,7 @@ impl App {
             return y - y0 + self.feed_empty(ui, x, y, width, false);
         }
         self.paint_rows(ui, x, y, width, &rows, vis, "home");
-        y - y0 + rows.len() as f32 * row_h(self.prefs.compact)
+        y - y0 + rows.len() as f32 * row_h(ui, &self.prefs)
     }
 
     // ---------- Song requests ----------
@@ -277,12 +288,15 @@ impl App {
                 .show_at(
                     ui,
                     &self.icons,
-                    Rect::from_min_size(pos2(x - 10.0, y + 22.0), vec2(148.0, 32.0)),
+                    Rect::from_min_size(pos2(x - 10., y), vec2(174., 32.)),
                     Id::unique("songs-settings"),
                 )
                 .clicked()
         {
             self.open_dashboard(ui.ctx(), Dashboard::Songs);
+        }
+        if self.auth.role().can_edit() {
+            y += 40.;
         }
         if self.sr_failed {
             w::galley_in(
@@ -361,52 +375,66 @@ impl App {
         let text = w::para(&paint, hint, tx(13.0, 400), p.muted, width, 0);
         let height = text.size().y;
         paint.galley(pos2(x, y), text, p.muted);
-        y += height + 50.0;
+        y += height + 16.;
         if let Some(now) = &songs.view.now {
-            let region = Rect::from_min_size(pos2(x, y), vec2(width, 138.0));
-            paint.rect_filled(region, R_MD, p.surface);
-            let inner = region.shrink(14.0);
-            let left = inner.left();
+            let card_width = width - 28.;
             let state = if now.playing {
                 "Now playing"
             } else {
                 "Paused in Spotify"
             };
-            w::galley_in(
-                &paint,
-                left,
-                y + 13.0,
-                18.0,
-                w::line(&paint, state, tx(12.0, 500), p.accent.text, width - 120.0),
-            );
-            let (g, marks) = one_line(&paint, &[(&now.title, tx(16.0, 600), p.ink)], width - 124.0);
-            put_line(&paint, &self.images, left, y + 35.0, 22.0, g, &marks);
+            let narrow = card_width < 246.;
+            let title = w::para(&paint, &now.title, tx(16., 600), p.ink, card_width, 3);
             let mut artist = now.author.clone();
             if let Some(name) = songs.view.asked_by().filter(|n| !n.is_empty()) {
                 if !artist.is_empty() {
-                    artist.push_str("  ·  ");
+                    artist.push('\n');
                 }
                 artist.push_str(&format!("Requested by {name}"));
             }
-            let desc = w::line(&paint, &artist, tx(13.0, 400), p.muted, width - 124.0);
-            w::galley_in(&paint, left, y + 58.0, 20.0, desc);
-            let details = Rect::from_min_size(pos2(left, y + 33.0), vec2(width - 124.0, 46.0));
-            ui.interact(details, Id::unique("track-details"), egui::Sense::hover())
-                .on_hover_text(format!("{}\n{artist}", now.title));
+            let by = w::para(&paint, &artist, tx(13., 400), p.muted, card_width, 0);
+            let title_y = y + if narrow { 76. } else { 52. };
+            let artist_y = title_y + title.size().y + 4.;
+            let progress_y = artist_y + by.size().y + 14.;
+            let region = Rect::from_min_max(pos2(x, y), pos2(x + width, progress_y + 48.));
+            paint.rect_filled(region, R_MD, p.surface);
+            let inner = region.shrink(14.);
+            let left = inner.left();
+            w::galley_in(
+                &paint,
+                left,
+                y + 10.,
+                if narrow { 18. } else { 32. },
+                w::line(&paint, state, tx(12., 500), p.accent.text, card_width),
+            );
+            paint.galley(pos2(left, title_y), title, p.ink);
+            paint.galley(pos2(left, artist_y), by, p.muted);
             // Re-arm only on a fresh track. A non-request Spotify skip has no
             // request ID server-side, so never submit two for one observation.
             let pending = self.skip_track.as_ref().is_some_and(|t| t == &now.track);
             let skip = Key::new(if pending || self.busy.contains("sr:skip") {
                 "Skipping…"
             } else {
-                "Skip"
+                "Skip song"
             })
             .small()
             .icon("skip")
             .enabled(ready && !pending);
-            let r = Rect::from_min_size(pos2(inner.right() - 86.0, y + 32.0), vec2(86.0, 32.0));
+            let r = Rect::from_min_size(
+                if narrow {
+                    pos2(left, y + 34.)
+                } else {
+                    pos2(inner.right() - 116., y + 10.)
+                },
+                vec2(116., 32.),
+            );
             if skip
-                .show_at(ui, &self.icons, r, Id::unique("skip-track"))
+                .show_at(
+                    ui,
+                    &self.icons,
+                    r,
+                    Id::unique(("skip-track", &now.track, now.request_id)),
+                )
                 .clicked()
                 && self.busy.insert("sr:skip".into())
             {
@@ -418,7 +446,7 @@ impl App {
                 let frac = position as f32 / now.duration_ms as f32;
                 w::progress(
                     &paint,
-                    Rect::from_min_size(pos2(left, y + 88.0), vec2(inner.width(), 3.0)),
+                    Rect::from_min_size(pos2(left, progress_y), vec2(inner.width(), 3.0)),
                     frac,
                     p.accent.text,
                 );
@@ -427,10 +455,16 @@ impl App {
                     mo(12.0, 400),
                     p.muted,
                 );
-                w::galley_in(&paint, inner.right() - end.size().x, y + 98.0, 20.0, end);
+                w::galley_in(
+                    &paint,
+                    inner.right() - end.size().x,
+                    progress_y + 10.,
+                    20.0,
+                    end,
+                );
             }
             let elapsed = paint.layout_no_wrap(format::song_clock(position), mo(12.0, 400), p.ink2);
-            w::galley_in(&paint, left, y + 98.0, 20.0, elapsed);
+            w::galley_in(&paint, left, progress_y + 10., 20.0, elapsed);
             if now.playing && region.intersects(ui.clip_rect()) && self.queue.is_some() {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(
@@ -473,7 +507,13 @@ impl App {
             y += 26.0;
         }
         for (i, song) in list.iter().enumerate() {
-            let row = Rect::from_min_size(pos2(x, y), vec2(width, 54.0));
+            let by = if song.author.is_empty() {
+                format!("Requested by {}", song.by)
+            } else {
+                format!("{} · Requested by {}", song.author, song.by)
+            };
+            let artist = w::para(&paint, &by, tx(12., 400), p.muted, width - 74., 0);
+            let row = Rect::from_min_size(pos2(x, y), vec2(width, artist.size().y + 38.));
             y += row.height();
             if !row.intersects(ui.clip_rect()) {
                 continue;
@@ -493,25 +533,14 @@ impl App {
                 width - 120.0,
             );
             put_line(&paint, &self.images, x + 28.0, top + 7.0, 20.0, g, &marks);
-            let by = if song.author.is_empty() {
-                format!("Requested by {}", song.by)
-            } else {
-                format!("{}  ·  Requested by {}", song.author, song.by)
-            };
-            w::galley_in(
-                &paint,
-                x + 28.0,
-                top + 28.0,
-                18.0,
-                w::line(&paint, by, tx(12.0, 400), p.muted, width - 120.0),
-            );
+            paint.galley(pos2(x + 28., top + 28.), artist, p.muted);
             if song.duration_s > 0 {
                 let d = paint.layout_no_wrap(
                     format::song_clock(song.duration_s as u64 * 1000),
                     mo(12.0, 400),
                     p.muted,
                 );
-                w::galley_in(&paint, right - 44.0 - d.size().x, top, 54.0, d);
+                w::galley_in(&paint, right - 44.0 - d.size().x, top + 7., 20., d);
             }
             let rect = Rect::from_center_size(pos2(right - 16.0, row.center().y), vec2(32.0, 32.0));
             if Key::new("")
@@ -619,17 +648,25 @@ impl App {
                 continue;
             }
             let enabled = !id.is_empty() && !self.account_cancel.is_cancelled() && !self.moomu_lost;
-            let show = Key::new("Show")
+            let show = Key::new("Show alert")
                 .small()
                 .enabled(enabled)
                 .tip("Send the alert to the stream queue");
-            let hide = Key::new("Hide")
+            let hide = Key::new("Hide alert")
                 .quiet()
                 .small()
                 .enabled(enabled)
                 .tip("Keep this alert off stream");
-            let sr = Rect::from_min_size(pos2(tx0, ty), show.measure(ui));
-            let hr = Rect::from_min_size(pos2(sr.right() + 8.0, ty), hide.measure(ui));
+            w::galley_in(
+                &p,
+                x,
+                ty,
+                22.,
+                w::line(&p, "Payment unchanged", tx(12., 500), pl.muted, w),
+            );
+            ty += 24.;
+            let sr = Rect::from_min_size(pos2(x, ty), show.measure(ui));
+            let hr = Rect::from_min_size(pos2(sr.right() + 8., ty), hide.measure(ui));
             let action = if show
                 .show_at(ui, &self.icons, sr, Id::unique(("tip-show", id)))
                 .clicked()

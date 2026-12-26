@@ -190,13 +190,21 @@ impl MoomuClient {
 
     /// Pause, resume, mute, unmute or skip the alert queue, or reload every
     /// overlay (`reload`). Returns the queue's state.
-    pub async fn alerts(&self, key: &str, action: &str) -> Result<AlertState> {
-        let resp = self
-            .http
+    pub async fn alerts(
+        &self,
+        key: &str,
+        action: &str,
+        expected_seq: Option<u64>,
+    ) -> Result<AlertState> {
+        let mut req = self.http
             .post(format!("{}/v1/channels/{}/alerts/{action}", self.base, enc(key)))
-            .bearer_auth(&self.token)
-            .send()
-            .await?;
+            .bearer_auth(&self.token);
+        if action == "skip" {
+            // A second device can advance the queue after the click.
+            let seq = expected_seq.ok_or_else(|| Error::Other("No current alert".into()))?;
+            req = req.json(&json!({"expectedSeq": seq}));
+        }
+        let resp = req.send().await?;
         Ok(check(resp).await?.json().await?)
     }
 
@@ -660,6 +668,24 @@ mod tests {
         assert!(super::queue_frame(&json!({"type":"state","paused":false})).is_none());
     }
 
+
+    #[tokio::test]
+    async fn skipping_requires_the_exact_playing_sequence() {
+        let base = crate::testutil::mock(|head, body| {
+            if head.starts_with("POST /v1/channels/twitch:1/alerts/skip ")
+                && body == r#"{"expectedSeq":421}"#
+            {
+                (409, "{}".into())
+            } else {
+                (400, "{}".into())
+            }
+        }).await;
+        let client = MoomuClient::with_base("moomu_a.b", base).unwrap();
+        let empty = client.alerts("twitch:1", "skip", None).await;
+        assert!(matches!(empty, Err(super::Error::Other(_))));
+        let advanced = client.alerts("twitch:1", "skip", Some(421)).await;
+        assert!(matches!(advanced, Err(super::Error::Http { status: 409, .. })));
+    }
 
     #[tokio::test]
     async fn lends_tokens_and_says_what_it_needs() {

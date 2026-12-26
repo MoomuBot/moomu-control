@@ -47,6 +47,7 @@ pub(super) struct InfoEdit {
     review: HashSet<Platform>,
     pub(super) saving: HashSet<Platform>,
     saved: Vec<Platform>,
+    outcomes: HashMap<Platform, &'static str>,
     /// Platforms that took the change, where Kick shows it only once the stream is live.
     later: Vec<Platform>,
     /// What the last save sent Kick (title, category), kept for while Kick reads blank.
@@ -57,6 +58,9 @@ pub(super) struct InfoEdit {
 }
 
 impl InfoEdit {
+    pub(super) fn dirty(&self) -> bool {
+        self.title_dirty || self.pick.is_some() || self.cat_open && !self.cat_text.is_empty()
+    }
     pub fn with_off(off: HashSet<Platform>) -> Self {
         Self {
             off,
@@ -132,13 +136,13 @@ fn saved_text(only_one: bool, now: &[Platform], later: &[Platform]) -> String {
     match (now.is_empty(), later.is_empty()) {
         (_, true) if only_one => "Stream info updated".to_string(),
         (_, true) => format!("Stream info updated on {}", catmatch::names(now)),
-        (true, false) if only_one => "Saved. It shows on Kick once you go live".to_string(),
+        (true, false) if only_one => "Kick pending. Keep Control open until live.".to_string(),
         (true, false) => format!(
-            "Saved on {}. It shows there once you go live",
+            "{} pending. Keep Control open until live.",
             catmatch::names(later)
         ),
         (false, false) => format!(
-            "Stream info updated on {}. {} shows it once you go live",
+            "{} saved · {} pending. Keep Control open until live.",
             catmatch::names(now),
             catmatch::names(later)
         ),
@@ -177,6 +181,7 @@ impl App {
     }
 
     pub(super) fn target_changed(&mut self, platform: Platform) {
+        self.info.outcomes.remove(&platform);
         if self.info.title_dirty || self.info.pick.is_some() {
             self.info.review.insert(platform);
             if let Some(pick) = self.info.pick.as_mut() {
@@ -373,6 +378,7 @@ impl App {
     /// The streamer picked `row`: it lands as is where the platform has it, and the closest
     /// stand-in is looked up everywhere else.
     fn pick_row(&mut self, row: Row) {
+        self.info.outcomes.clear();
         self.info.fallback_req += 1;
         let req = self.info.fallback_req;
         let mut pick = Pick {
@@ -463,7 +469,8 @@ impl App {
     // ---------- Saving ----------
 
     pub(super) fn save_info(&mut self) {
-        if !self.info.saving.is_empty() {
+        if !self.info.saving.is_empty() || self.kick_applying || self.account_cancel.is_cancelled()
+        {
             return;
         }
         let targets = self.info_targets();
@@ -494,6 +501,7 @@ impl App {
         self.info.failed = false;
         self.info.menu = None;
         for (p, title, cat) in changes {
+            self.info.outcomes.insert(p, "saving…");
             self.info.saving.insert(p);
             if p == Platform::Kick {
                 let picked = cat.as_ref().and_then(|_| self.planned(p)).cloned();
@@ -530,12 +538,16 @@ impl App {
         }
         match r {
             Ok(later) => {
+                self.info
+                    .outcomes
+                    .insert(p, if later { "pending" } else { "saved" });
                 self.info.saved.push(p);
                 if later {
                     self.info.later.push(p);
                 }
             }
             Err(e) => {
+                self.info.outcomes.insert(p, "failed");
                 self.info.failed = true;
                 self.error(ctx, e);
             }
@@ -582,10 +594,11 @@ impl App {
             }
             return y + 36.0 - y0;
         }
+        y += self.kick_notice(ui, x, y, w);
         let all = self.info_platforms();
         let targets = self.info_targets();
         self.sync_info(ui.ctx(), &targets);
-        let saving = !self.info.saving.is_empty();
+        let saving = !self.info.saving.is_empty() || self.kick_applying;
         let can_edit = !targets.is_empty() && !saving;
 
         if all.is_empty() {
@@ -593,8 +606,41 @@ impl App {
             y += self.info_status(ui, x, y, w, &all, &targets);
             return y - y0;
         }
+        let review = self.info.dirty()
+            && Key::new("Review ↓")
+                .small()
+                .quiet()
+                .show_at(
+                    ui,
+                    &self.icons,
+                    Rect::from_min_size(pos2(x + w - 92., y), vec2(92., 30.)),
+                    Id::unique("review-edits"),
+                )
+                .clicked();
         y += self.title(ui, x, y, w, "Update on");
         y += self.platform_chips(ui, x, y, w, &all, saving);
+        let summary = all
+            .iter()
+            .filter_map(|platform| {
+                let state = *self.info.outcomes.get(platform)?;
+                if state == "pending"
+                    && !self
+                        .kick_kept
+                        .as_ref()
+                        .is_some_and(|k| k.held_since.is_some())
+                {
+                    return None;
+                }
+                Some(format!("{} {state}", platform.name()))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if !summary.is_empty() {
+            let g = w::para(&p, summary, tx(13., 500), pl.ink2, w, 0);
+            let h = g.size().y;
+            p.galley(pos2(x, y + 6.), g, pl.ink2);
+            y += h + 6.;
+        }
         y += 16.0;
 
         // Title, with the count against the shortest limit of the picked platforms.
@@ -643,7 +689,14 @@ impl App {
         y += 16.0;
 
         // Where it stands, and Save.
-        y += self.info_status(ui, x, y, w, &all, &targets);
+        let bottom = self.info_status(ui, x, y, w, &all, &targets);
+        if review {
+            ui.scroll_to_rect(
+                Rect::from_min_size(pos2(x, y), vec2(w, bottom)),
+                Some(egui::Align::BOTTOM),
+            );
+        }
+        y += bottom;
         y - y0
     }
 
@@ -666,7 +719,9 @@ impl App {
             let ready = self.ready(plat);
             let review = self.info.review.contains(&plat);
             let on = ready == Ready::Yes && !self.info.off.contains(&plat) && !review;
-            let r = Rect::from_min_size(pos2(x, y), vec2(w, CHIP_H));
+            let narrow = w < 300.;
+            let height = CHIP_H + if narrow { 18. } else { 0. };
+            let r = Rect::from_min_size(pos2(x, y), vec2(w, height));
             let limit = self.streams.get(&plat).and_then(|v| v.limit);
             let provider_paused = self
                 .auth
@@ -685,7 +740,7 @@ impl App {
                     Sense::hover()
                 },
             );
-            let cy = r.center().y;
+            let cy = y + CHIP_H / 2.;
             if resp.hovered() && clickable {
                 p.rect_filled(r.expand2(vec2(6.0, 0.0)), R_SM, pl.surface);
             }
@@ -724,9 +779,14 @@ impl App {
                 Ready::Yes if !on => ("Excluded", pl.muted),
                 Ready::Yes => (current, pl.muted),
             };
-            let text = w::line(&p, note, tx(12.0, 500), ink, w - 145.0);
-            let right = x + w - 28.0;
-            w::galley_in(&p, right - text.size().x, y, CHIP_H, text);
+            if narrow {
+                let text = w::line(&p, note, tx(12., 500), ink, w - 30.);
+                w::galley_in(&p, x + 29., y + 28., 18., text);
+            } else {
+                let text = w::line(&p, note, tx(12.0, 500), ink, w - 145.0);
+                let right = x + w - 28.0;
+                w::galley_in(&p, right - text.size().x, y, CHIP_H, text);
+            }
             let check = Rect::from_center_size(pos2(x + w - 9.0, cy), vec2(17.0, 17.0));
             if on {
                 p.rect_filled(check, CornerRadius::same(5), pl.accent.bright);
@@ -757,7 +817,7 @@ impl App {
             } else if let Some(info) = self.info_of(plat).filter(|_| ready == Ready::Yes) {
                 resp.on_hover_text(format!("{}\n{}", info.title, info.game_name));
             }
-            y += CHIP_H;
+            y += height;
         }
         if let Some((plat, ready)) = act {
             match ready {
@@ -896,6 +956,7 @@ impl App {
                     .replace(['\r', '\n'], " ");
             }
 
+            self.info.outcomes.clear();
             self.info.title_dirty = true;
         }
         let real = out.galley.rows.len().max(1);
@@ -976,6 +1037,7 @@ impl App {
                 )
                 .clicked()
             {
+                self.info.outcomes.clear();
                 self.info.title_dirty = true;
             }
         }
@@ -1534,7 +1596,6 @@ impl App {
     ) -> f32 {
         let pl = *pal();
         let p = ui.painter().clone();
-        let row = Rect::from_min_size(pos2(x, y), vec2(w, 44.0));
         let changes = self.info_changes(targets);
         let n = self.info.title.trim().chars().count();
         let too_long = changes
@@ -1569,6 +1630,8 @@ impl App {
                 false,
                 false,
             )
+        } else if self.kick_applying {
+            ("Applying changes on Kick…".to_string(), false, false)
         } else if !self.info.saving.is_empty() {
             let mut s: Vec<Platform> = self.info.saving.iter().copied().collect();
             s.sort_by_key(|p| Platform::ALL.iter().position(|q| q == p));
@@ -1674,9 +1737,6 @@ impl App {
             }
         } else {
             let mut s = String::new();
-            if targets.contains(&Platform::Kick) && self.kick_waiting() {
-                s.push_str("Your Kick update will apply when you go live. ");
-            }
             if no_stream.is_some() {
                 s.push_str("Schedule a stream to edit YouTube.");
             }
@@ -1685,6 +1745,17 @@ impl App {
             }
             (s, false, false)
         };
+        let stacked = !keys.is_empty() && w < 480.;
+        let color = if bad { pl.danger } else { pl.muted };
+        let extra = if stacked {
+            let g = w::para(&p, status.as_str(), tx(14., 400), color, w, 0);
+            let gh = g.size().y;
+            p.galley(pos2(x, y), g, color);
+            gh + 8.
+        } else {
+            0.
+        };
+        let row = Rect::from_min_size(pos2(x, y + extra), vec2(w, 44.0));
         // Keys from the right: Save (or the one main step) last.
         let mut right = row.right();
         let mut clicked: Option<&'static str> = None;
@@ -1701,28 +1772,30 @@ impl App {
             }
             right -= kw + 8.0;
         }
-        let mut sx = x;
-        if check {
-            self.icons.paint(
+        if !stacked {
+            let mut sx = x;
+            if check {
+                self.icons.paint(
+                    &p,
+                    "check",
+                    pos2(x + 8.0, row.center().y),
+                    16.0,
+                    pl.accent.text,
+                );
+                sx += 16.0 + 8.0;
+            }
+            let color = if bad { pl.danger } else { pl.muted };
+            let g = w::para(
                 &p,
-                "check",
-                pos2(x + 8.0, row.center().y),
-                16.0,
-                pl.accent.text,
+                status,
+                tx(14.0, 400),
+                color,
+                (right - 8.0 - sx).max(1.0),
+                2,
             );
-            sx += 16.0 + 8.0;
+            let gh = g.size().y;
+            p.galley(pos2(sx, row.center().y - gh / 2.0), g, color);
         }
-        let color = if bad { pl.danger } else { pl.muted };
-        let g = w::para(
-            &p,
-            status,
-            tx(14.0, 400),
-            color,
-            (right - 8.0 - sx).max(1.0),
-            2,
-        );
-        let gh = g.size().y;
-        p.galley(pos2(sx, row.center().y - gh / 2.0), g, color);
         match clicked {
             Some("save") => self.save_info(),
             Some("discard") => self.discard_info(),
@@ -1738,7 +1811,7 @@ impl App {
             }
             _ => {}
         }
-        44.0
+        44.0 + extra
     }
 }
 
@@ -1807,16 +1880,16 @@ mod tests {
         );
         assert_eq!(
             saved_text(true, &[], &[k]),
-            "Saved. It shows on Kick once you go live"
+            "Kick pending. Keep Control open until live."
         );
         assert_eq!(
             saved_text(false, &[], &[k]),
-            "Saved on Kick. It shows there once you go live"
+            "Kick pending. Keep Control open until live."
         );
         assert_eq!(
             saved_text(false, &[t], &[k]),
             format!(
-                "Stream info updated on {}. Kick shows it once you go live",
+                "{} saved · Kick pending. Keep Control open until live.",
                 catmatch::names(&[t])
             )
         );

@@ -105,7 +105,20 @@ pub fn titlebar(
     let Some(app) = app else {
         return window_keys(ui, icons, rect, buttons);
     };
-    brand(&painter, icons, x, cy, app, p.ink, p.muted);
+    if move_area.width() < 108. {
+        icons.mark(
+            &painter,
+            Rect::from_center_size(pos2(x + 10., cy), vec2(20., 18.)),
+            p.ink,
+        );
+    } else {
+        let label = if buttons.minimize && move_area.width() < 162. {
+            ""
+        } else {
+            app
+        };
+        brand(&painter, icons, x, cy, label, p.ink, p.muted);
+    }
     window_keys(ui, icons, rect, buttons)
 }
 
