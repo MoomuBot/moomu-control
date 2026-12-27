@@ -4,6 +4,8 @@
 
 Control is Moomu’s native streaming companion for Windows, macOS and Linux. Keep it beside your broadcast software to monitor Twitch, Kick and YouTube, edit stream details, manage your alerts and moderate song requests.
 
+[Set up Moomu Control](https://moomu.live/tools/stream-control) to check live activity, edit stream details and replay alerts. For queue settings, see the [song request guide](https://moomu.live/tools/song-requests).
+
 ## Install and sign in
 
 1. [Download the latest release](https://github.com/MoomuBot/moomu-control/releases/latest). Choose the Windows x64 installer, the macOS disk image for your processor, or the Linux AppImage or Debian package.
