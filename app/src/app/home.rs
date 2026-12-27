@@ -394,7 +394,7 @@ impl App {
             if !self.auth.owns() || !cfg!(any(windows, test)) {
                 "Liner requests wait for the owner to play them in Control on Windows."
             } else if on {
-                "Use !sr with a YouTube or Liner track link. Review each request before playing. Duration is unverified."
+                "Use !sr with a track link or !sr yt with a video ID. Review first. Duration is unknown and playback starts immediately."
             } else {
                 "Requests are off. Turn them on to collect YouTube and Liner links for review."
             }
@@ -404,6 +404,8 @@ impl App {
             } else {
                 "Song requests are off."
             }
+        } else if cfg!(any(windows, test)) && songs.view.skipping > 0 {
+            "Pause Spotify before switching to Liner. Otherwise, Spotify can play removed requests when Moomu stops skipping them."
         } else if on {
             "Viewers can request songs with !sr in chat."
         } else {
@@ -612,14 +614,17 @@ impl App {
                     }
                 }
                 if let Some(video) = id {
-                    let label = w::line(
-                        &paint,
-                        video,
-                        mo(11., 400),
-                        p.muted,
-                        (right - area.right() - 12.).max(0.),
-                    );
-                    w::galley_in(&paint, area.right() + 12., area.top(), 32., label);
+                    let url = format!("https://youtu.be/{video}");
+                    let copy = Key::new("Copy link").small().quiet().tip(&url);
+                    let size = copy.measure(ui);
+                    let rect = Rect::from_min_size(pos2(area.right() + 6., area.top()), size);
+                    if copy
+                        .show_at(ui, &self.icons, rect, Id::unique(("liner-copy", song.id)))
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(url);
+                        self.notices.say(ui.ctx(), "YouTube link copied", false);
+                    }
                 }
             }
             let rect = Rect::from_center_size(pos2(right - 16.0, top + 25.), vec2(32.0, 32.0));

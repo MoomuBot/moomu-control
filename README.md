@@ -63,6 +63,8 @@ Tips awaiting review appear under **Held tip alerts** on Overview. Read the full
 
 **Liner on Windows** uses a separate queue for review. Install Liner from its publisher. In **Music → Song requests**, select **Liner** and enable requests. Viewers type `!sr` followed by a YouTube, YouTube Music or Liner track link. Public video information does not verify duration or live status, so review each item. Only the channel owner can choose **Play in Liner**. This opens the track immediately and can interrupt the current song. Moomu removes it from review when Windows accepts the link. If Windows can't open it, check the Liner link association and retry after 30 seconds. There is no automatic advance. Switching request providers preserves both lists and does not stop songs already in Spotify.
 
+If chat limits links, viewers can type `!sr yt` followed by the 11-character YouTube video ID. Moderation rules still apply. **Copy link** copies the original video URL for review. Pause Spotify before switching to Liner because automatic skips for removed songs stop when you switch.
+
 **Windows player** is a local control independent of the request queue. Start playback, then choose the app under **Music → Windows player**. Windows supplies the available controls, track details and progress. Control remembers the selection on this PC, never sends that information to chat or Moomu, and never targets another player if the chosen one disappears. If the same app has multiple sessions, close the extras before using the controls. **No player** clears the selection.
 
 Liner is a separate application. Check its terms and your broadcast rights before using it on stream.

@@ -2570,7 +2570,7 @@ mod tests {
         })).unwrap()));
         for width in [320., 420., 640.] {
             let labels = draw(&mut app, &ctx, width, vec![]);
-            for expected in ["Windows player", "Spotify", "Liner", "Play in Liner", "For review"] {
+            for expected in ["Windows player", "Spotify", "Liner", "Play in Liner", "Copy link", "For review"] {
                 assert!(labels.iter().any(|s| s == expected), "{labels:?}");
             }
             assert!(!labels.iter().any(|s| s == "Skip song"));

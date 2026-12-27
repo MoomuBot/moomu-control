@@ -96,6 +96,9 @@ pub struct SongsView {
     /// Active provider's requests, oldest first.
     #[serde(default)]
     pub requests: Vec<Song>,
+    /// Removed requests still waiting in Spotify's playback queue.
+    #[serde(default)]
+    pub skipping: u32,
 }
 
 impl SongsView {
