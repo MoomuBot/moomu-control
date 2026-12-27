@@ -1,7 +1,7 @@
 //! Song requests as Moomu Control shows them.
 //!
-//! Moomu manages Spotify remotely. Liner requests wait for the owner to
-//! review them on the desktop. No desktop listening data goes to Moomu.
+//! Moomu manages Spotify remotely. Liner runs on the owner's desktop in
+//! manual or Auto-play mode. No desktop listening data goes to Moomu.
 //!
 //! [`SongsView`] is Moomu's view, sent in every `songs` frame and by
 //! `GET /songs`. [`Songs`] is the app's copy, which moves the position on
@@ -86,6 +86,10 @@ pub struct NowPlaying {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SongsView {
+    #[serde(default)]
+    pub liner_spotify_matching: bool,
+    #[serde(default)]
+    pub liner_link_matching: bool,
     #[serde(default)]
     pub settings: SongSettings,
     #[serde(default)]

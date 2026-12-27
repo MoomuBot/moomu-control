@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 #[derive(Default)]
 pub(super) struct Player {
     pub(super) source: Option<String>,
+    pub(super) auto: Option<crate::backend::AutoPlay>,
     snapshot: Snapshot,
     pending: Option<oneshot::Receiver<Result<Snapshot, String>>>,
     command: Option<oneshot::Receiver<Result<(), String>>>,
@@ -16,6 +17,16 @@ pub(super) struct Player {
 }
 
 impl Player {
+    pub(super) fn automatic(&self) -> bool {
+        self.auto.as_ref().is_some_and(|run| run.status().is_ok())
+    }
+
+    pub(super) fn can_start(&self) -> bool {
+        self.source
+            .as_deref()
+            .is_some_and(media::autoplay::is_liner)
+            && self.snapshot.track.is_some()
+    }
     pub(super) fn new(source: Option<String>) -> Self {
         Self {
             source: source.filter(|s| !s.trim().is_empty()),
@@ -94,7 +105,7 @@ fn source_label(id: &str) -> &str {
 
 impl App {
     pub(super) fn windows_player(&mut self, ui: &mut egui::Ui, x: f32, y: f32, width: f32) -> f32 {
-        // Only enumerate while this pane is open. Demo/test sessions never read real media.
+        // Auto-play has an independent watcher while armed. Demo sessions never read real media.
         if !self.auth.owns() {
             return 0.;
         }
@@ -190,7 +201,13 @@ impl App {
             } else {
                 &track.title
             };
-            let detail = if track.playing { "Playing" } else { "Paused" };
+            let detail = if track.playing {
+                "Playing"
+            } else if track.stopped {
+                "Stopped"
+            } else {
+                "Paused"
+            };
             let by = if track.artist.is_empty() {
                 detail.to_owned()
             } else {
@@ -236,6 +253,22 @@ impl App {
             } else {
                 (Action::Play, "play", "Play", track.can_play)
             };
+            let next_request = self
+                .sr
+                .as_ref()
+                .filter(|songs| songs.view.settings.liner() && songs.view.settings.enabled)
+                .and_then(|songs| songs.view.requests.first())
+                .map(|song| song.id);
+            let next = if player.automatic() {
+                (
+                    Action::Next,
+                    "skip",
+                    "Play next request",
+                    next_request.is_some() && self.queue.is_some(),
+                )
+            } else {
+                (Action::Next, "skip", "Next track", track.can_next)
+            };
             for (index, (action, icon, tip, supported)) in [
                 (
                     Action::Previous,
@@ -244,7 +277,7 @@ impl App {
                     track.can_previous,
                 ),
                 middle,
-                (Action::Next, "skip", "Next track", track.can_next),
+                next,
             ]
             .into_iter()
             .enumerate()
@@ -267,6 +300,12 @@ impl App {
                     )
                     .clicked()
                 {
+                    if action == Action::Next && player.automatic() {
+                        if let (Some(run), Some(id)) = (&player.auto, next_request) {
+                            run.play_now(id);
+                        }
+                        continue;
+                    }
                     let (tx, rx) = oneshot::channel();
                     player.command = Some(rx);
                     player.pending = None;

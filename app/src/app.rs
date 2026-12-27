@@ -1100,8 +1100,19 @@ impl App {
                         Err(e) => self.signin_error = Some(format!("Sign-in failed: {e}")),
                     }
                 }
-                Ev::SrFailed => self.sr_failed = true,
+                Ev::SrFailed => {
+                    self.sr_failed = true;
+                    #[cfg(any(windows, test))]
+                    if self.player.automatic() {
+                        self.player.auto = None;
+                        self.error(ctx, "Auto-play stopped. Couldn’t refresh the request queue.");
+                    }
+                }
                 Ev::Sr(s) => {
+                    #[cfg(any(windows, test))]
+                    if !s.as_ref().is_some_and(|v| v.settings.liner() && v.settings.enabled) {
+                        self.player.auto = None;
+                    }
                     self.sr_failed = false;
                     let track = s.as_ref().and_then(|view| view.now.as_ref());
                     if track.map(|n| &n.track) != self.skip_track.as_ref() {
@@ -2570,7 +2581,7 @@ mod tests {
         })).unwrap()));
         for width in [320., 420., 640.] {
             let labels = draw(&mut app, &ctx, width, vec![]);
-            for expected in ["Windows player", "Spotify", "Liner", "Play in Liner", "Copy link", "For review"] {
+            for expected in ["Windows player", "Spotify", "Liner", "Auto-play", "Play in Liner", "Copy link", "For review"] {
                 assert!(labels.iter().any(|s| s == expected), "{labels:?}");
             }
             assert!(!labels.iter().any(|s| s == "Skip song"));
@@ -2578,8 +2589,8 @@ mod tests {
         }
         app.auth.moomu.as_mut().unwrap().role = AccountRole::Moderator;
         let labels = draw(&mut app, &ctx, 420., vec![]);
-        assert!(labels.iter().any(|s| s == "For review"));
-        assert!(!labels.iter().any(|s| s == "Play in Liner" || s == "Windows player"));
+        assert!(labels.iter().any(|s| s == "Up next"));
+        assert!(!labels.iter().any(|s| matches!(s.as_str(), "Play in Liner" | "Auto-play" | "Windows player")));
     }
 
     #[tokio::test]

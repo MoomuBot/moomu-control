@@ -394,7 +394,7 @@ impl App {
                     area(top),
                     &next.title,
                     &if s.view.settings.liner() {
-                        format!("Liner · {} for review", queue.len())
+                        format!("Liner · {} queued", queue.len())
                     } else {
                         format!("Up next · {} queued", queue.len())
                     },

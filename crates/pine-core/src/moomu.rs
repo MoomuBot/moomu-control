@@ -270,9 +270,30 @@ impl MoomuClient {
         self.songs_action(key, "enabled", json!({ "enabled": enabled })).await
     }
 
+    /// One opaque ID per run, unrelated to the user's device or account.
+    pub fn liner_controller() -> Result<String> {
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes).map_err(|_| Error::Other("Couldn't start Auto-play.".into()))?;
+        Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
+    }
+
+    /// Start, renew or release a single-desktop lease. Reading the head
+    /// never consumes it. The claim checks it again immediately before play.
+    pub async fn liner_auto(&self, key: &str, controller: &str, action: &str) -> Result<Option<crate::sr::Song>> {
+        #[derive(Deserialize)]
+        struct Queue { next: Option<crate::sr::Song> }
+        let resp = self.http
+            .post(format!("{}/v1/channels/{}/songs/auto", self.base, enc(key)))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(6))
+            .json(&json!({ "controller": controller, "action": action }))
+            .send().await?;
+        Ok(check(resp).await?.json::<Queue>().await?.next)
+    }
+
     /// Reserve the exact request the owner reviewed before handing it to Windows.
     /// An expired connection or a different track must never cause playback.
-    async fn claim_liner(&self, key: &str, id: u64, video_id: &str) -> Result<()> {
+    async fn claim_liner(&self, key: &str, id: u64, video_id: &str, controller: Option<&str>) -> Result<()> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Claim {
@@ -286,7 +307,7 @@ impl MoomuClient {
             .post(format!("{}/v1/channels/{}/songs/{id}/claim", self.base, enc(key)))
             .bearer_auth(&self.token)
             .timeout(Duration::from_secs(10))
-            .json(&json!({}))
+            .json(&controller.map_or_else(|| json!({}), |id| json!({ "controller": id })))
             .send().await?;
         let claim: Claim = check(resp).await?.json().await?;
         if claim.id != id || claim.video_id != video_id {
@@ -297,12 +318,12 @@ impl MoomuClient {
 
     /// Hand off exactly one approved request. Never retry the external action.
     /// A failed launch leaves the request available after the reservation expires.
-    pub async fn dispatch_liner<F, Fut>(&self, key: &str, id: u64, video_id: String, open: F) -> Result<crate::sr::SongsView>
+    pub async fn dispatch_liner<F, Fut>(&self, key: &str, id: u64, video_id: String, controller: Option<&str>, open: F) -> Result<crate::sr::SongsView>
     where
         F: FnOnce(String) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        self.claim_liner(key, id, &video_id).await?;
+        self.claim_liner(key, id, &video_id, controller).await?;
         open(video_id).await?;
         self.songs_action(key, &format!("{id}/remove"), Value::Null).await
             .map_err(|_| Error::Other("Sent to Liner. Check the queue and remove the request if it’s still there.".into()))
@@ -726,15 +747,15 @@ mod tests {
         }).await;
         let c = MoomuClient::with_base("moomu_a.b", base).unwrap();
         for (id, video) in [(1, "Test_song-1"), (2, "Test_song-1"), (3, "bad&url=...")] {
-            let r = c.dispatch_liner("twitch:1", id, video.into(), |_| async {
+            let r = c.dispatch_liner("twitch:1", id, video.into(), None, |_| async {
                 panic!("stale or invalid request must not launch");
             }).await;
             assert!(r.is_err());
         }
-        c.dispatch_liner("twitch:1", 3, "Test_song-1".into(), |_| async {
+        c.dispatch_liner("twitch:1", 3, "Test_song-1".into(), None, |_| async {
             Err(super::Error::Other("No handler".into()))
         }).await.unwrap_err();
-        let opened = c.dispatch_liner("twitch:1", 3, "Test_song-1".into(), |id| {
+        let opened = c.dispatch_liner("twitch:1", 3, "Test_song-1".into(), None, |id| {
             assert_eq!(id, "Test_song-1");
             calls.lock().unwrap().push("open".into());
             async { Ok(()) }

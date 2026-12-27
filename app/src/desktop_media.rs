@@ -3,6 +3,7 @@
 
 #[cfg(windows)]
 mod windows_impl;
+pub mod autoplay;
 #[cfg(windows)]
 pub use windows_impl::{control, open_liner, poll};
 
@@ -19,6 +20,8 @@ pub struct Track {
     pub duration_ms: u64,
     pub position_ms: u64,
     pub playing: bool,
+    pub stopped: bool,
+    pub paused: bool,
     pub can_play: bool,
     pub can_pause: bool,
     pub can_next: bool,

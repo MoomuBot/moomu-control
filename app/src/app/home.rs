@@ -356,6 +356,7 @@ impl App {
                 .inner;
             if let (Some(index), Some(channel)) = (picked, &self.auth.moomu) {
                 if editable && self.busy.insert("sr:player".into()) {
+                    self.player.auto = None;
                     self.run(
                         self.backend
                             .clone()
@@ -384,19 +385,86 @@ impl App {
                 })
                 .inner;
             if switch.clicked() && editable {
+                #[cfg(any(windows, test))]
+                if on {
+                    self.player.auto = None;
+                }
                 self.busy.insert("sr:settings".into());
                 self.run(self.backend.clone().sr_action("settings", None, Some(!on)));
             }
         }
+        #[cfg(any(windows, test))]
+        if liner && self.auth.owns() {
+            let active = self.player.automatic();
+            let enabled = active || (on && ready && self.player.can_start());
+            let region = Rect::from_min_size(pos2(x, y), vec2(width, 32.));
+            let track = Rect::from_min_size(pos2(right - 42., y + 4.), vec2(42., 24.));
+            w::galley_in(
+                &paint,
+                x,
+                y,
+                32.,
+                paint.layout_no_wrap("Auto-play".into(), tx(14., 600), p.ink),
+            );
+            let toggle = ui
+                .add_enabled_ui(enabled, |ui| {
+                    w::switch(
+                        ui,
+                        track,
+                        region,
+                        Id::unique("liner-auto"),
+                        active,
+                        "Play requests in order on this PC until you turn it off or close Control",
+                    )
+                })
+                .inner;
+            if enabled && toggle.clicked() {
+                if active {
+                    self.player.auto = None;
+                } else if let (Some(channel), Some(source)) =
+                    (&self.auth.moomu, &self.player.source)
+                {
+                    if channel.key != "demo" {
+                        self.player.auto = Some(self.backend.clone().auto_play(
+                            &self.rt,
+                            channel.key.clone(),
+                            source.clone(),
+                        ));
+                    }
+                }
+            }
+            y += 34.;
+            let info = match self.player.auto.as_ref().map(|run| run.status()) {
+                Some(Ok(message)) => message.to_owned(),
+                Some(Err(reason)) => format!("Stopped. {reason}"),
+                None if !on => "Turn song requests on first.".into(),
+                None if !self.player.can_start() => {
+                    "Play a song in Liner and select it under Windows player.".into()
+                }
+                None => "Play requests in order for this session, without review.".into(),
+            };
+            let detail = w::para(&paint, &info, tx(13., 400), p.muted, width, 0);
+            let h = detail.size().y;
+            paint.galley(pos2(x, y), detail, p.muted);
+            y += h + 10.;
+        }
+        #[cfg(any(windows, test))]
+        let automatic = self.player.automatic();
+        #[cfg(not(any(windows, test)))]
+        let automatic = false;
         let hint = if self.queue.is_none() {
             "Reconnecting. Requests may be out of date."
         } else if liner {
             if !self.auth.owns() || !cfg!(any(windows, test)) {
-                "Liner requests wait for the owner to play them in Control on Windows."
-            } else if on {
-                "Use !sr with a track link or !sr yt with a video ID. Review first. Duration is unknown and playback starts immediately."
+                "The owner controls playback on the streaming PC."
+            } else if !on {
+                "Requests are off. Play or remove the remaining tracks below."
+            } else if songs.view.liner_link_matching {
+                "Use !sr with a YouTube, Liner, Spotify or other supported track link. Duration and live status are unknown."
+            } else if songs.view.liner_spotify_matching {
+                "Use !sr with a YouTube, Liner or Spotify track link. Duration and live status are unknown."
             } else {
-                "Requests are off. Turn them on to collect YouTube and Liner links for review."
+                "Use !sr with a YouTube or Liner link. Enable YouTube to match Spotify tracks. Duration and live status are unknown."
             }
         } else if !self.auth.role().can_edit() {
             if on {
@@ -533,7 +601,11 @@ impl App {
             x,
             y,
             width,
-            if liner { "For review" } else { "Up next" },
+            if liner && !automatic && self.auth.owns() && cfg!(any(windows, test)) {
+                "For review"
+            } else {
+                "Up next"
+            },
         );
         if list.is_empty() {
             w::galley_in(
@@ -558,7 +630,8 @@ impl App {
                 format!("{} · Requested by {}", song.author, song.by)
             };
             let artist = w::para(&paint, &by, tx(12., 400), p.muted, width - 74., 0);
-            let dispatch = liner && cfg!(any(windows, test)) && self.auth.owns();
+            let dispatch =
+                liner && cfg!(any(windows, test)) && self.auth.owns() && (!automatic || i == 0);
             let row_height = artist.size().y + 38. + if dispatch { 44. } else { 0. };
             let row = Rect::from_min_size(pos2(x, y), vec2(width, row_height));
             y += row.height();
@@ -592,11 +665,15 @@ impl App {
             #[cfg(any(windows, test))]
             if dispatch {
                 let id = song.liner_id();
-                let button = Key::new("Play in Liner")
-                    .small()
-                    .icon("play")
-                    .enabled(ready && id.is_some())
-                    .tip("Starts immediately in Liner and replaces current playback");
+                let button = Key::new(if automatic {
+                    "Play next"
+                } else {
+                    "Play in Liner"
+                })
+                .small()
+                .icon("play")
+                .enabled(ready && id.is_some())
+                .tip("Starts immediately in Liner and replaces current playback");
                 let area =
                     Rect::from_min_size(pos2(x + 28., row.bottom() - 42.), button.measure(ui));
                 if button
@@ -604,7 +681,11 @@ impl App {
                     .clicked()
                 {
                     if let (Some(channel), Some(video)) = (&self.auth.moomu, id) {
-                        if self.busy.insert("sr:liner".into()) {
+                        if automatic {
+                            if let Some(run) = &self.player.auto {
+                                run.play_now(song.id);
+                            }
+                        } else if self.busy.insert("sr:liner".into()) {
                             self.run(self.backend.clone().play_liner(
                                 channel.key.clone(),
                                 song.id,

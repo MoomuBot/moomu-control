@@ -1,5 +1,5 @@
-//! Moomu owns the review queue. A channel owner can send one reviewed ID to
-//! a locally installed handler. A feed update never launches an application.
+//! Owner-only handoff. The optional Auto-play task is scoped to one
+//! channel and Windows player. A feed update alone never starts it.
 use super::*;
 use crate::desktop_media;
 
@@ -40,7 +40,7 @@ impl Backend {
                 (session.client.clone(), session.live.clone())
             };
             let version = self.song_revision.load(Ordering::SeqCst);
-            let view = client.dispatch_liner(&channel, id, video_id, |video| async move {
+            let view = client.dispatch_liner(&channel, id, video_id, None, |video| async move {
                 tokio::task::spawn_blocking(move || {
                     if live.is_cancelled() {
                         return Err(Error::Other("Channel changed. Nothing was sent.".into()));
@@ -50,6 +50,7 @@ impl Backend {
                 .await
                 .map_err(|_| Error::Other("Windows couldn’t open Liner.".into()))?
             }).await.map_err(|e| match e {
+                Error::Http { status: 409, body } if body.contains("Auto-play") => "Turn off Auto-play on the streaming PC before playing individual requests.".to_owned(),
                 Error::Http { status: 409, .. } => "This request is gone or was just sent. Check the queue again in 30 seconds.".to_owned(),
                 other => moomu_err(other),
             })?;

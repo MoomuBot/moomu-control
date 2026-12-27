@@ -5,6 +5,10 @@
 
 mod streams;
 #[cfg(any(windows, test))]
+mod autoplay;
+#[cfg(any(windows, test))]
+pub use autoplay::AutoPlay;
+#[cfg(any(windows, test))]
 mod music;
 mod workspace;
 

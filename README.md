@@ -23,7 +23,7 @@ Control stores your Moomu sign-in in Windows Credential Manager, macOS Keychain 
 | **Overview** | Choose **Customize** to show, hide and reorder destinations, live Twitch ad controls, predictions, polls, stream info, music and recent activity. Pick 4, 8, 16, 32 or 64 events. The layout saves on this device. Held tips stay above the sections for moderators. Each live destination shows its own uptime when the platform reports a valid start time. |
 | **Activity** | Search names, platforms, event descriptions and messages. Filter by event type. Select a row for details. Eligible rows show a replay control. You can also right-click to replay an alert or redemption. |
 | **Stream info** | Select where to apply changes, edit your title or category and check the proposed mapping before saving. Only changed fields are sent. Check the result for each destination and review pending Kick edits. |
-| **Music** | Manage Spotify requests, review Liner links, and control a selected Windows player. |
+| **Music** | Manage Spotify requests, automate or review Liner requests, and control a selected Windows player. |
 
 Use **Ctrl+1** through **Ctrl+4** to switch pages, or **Ctrl+,** to open Settings. Use **Command** on macOS.
 
@@ -61,9 +61,17 @@ Tips awaiting review appear under **Held tip alerts** on Overview. Read the full
 
 **Spotify** is the default. [Connect Spotify and set request rules](https://moomu.live/app/songs) on Moomu. Viewers use `!sr` with a name or link. Spotify Premium handles playback even when Control is closed. Removing a queued request tells Moomu to skip it when Spotify reaches it.
 
-**Liner on Windows** uses a separate queue for review. Install Liner from its publisher. In **Music → Song requests**, select **Liner** and enable requests. Viewers type `!sr` followed by a YouTube, YouTube Music or Liner track link. Public video information does not verify duration or live status, so review each item. Only the channel owner can choose **Play in Liner**. This opens the track immediately and can interrupt the current song. Moomu removes it from review when Windows accepts the link. If Windows can't open it, check the Liner link association and retry after 30 seconds. There is no automatic advance. Switching request providers preserves both lists and does not stop songs already in Spotify.
+**Liner on Windows** keeps requests separate from Spotify. To run a hands-free queue as the channel owner, follow these steps.
 
-If chat limits links, viewers can type `!sr yt` followed by the 11-character YouTube video ID. Moderation rules still apply. **Copy link** copies the original video URL for review. Pause Spotify before switching to Liner because automatic skips for removed songs stop when you switch.
+1. Install [Liner](https://tryliner.fun/) on your streaming PC and start a track. Turn off Repeat and **Settings → Playback → Autoplay similar tracks** in Liner to avoid competing with its recommendations. Pause Spotify before switching providers.
+2. In Control, open **Music → Windows player** and select Liner. Under **Song requests**, choose **Liner** and enable requests. Check your [request rules](https://moomu.live/app/songs).
+3. Turn on **Auto-play** for this session. Leave Control running. It can be minimized. The next request starts near the end of the current track. **Play next** starts the first request immediately. Pausing Liner pauses automatic advance.
+
+Viewers type `!sr` followed by a YouTube, YouTube Music or Liner track link. If chat limits links, use `!sr yt` followed by the 11-character video ID. With YouTube connected and enabled in Moomu, full Spotify track links can be matched by artist and title, subject to search limits. If the server has Musicfetch configured, it can also match Apple Music, Deezer, TIDAL and SoundCloud track links. If matching fails, request the direct YouTube link. Live status and duration are unknown when requests enter the queue.
+
+Auto-play uses Windows' playback timeline and checks that the new track title and progress match before removing the request. It needs one identifiable Liner session. If playback can't be confirmed, check Liner and the queue before restarting. An unconfirmed request stays reserved for 30 seconds. If Liner disappears when idle, start playback again and re-enable Auto-play. Switching players, disabling requests, switching accounts or closing Control ends the session. Only one PC can run it. After a crash, wait up to 35 seconds for the previous session to expire.
+
+Leave Auto-play off to review tracks with **Copy link** and use **Play in Liner** manually. Manual playback starts immediately and removes the request once Windows accepts the link. The × removes an unwanted request. Changing providers does not stop either player. Automatic skips for removed Spotify songs pause while Liner is selected.
 
 **Windows player** is a local control independent of the request queue. Start playback, then choose the app under **Music → Windows player**. Windows supplies the available controls, track details and progress. Control remembers the selection on this PC, never sends that information to chat or Moomu, and never targets another player if the chosen one disappears. If the same app has multiple sessions, close the extras before using the controls. **No player** clears the selection.
 

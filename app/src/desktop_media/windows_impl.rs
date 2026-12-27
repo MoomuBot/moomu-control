@@ -137,6 +137,8 @@ async fn read_track(session: &Session) -> Result<Track, String> {
         duration_ms,
         position_ms,
         playing,
+        stopped: status == Status::Stopped,
+        paused: status == Status::Paused,
         can_play: controls.IsPlayEnabled().unwrap_or(false) || (toggle && status == Status::Paused),
         can_pause: controls.IsPauseEnabled().unwrap_or(false) || (toggle && playing),
         can_next: controls.IsNextEnabled().unwrap_or(false),

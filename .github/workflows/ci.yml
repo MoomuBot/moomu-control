@@ -43,6 +43,7 @@ jobs:
       - name: Test desktop media controls and request handoff
         run: |
           cargo test --locked -p pine desktop_media
+          cargo test --locked -p pine backend::autoplay
           cargo test --locked -p pine liner_review
           cargo test --locked -p pine-core liner_dispatch
       - name: Build portable Windows preview
