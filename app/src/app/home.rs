@@ -275,10 +275,13 @@ impl App {
     // ---------- Song requests ----------
 
     pub(super) fn songs(&mut self, ui: &mut egui::Ui, x: f32, y0: f32, width: f32) -> f32 {
+        let start = y0;
         let p = *pal();
         let paint = ui.painter().clone();
         let right = x + width;
-        let mut y = y0 + self.title(ui, x, y0, width, "Song requests");
+        #[cfg(any(windows, test))]
+        let y0 = y0 + self.windows_player(ui, x, y0, width);
+        let mut y = y0 + self.title(ui, x, y0, width - 70., "Song requests");
         if self.auth.role().can_edit()
             && Key::new("Request settings")
                 .small()
@@ -312,13 +315,13 @@ impl App {
                     width,
                 ),
             );
-            return y - y0 + 60.0;
+            return y - start + 60.0;
         }
         let Some(songs) = self.sr.as_ref() else {
             let message = if self.queue.is_none() {
                 "Reconnecting to Moomu…"
             } else {
-                "Checking Spotify playback…"
+                "Checking song requests…"
             };
             w::galley_in(
                 &paint,
@@ -327,7 +330,7 @@ impl App {
                 28.0,
                 w::line(&paint, message, tx(13.0, 400), p.muted, width),
             );
-            return y - y0 + 60.0;
+            return y - start + 60.0;
         };
         let busy = self.busy.iter().any(|k| k.starts_with("sr:"));
         let ready = self.auth.role().can_moderate()
@@ -336,6 +339,32 @@ impl App {
             && !busy;
         let editable = ready && self.auth.role().can_edit();
         let on = songs.view.settings.enabled;
+        let liner = songs.view.settings.liner();
+        #[cfg(any(windows, test))]
+        if self.auth.role().can_edit() {
+            let region = Rect::from_min_size(pos2(x, y), vec2(width, 40.));
+            let picked = ui
+                .add_enabled_ui(editable, |ui| {
+                    w::segmented(
+                        ui,
+                        region,
+                        Id::unique("request-player"),
+                        &["Spotify", "Liner"],
+                        usize::from(liner),
+                    )
+                })
+                .inner;
+            if let (Some(index), Some(channel)) = (picked, &self.auth.moomu) {
+                if editable && self.busy.insert("sr:player".into()) {
+                    self.run(
+                        self.backend
+                            .clone()
+                            .request_player(channel.key.clone(), index == 1),
+                    );
+                }
+            }
+            y += 51.;
+        }
         let control = Rect::from_min_size(pos2(right - 42.0, y0 + 3.0), vec2(42.0, 24.0));
         let hit = Rect::from_min_size(pos2(right - 52.0, y0), vec2(52.0, 30.0));
         if self.busy.contains("sr:settings") {
@@ -360,7 +389,15 @@ impl App {
             }
         }
         let hint = if self.queue.is_none() {
-            "Reconnecting. Playback may be out of date."
+            "Reconnecting. Requests may be out of date."
+        } else if liner {
+            if !self.auth.owns() || !cfg!(any(windows, test)) {
+                "Liner requests wait for the owner to play them in Control on Windows."
+            } else if on {
+                "Use !sr with a YouTube or Liner track link. Review each request before playing. Duration is unverified."
+            } else {
+                "Requests are off. Turn them on to collect YouTube and Liner links for review."
+            }
         } else if !self.auth.role().can_edit() {
             if on {
                 "Song requests are on."
@@ -376,7 +413,7 @@ impl App {
         let height = text.size().y;
         paint.galley(pos2(x, y), text, p.muted);
         y += height + 16.;
-        if let Some(now) = &songs.view.now {
+        if let Some(now) = songs.view.now.as_ref().filter(|_| !liner) {
             let card_width = width - 28.;
             let state = if now.playing {
                 "Now playing"
@@ -472,7 +509,7 @@ impl App {
                     ));
             }
             y += region.height() + 20.0;
-        } else {
+        } else if !liner {
             w::galley_in(
                 &paint,
                 x,
@@ -489,7 +526,13 @@ impl App {
             y += 48.0;
         }
         let list = &songs.view.requests;
-        y += self.title(ui, x, y, width, "Up next");
+        y += self.title(
+            ui,
+            x,
+            y,
+            width,
+            if liner { "For review" } else { "Up next" },
+        );
         if list.is_empty() {
             w::galley_in(
                 &paint,
@@ -513,7 +556,9 @@ impl App {
                 format!("{} · Requested by {}", song.author, song.by)
             };
             let artist = w::para(&paint, &by, tx(12., 400), p.muted, width - 74., 0);
-            let row = Rect::from_min_size(pos2(x, y), vec2(width, artist.size().y + 38.));
+            let dispatch = liner && cfg!(any(windows, test)) && self.auth.owns();
+            let row_height = artist.size().y + 38. + if dispatch { 44. } else { 0. };
+            let row = Rect::from_min_size(pos2(x, y), vec2(width, row_height));
             y += row.height();
             if !row.intersects(ui.clip_rect()) {
                 continue;
@@ -530,7 +575,7 @@ impl App {
             let (g, marks) = one_line(
                 &paint,
                 &[(&song.title, tx(14.0, 500), p.ink)],
-                width - 120.0,
+                width - if liner { 74. } else { 120. },
             );
             put_line(&paint, &self.images, x + 28.0, top + 7.0, 20.0, g, &marks);
             paint.galley(pos2(x + 28., top + 28.), artist, p.muted);
@@ -542,11 +587,50 @@ impl App {
                 );
                 w::galley_in(&paint, right - 44.0 - d.size().x, top + 7., 20., d);
             }
-            let rect = Rect::from_center_size(pos2(right - 16.0, row.center().y), vec2(32.0, 32.0));
+            #[cfg(any(windows, test))]
+            if dispatch {
+                let id = song.liner_id();
+                let button = Key::new("Play in Liner")
+                    .small()
+                    .icon("play")
+                    .enabled(ready && id.is_some())
+                    .tip("Starts immediately in Liner and replaces current playback");
+                let area =
+                    Rect::from_min_size(pos2(x + 28., row.bottom() - 42.), button.measure(ui));
+                if button
+                    .show_at(ui, &self.icons, area, Id::unique(("liner-play", song.id)))
+                    .clicked()
+                {
+                    if let (Some(channel), Some(video)) = (&self.auth.moomu, id) {
+                        if self.busy.insert("sr:liner".into()) {
+                            self.run(self.backend.clone().play_liner(
+                                channel.key.clone(),
+                                song.id,
+                                video.into(),
+                            ));
+                        }
+                    }
+                }
+                if let Some(video) = id {
+                    let label = w::line(
+                        &paint,
+                        video,
+                        mo(11., 400),
+                        p.muted,
+                        (right - area.right() - 12.).max(0.),
+                    );
+                    w::galley_in(&paint, area.right() + 12., area.top(), 32., label);
+                }
+            }
+            let rect = Rect::from_center_size(pos2(right - 16.0, top + 25.), vec2(32.0, 32.0));
             if Key::new("")
                 .quiet()
                 .icon("x")
-                .tip("Remove request and skip it in Spotify")
+                .tip(if liner {
+                    "Remove request"
+                } else {
+                    "Remove request and skip it in Spotify"
+                })
                 .enabled(ready)
                 .show_at(ui, &self.icons, rect, Id::unique(("remove-song", song.id)))
                 .clicked()
@@ -559,7 +643,7 @@ impl App {
                 );
             }
         }
-        y - y0
+        y - start
     }
 
     // ---------- Held tips ----------

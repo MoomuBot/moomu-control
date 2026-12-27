@@ -9,6 +9,8 @@ use safeguards::Intent;
 mod audience;
 mod feed;
 mod home;
+#[cfg(any(windows, test))]
+mod music;
 mod kick_hold;
 mod overview;
 mod platforms;
@@ -278,6 +280,8 @@ pub struct App {
     ad_lengths: Vec<(i64, u64)>,
 
     sr: Option<Songs>,
+    #[cfg(any(windows, test))]
+    player: music::Player,
     sr_failed: bool,
     skip_track: Option<String>,
     skip_alert: Option<u64>,
@@ -434,6 +438,8 @@ impl App {
             audience: Default::default(),
             ad_lengths: Vec::new(),
             sr: None,
+            #[cfg(any(windows, test))]
+            player: music::Player::new(get("windowsPlayer")),
             sr_failed: false,
             skip_track: None,
             skip_alert: None,
@@ -1282,6 +1288,8 @@ impl App {
             self.notices.dismiss("moomu");
         }
         if before != after || previous_role != self.auth.role() {
+            #[cfg(any(windows, test))]
+            self.player.reset();
             if before.is_some() {
                 self.close_platform_dialog();
                 self.kick_kept = None;
@@ -2187,6 +2195,8 @@ impl eframe::App for App {
         off.sort_unstable();
         storage.set_string(K_INFO_OFF, off.join(","));
         self.save_kick_kept(storage);
+        #[cfg(any(windows, test))]
+        storage.set_string("windowsPlayer", self.player.source.clone().unwrap_or_default());
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -2547,6 +2557,29 @@ mod tests {
         draw(&mut app, &ctx, 420.0, vec![]);
         press(&mut app, &ctx, 72.0, 542.0);
         assert_eq!(app.prefs.overview, overview::Layout::DEFAULT);
+    }
+
+    #[tokio::test]
+    async fn liner_review_stays_local_and_owner_only() {
+        let (mut app, ctx) = fixture();
+        app.page = Page::Music;
+        app.sr = Some(Songs::new(serde_json::from_value(serde_json::json!({
+            "settings":{"enabled":true,"service":"liner"},
+            "requests":[{"id":7,"videoId":"Test_song-1","track":"liner:Test_song-1",
+                         "title":"Waiting for review","by":"Juniper"}]
+        })).unwrap()));
+        for width in [320., 420., 640.] {
+            let labels = draw(&mut app, &ctx, width, vec![]);
+            for expected in ["Windows player", "Spotify", "Liner", "Play in Liner", "For review"] {
+                assert!(labels.iter().any(|s| s == expected), "{labels:?}");
+            }
+            assert!(!labels.iter().any(|s| s == "Skip song"));
+            assert!(!app.busy.contains("sr:liner"));
+        }
+        app.auth.moomu.as_mut().unwrap().role = AccountRole::Moderator;
+        let labels = draw(&mut app, &ctx, 420., vec![]);
+        assert!(labels.iter().any(|s| s == "For review"));
+        assert!(!labels.iter().any(|s| s == "Play in Liner" || s == "Windows player"));
     }
 
     #[tokio::test]

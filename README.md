@@ -23,7 +23,7 @@ Control stores your Moomu sign-in in Windows Credential Manager, macOS Keychain 
 | **Overview** | Choose **Customize** to show, hide and reorder destinations, live Twitch ad controls, predictions, polls, stream info, music and recent activity. Pick 4, 8, 16, 32 or 64 events. The layout saves on this device. Held tips stay above the sections for moderators. Each live destination shows its own uptime when the platform reports a valid start time. |
 | **Activity** | Search names, platforms, event descriptions and messages. Filter by event type. Select a row for details. Eligible rows show a replay control. You can also right-click to replay an alert or redemption. |
 | **Stream info** | Select where to apply changes, edit your title or category and check the proposed mapping before saving. Only changed fields are sent. Check the result for each destination and review pending Kick edits. |
-| **Music** | Enable or pause song requests, see what Spotify is playing, choose **Skip song** for the current track, or remove an upcoming request. |
+| **Music** | Manage Spotify requests, review Liner links, and control a selected Windows player. |
 
 Use **Ctrl+1** through **Ctrl+4** to switch pages, or **Ctrl+,** to open Settings. Use **Command** on macOS.
 
@@ -59,7 +59,13 @@ Tips awaiting review appear under **Held tip alerts** on Overview. Read the full
 
 ### Song requests
 
-[Connect Spotify and set request rules](https://moomu.live/app/songs) on Moomu. Viewers use `!sr` in chat to request a track. Moomu manages playback through Spotify and requires Spotify Premium. Removing a queued request tells Moomu to skip it when Spotify reaches it. Requests can keep running while Control is closed.
+**Spotify** is the default. [Connect Spotify and set request rules](https://moomu.live/app/songs) on Moomu. Viewers use `!sr` with a name or link. Spotify Premium handles playback even when Control is closed. Removing a queued request tells Moomu to skip it when Spotify reaches it.
+
+**Liner on Windows** uses a separate queue for review. Install Liner from its publisher. In **Music → Song requests**, select **Liner** and enable requests. Viewers type `!sr` followed by a YouTube, YouTube Music or Liner track link. Public video information does not verify duration or live status, so review each item. Only the channel owner can choose **Play in Liner**. This opens the track immediately and can interrupt the current song. Moomu removes it from review when Windows accepts the link. If Windows can't open it, check the Liner link association and retry after 30 seconds. There is no automatic advance. Switching request providers preserves both lists and does not stop songs already in Spotify.
+
+**Windows player** is a local control independent of the request queue. Start playback, then choose the app under **Music → Windows player**. Windows supplies the available controls, track details and progress. Control remembers the selection on this PC, never sends that information to chat or Moomu, and never targets another player if the chosen one disappears. If the same app has multiple sessions, close the extras before using the controls. **No player** clears the selection.
+
+Liner is a separate application. Check its terms and your broadcast rights before using it on stream.
 
 ## Updates
 

@@ -1,10 +1,7 @@
 //! Song requests as Moomu Control shows them.
 //!
-//! Viewers ask for songs with `!sr`. Moomu adds each one straight to the
-//! streamer's own Spotify queue and keeps a row of who asked for it; it
-//! also reads what Spotify plays and skips requests a moderator removed.
-//! This app only shows that: what plays now, who asked for it, and the
-//! requests waiting. It never talks to Spotify itself.
+//! Moomu manages Spotify remotely. Liner requests wait for the owner to
+//! review them on the desktop. No desktop listening data goes to Moomu.
 //!
 //! [`SongsView`] is Moomu's view, sent in every `songs` frame and by
 //! `GET /songs`. [`Songs`] is the app's copy, which moves the position on
@@ -19,9 +16,11 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct Song {
     pub id: u64,
-    /// The Spotify track id.
+    /// Spotify track id or a namespaced Liner track.
     #[serde(default)]
     pub track: String,
+    #[serde(default)]
+    pub video_id: String,
     pub title: String,
     #[serde(default)]
     pub author: String,
@@ -40,6 +39,24 @@ pub struct SongSettings {
     /// Kept as sent so a save from this app never drops a rule it does not show.
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
+}
+
+impl SongSettings {
+    pub fn liner(&self) -> bool {
+        self.rest.get("service").and_then(|s| s.as_str()) == Some("liner")
+    }
+}
+
+/// The desktop handler takes a canonical ID only. Never forward a viewer URL.
+pub fn valid_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+impl Song {
+    pub fn liner_id(&self) -> Option<&str> {
+        let id = self.track.strip_prefix("liner:")?;
+        (valid_video_id(id) && id == self.video_id).then_some(id)
+    }
 }
 
 /// What Spotify plays now, request or not (`NowPlaying` on the server).
@@ -76,7 +93,7 @@ pub struct SongsView {
     /// The request playing now, with who asked for it.
     #[serde(default)]
     pub playing: Option<Song>,
-    /// Requests waiting in Spotify's queue, next first.
+    /// Active provider's requests, oldest first.
     #[serde(default)]
     pub requests: Vec<Song>,
 }
@@ -167,6 +184,7 @@ mod tests {
             playing: Some(Song {
                 id: 4,
                 track: String::new(),
+                video_id: String::new(),
                 title: "Old".into(),
                 author: String::new(),
                 duration_s: 1,

@@ -393,20 +393,30 @@ impl App {
                     ui,
                     area(top),
                     &next.title,
-                    &format!("Up next · {} queued", queue.len()),
+                    &if s.view.settings.liner() {
+                        format!("Liner · {} for review", queue.len())
+                    } else {
+                        format!("Up next · {} queued", queue.len())
+                    },
                 );
                 top += 46.0;
             }
             if top > y + 36.0 {
                 return top - y;
             }
-            if s.view.settings.enabled {
+            if s.view.settings.liner() {
+                if s.view.settings.enabled {
+                    "Liner · No requests"
+                } else {
+                    "Liner · Requests off"
+                }
+            } else if s.view.settings.enabled {
                 "Nothing playing · Queue empty"
             } else {
                 "Nothing playing · Requests off"
             }
         } else {
-            "Checking Spotify playback…"
+            "Checking song requests…"
         };
         w::galley_in(
             ui.painter(),

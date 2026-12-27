@@ -253,7 +253,7 @@ impl MoomuClient {
         Ok(())
     }
 
-    /// Song requests now: what Spotify plays and the requests waiting.
+    /// Song requests for the active player.
     pub async fn songs(&self, key: &str) -> Result<crate::sr::SongsView> {
         let resp = self
             .http
@@ -264,13 +264,51 @@ impl MoomuClient {
         Ok(check(resp).await?.json().await?)
     }
 
-    /// Only the one switch Control owns. Keep simultaneous dashboard edits
+    /// Only the setting that changed. Keep simultaneous dashboard edits
     /// to request limits, permissions and prices intact.
     pub async fn set_song_requests(&self, key: &str, enabled: bool) -> Result<crate::sr::SongsView> {
         self.songs_action(key, "enabled", json!({ "enabled": enabled })).await
     }
 
-    /// Change song requests: `skip`, `clear`, `enabled` or `{id}/remove`.
+    /// Reserve the exact request the owner reviewed before handing it to Windows.
+    /// An expired connection or a different track must never cause playback.
+    async fn claim_liner(&self, key: &str, id: u64, video_id: &str) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Claim {
+            id: u64,
+            video_id: String,
+        }
+        if !crate::sr::valid_video_id(video_id) {
+            return Err(Error::Other("Invalid Liner track.".into()));
+        }
+        let resp = self.http
+            .post(format!("{}/v1/channels/{}/songs/{id}/claim", self.base, enc(key)))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(10))
+            .json(&json!({}))
+            .send().await?;
+        let claim: Claim = check(resp).await?.json().await?;
+        if claim.id != id || claim.video_id != video_id {
+            return Err(Error::Other("That request changed. Review the queue again.".into()));
+        }
+        Ok(())
+    }
+
+    /// Hand off exactly one approved request. Never retry the external action.
+    /// A failed launch leaves the request available after the reservation expires.
+    pub async fn dispatch_liner<F, Fut>(&self, key: &str, id: u64, video_id: String, open: F) -> Result<crate::sr::SongsView>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        self.claim_liner(key, id, &video_id).await?;
+        open(video_id).await?;
+        self.songs_action(key, &format!("{id}/remove"), Value::Null).await
+            .map_err(|_| Error::Other("Sent to Liner. Check the queue and remove the request if it’s still there.".into()))
+    }
+
+    /// Change song requests: `skip`, `clear`, `enabled`, `changes` or `{id}/remove`.
     /// Returns the view after it.
     pub async fn songs_action(&self, key: &str, action: &str, body: Value) -> Result<crate::sr::SongsView> {
         let action: String = action.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '/').collect();
@@ -668,6 +706,42 @@ mod tests {
         assert!(super::queue_frame(&json!({"type":"state","paused":false})).is_none());
     }
 
+
+    #[tokio::test]
+    async fn liner_dispatch_is_authorized_bound_to_the_reviewed_track_and_acknowledged_once() {
+        use std::sync::{Arc, Mutex};
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = calls.clone();
+        let base = crate::testutil::mock(move |head, _| {
+            assert!(head.to_ascii_lowercase().contains("authorization: bearer moomu_a.b"));
+            let action = head.split_whitespace().nth(1).unwrap().strip_prefix("/v1/channels/twitch:1/songs/").unwrap();
+            log.lock().unwrap().push(action.to_owned());
+            match action {
+                "1/claim" => (409, "{}".into()),
+                "2/claim" => (200, r#"{"id":2,"videoId":"Changed_id0"}"#.into()),
+                "3/claim" => (200, r#"{"id":3,"videoId":"Test_song-1"}"#.into()),
+                "3/remove" => (200, r#"{"settings":{"service":"liner"},"requests":[]}"#.into()),
+                _ => (404, "{}".into()),
+            }
+        }).await;
+        let c = MoomuClient::with_base("moomu_a.b", base).unwrap();
+        for (id, video) in [(1, "Test_song-1"), (2, "Test_song-1"), (3, "bad&url=...")] {
+            let r = c.dispatch_liner("twitch:1", id, video.into(), |_| async {
+                panic!("stale or invalid request must not launch");
+            }).await;
+            assert!(r.is_err());
+        }
+        c.dispatch_liner("twitch:1", 3, "Test_song-1".into(), |_| async {
+            Err(super::Error::Other("No handler".into()))
+        }).await.unwrap_err();
+        let opened = c.dispatch_liner("twitch:1", 3, "Test_song-1".into(), |id| {
+            assert_eq!(id, "Test_song-1");
+            calls.lock().unwrap().push("open".into());
+            async { Ok(()) }
+        }).await.unwrap();
+        assert!(opened.settings.liner());
+        assert_eq!(*calls.lock().unwrap(), ["1/claim", "2/claim", "3/claim", "3/claim", "open", "3/remove"]);
+    }
 
     #[tokio::test]
     async fn skipping_requires_the_exact_playing_sequence() {

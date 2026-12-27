@@ -9,6 +9,8 @@ mod activity;
 mod app;
 mod backend;
 mod catmatch;
+#[cfg(any(windows, test))]
+mod desktop_media;
 mod drag;
 mod format;
 mod logfile;

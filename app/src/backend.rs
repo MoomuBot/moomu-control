@@ -4,6 +4,8 @@
 //! This is the same work the Tauri commands did before Moomu Control became a native app.
 
 mod streams;
+#[cfg(any(windows, test))]
+mod music;
 mod workspace;
 
 use crate::catmatch;
@@ -190,7 +192,7 @@ pub enum Ev {
     MoomuCode { code: String, url: String },
     FinishingSignIn,
     MoomuSignIn(Result<Option<String>, String>),
-    /// Song requests: what Spotify plays and the requests waiting. `None` when signed out.
+    /// Song requests for the channel's current provider. `None` when signed out.
     Sr(Option<SongsView>),
     SrFailed,
     MoomuUnauthorized,
@@ -1089,16 +1091,14 @@ impl Backend {
                 client.set_song_requests(&key, enabled.ok_or("Missing request setting")?).await
             } else {
                 let (path, body) = match action {
-                    "skip" => ("skip".to_string(), serde_json::json!({ "id": id })),
+                    "skip" => ("skip".to_string(), serde_json::json!({ "id": id, "service": "spotify" })),
                     "clear" => ("clear".to_string(), Value::Null),
                     "remove" => (format!("{}/remove", id.ok_or("which song?")?), Value::Null),
                     other => return Err(format!("unknown action: {other}")),
                 };
                 client.songs_action(&key, &path, body).await
             }.map_err(moomu_err)?;
-            if self.song_revision.compare_exchange(version, version.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                self.send(Ev::Sr(Some(v)));
-            }
+            self.accept_songs(version, v);
             Ok(())
         }
         .await;
@@ -1106,10 +1106,16 @@ impl Backend {
             ("settings", Some(true)) => Some("Song requests on".to_string()),
             ("settings", _) => Some("Song requests off".to_string()),
             ("skip", _) => Some("Skipped".to_string()),
-            ("remove", _) => Some("Removed. It's skipped when it comes up".to_string()),
+            ("remove", _) => Some("Request removed".to_string()),
             _ => None,
         };
         self.send(Ev::Done { key: format!("sr:{action}"), result: r, ok_text });
+    }
+
+    fn accept_songs(&self, version: u64, view: SongsView) {
+        if self.song_revision.compare_exchange(version, version.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            self.send(Ev::Sr(Some(view)));
+        }
     }
 }
 
