@@ -86,6 +86,9 @@ pub struct NowPlaying {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SongsView {
+    /// Text search needs the channel's YouTube connection, even with Musicfetch.
+    #[serde(default)]
+    pub liner_search: bool,
     #[serde(default)]
     pub liner_spotify_matching: bool,
     #[serde(default)]
@@ -182,6 +185,16 @@ mod tests {
         assert_eq!(v.settings.rest["who"], "followers");
         assert_eq!(v.asked_by(), Some("Maple"));
         assert_eq!(v.requests[0].by, "Fern");
+    }
+
+    #[test]
+    fn liner_search_is_independent_of_track_link_matching() {
+        let links: SongsView =
+            serde_json::from_str(r#"{"linerLinkMatching":true,"linerSpotifyMatching":true}"#).unwrap();
+        assert!(!links.liner_search);
+        let search: SongsView = serde_json::from_str(r#"{"linerSearch":true}"#).unwrap();
+        assert!(search.liner_search);
+        assert!(!search.liner_link_matching && !search.liner_spotify_matching);
     }
 
     #[test]

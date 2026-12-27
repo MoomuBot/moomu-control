@@ -2584,8 +2584,19 @@ mod tests {
             for expected in ["Windows player", "Spotify", "Liner", "Auto-play", "Play in Liner", "Copy link", "For review"] {
                 assert!(labels.iter().any(|s| s == expected), "{labels:?}");
             }
+            assert!(labels.iter().any(|s| s.contains("enable YouTube Live in Connections")));
             assert!(!labels.iter().any(|s| s == "Skip song"));
             assert!(!app.busy.contains("sr:liner"));
+        }
+        let view = &mut app.sr.as_mut().unwrap().view;
+        view.liner_search = true;
+        view.liner_spotify_matching = true;
+        for width in [320., 640.] {
+            let labels = draw(&mut app, &ctx, width, vec![]);
+            assert!(labels.iter().any(|s| s.contains("song title, artist or short phrase")
+                && s.contains("Apple Music or Deezer")));
+            assert!(!labels.iter().any(|s| s.contains("enable YouTube Live")));
+            assert!(labels.iter().any(|s| s == "Play in Liner"));
         }
         app.auth.moomu.as_mut().unwrap().role = AccountRole::Moderator;
         let labels = draw(&mut app, &ctx, 420., vec![]);

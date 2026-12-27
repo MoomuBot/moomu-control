@@ -452,19 +452,32 @@ impl App {
         let automatic = self.player.automatic();
         #[cfg(not(any(windows, test)))]
         let automatic = false;
+        let liner_hint;
         let hint = if self.queue.is_none() {
             "Reconnecting. Requests may be out of date."
         } else if liner {
             if !self.auth.owns() || !cfg!(any(windows, test)) {
-                "The owner controls playback on the streaming PC."
+                if on && songs.view.liner_search {
+                    "Use !sr with a song title, artist or short phrase. The owner controls playback."
+                } else {
+                    "The owner controls playback on the streaming PC."
+                }
             } else if !on {
                 "Requests are off. Play or remove the remaining tracks below."
-            } else if songs.view.liner_link_matching {
-                "Use !sr with a YouTube, Liner, Spotify or other supported track link. Duration and live status are unknown."
-            } else if songs.view.liner_spotify_matching {
-                "Use !sr with a YouTube, Liner or Spotify track link. Duration and live status are unknown."
             } else {
-                "Use !sr with a YouTube or Liner link. Enable YouTube to match Spotify tracks. Duration and live status are unknown."
+                let links = if songs.view.liner_link_matching {
+                    "YouTube, Liner, Spotify or other supported"
+                } else if songs.view.liner_spotify_matching {
+                    "YouTube, Liner, Spotify, Apple Music or Deezer"
+                } else {
+                    "YouTube or Liner"
+                };
+                liner_hint = if songs.view.liner_search {
+                    format!("Use !sr with a song title, artist or short phrase. A {links} track link works too. Duration and live status are unknown.")
+                } else {
+                    format!("Use !sr with a {links} track link. For text search, link YouTube and enable YouTube Live in Connections. Duration and live status are unknown.")
+                };
+                &liner_hint
             }
         } else if !self.auth.role().can_edit() {
             if on {
