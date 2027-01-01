@@ -771,7 +771,12 @@ impl App {
     fn drain(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         // Bound a catch-up burst to keep resize, drag and alerts responsive.
+        let started = std::time::Instant::now();
         for index in 0..96 {
+            if index > 0 && started.elapsed() >= std::time::Duration::from_millis(4) {
+                ctx.request_repaint();
+                break;
+            }
             let Ok(ev) = self.rx.try_recv() else { break };
             if index == 95 {
                 ctx.request_repaint();
@@ -1644,7 +1649,7 @@ impl App {
             items.map(|(_, label, _)| paint.layout_no_wrap(label.to_owned(), tx(13.0, 600), p.ink));
         let sum: f32 = labels.iter().map(|g| g.size().x).sum();
         if row.width() < sum + 56. {
-            let active = items.iter().find(|it| it.0 == self.page).unwrap();
+            let active = items.iter().find(|it| it.0 == self.page).unwrap_or(&items[0]);
             let button = Key::new(active.1)
                 .icon_after("caret")
                 .spread()
@@ -1891,7 +1896,7 @@ impl App {
             } else if wide || last {
                 label
             } else {
-                label.split_once(' ').unwrap().0
+                label.split_once(' ').map_or(label, |(short, _)| short)
             };
             let expected = if last { playing } else { None };
             let enabled = !locked && !pending && (!last || playing.is_some());

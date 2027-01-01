@@ -558,40 +558,45 @@ pub async fn run_live(
     tx: mpsc::Sender<LiveEvent>,
     cancel: CancellationToken,
 ) {
-    let mut backoff = Duration::from_millis(500);
-    loop {
-        if cancel.is_cancelled() {
-            return;
+    // Cancel even when the UI channel is full or its receiver has gone away.
+    let pump = async {
+        let mut backoff = Duration::from_millis(500);
+        loop {
+            let _ = tx.send(LiveEvent::Status(LiveStatus::Connecting)).await;
+            let result = session(&client, &key, &mut last_seq, &tx, &mut backoff).await;
+            match result {
+                Err(Error::Unauthorized { status: 401, .. }) => {
+                    let _ = tx.send(LiveEvent::Status(LiveStatus::Unauthorized)).await;
+                    return;
+                }
+                Err(Error::Unauthorized { .. }) => {
+                    let _ = tx.send(LiveEvent::VerifyAccess).await;
+                    let _ = tx.send(LiveEvent::Status(LiveStatus::Reconnecting { reason: "Verifying access".into() })).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(LiveEvent::Status(LiveStatus::Reconnecting { reason: e.to_string() })).await;
+                }
+                Ok(()) => {
+                    let _ = tx
+                        .send(LiveEvent::Status(LiveStatus::Reconnecting { reason: "connection closed".into() }))
+                        .await;
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(MAX_BACKOFF);
         }
-        let _ = tx.send(LiveEvent::Status(LiveStatus::Connecting)).await;
-        let result = tokio::select! {
-            _ = cancel.cancelled() => return,
-            r = session(&client, &key, &mut last_seq, &tx, &mut backoff) => r,
-        };
-        match result {
-            Err(Error::Unauthorized { status: 401, .. }) => {
-                let _ = tx.send(LiveEvent::Status(LiveStatus::Unauthorized)).await;
-                return;
-            }
-            Err(Error::Unauthorized { .. }) => {
-                let _ = tx.send(LiveEvent::VerifyAccess).await;
-                let _ = tx.send(LiveEvent::Status(LiveStatus::Reconnecting { reason: "Verifying access".into() })).await;
-            }
-            Err(e) => {
-                let _ = tx.send(LiveEvent::Status(LiveStatus::Reconnecting { reason: e.to_string() })).await;
-            }
-            Ok(()) => {
-                let _ = tx
-                    .send(LiveEvent::Status(LiveStatus::Reconnecting { reason: "connection closed".into() }))
-                    .await;
-            }
-        }
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = tokio::time::sleep(backoff) => {}
-        }
-        backoff = (backoff * 2).min(MAX_BACKOFF);
+    };
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {}
+        _ = tx.closed() => {}
+        _ = pump => {}
     }
+}
+
+async fn feed_io<T>(op: impl std::future::Future<Output = T>) -> Result<T> {
+    tokio::time::timeout(PING_EVERY, op).await
+        .map_err(|_| Error::Other("Moomu feed connection or write timed out".into()))
 }
 
 async fn session(
@@ -607,7 +612,7 @@ async fn session(
         .parse()
         .map_err(|_| Error::Other("bad token".into()))?;
     req.headers_mut().insert("Authorization", auth);
-    let (ws, _) = match tokio_tungstenite::connect_async(req).await {
+    let (ws, _) = match feed_io(tokio_tungstenite::connect_async(req)).await? {
         Ok(x) => x,
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => {
             let status = r.status().as_u16();
@@ -621,18 +626,20 @@ async fn session(
     };
     let (mut sink, mut stream) = ws.split();
     let hello = json!({ "type": "hello", "role": "feed", "lastSeq": *last_seq }).to_string();
-    sink.send(Message::Text(hello)).await.map_err(|e| Error::Other(e.to_string()))?;
+    feed_io(sink.send(Message::Text(hello))).await?.map_err(|e| Error::Other(e.to_string()))?;
 
     let mut ping = tokio::time::interval(PING_EVERY);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
     let mut heard = tokio::time::Instant::now();
+    let mut ready = false;
     loop {
         tokio::select! {
             _ = ping.tick() => {
-                if heard.elapsed() > QUIET_LIMIT {
+                if !ready || heard.elapsed() > QUIET_LIMIT {
                     return Err(Error::Other("Moomu went quiet".into()));
                 }
-                sink.send(Message::Text(PING.into())).await.map_err(|e| Error::Other(e.to_string()))?;
+                feed_io(sink.send(Message::Text(PING.into()))).await?.map_err(|e| Error::Other(e.to_string()))?;
             }
             msg = stream.next() => {
                 let Some(msg) = msg else { return Ok(()) };
@@ -655,6 +662,7 @@ async fn session(
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
                 match frame.get("type").and_then(Value::as_str) {
                     Some("ready") => {
+                        ready = true;
                         *backoff = Duration::from_millis(500);
                         let _ = tx.send(LiveEvent::Status(LiveStatus::Live)).await;
                         if let Some(state) = queue_frame(&frame) {
@@ -713,6 +721,19 @@ async fn session(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn switching_workspaces_cancels_even_a_full_feed() {
+        use super::*;
+        let client = MoomuClient::with_base("moomu_a.b", "http://127.0.0.1:1").unwrap();
+        let (tx, _rx) = mpsc::channel(1);
+        tx.send(LiveEvent::Status(LiveStatus::Connecting)).await.unwrap();
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(run_live(client, "twitch:1".into(), 0, tx, stop.clone()));
+        tokio::task::yield_now().await;
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+    }
+
     #[test]
     fn live_queue_accepts_snapshots_and_updates_but_not_incomplete_frames() {
         use serde_json::json;
